@@ -12,7 +12,7 @@ COMMON_KEYS = {'model', 'writer_bundle', 'checkpoint', 'data', 'out', 'root',
     'input_mode', 'score_mode', 'temperature', 'gate_policy', 'diagnostics', 'max_tokens',
     'eval_size', 'conditions', 'baseline'}
 COMMAND_KEYS = {
-    'train': COMMON_KEYS | {'stage', 'steps', 'updates', 'stage_seed', 'dataset', 'retrieval',
+    'train': COMMON_KEYS | {'stage', 'initialization', 'steps', 'updates', 'stage_seed', 'dataset', 'retrieval',
         'lr', 'writer_lr', 'eval_interval', 'eval_episodes_per_family', 'skip_evaluation',
         'smoke'},
     'eval': COMMON_KEYS | {'condition', 'no_d2', 'no_d3', 'splits',
@@ -69,6 +69,7 @@ def load_config(path, command=None):
                'gate_policy': ('learned', 'question_only', 'always_on'),
                'retrieval': ('hard', 'anneal'),
                'stage': ('fresh', 'continue', 'curriculum', 'mixed'),
+               'initialization': ('m1', 'checkpoint'),
                'compatibility': ('auto', 'legacy_verified', 'package_strict')}
     for key, supported in choices.items():
         if key in value and value[key] not in supported:
@@ -82,6 +83,8 @@ def load_config(path, command=None):
             if type(number) not in (int, float) or not math.isfinite(number) or number < 0 or (key == 'temperature' and number == 0):
                 raise ValueError(f'{key} must be finite and '+('positive' if key == 'temperature' else 'nonnegative'))
     if command == 'train':
+        from .train.stages import initialization_policy
+        initialization_policy(value)
         if 'baseline' in value and type(value['baseline']) is not bool:
             raise ValueError('training baseline must be a YAML boolean')
         stage = value.get('stage', 'fresh')

@@ -23,19 +23,39 @@ DEFAULTS = {'stage': 'fresh', 'device': 'cuda:0', 'input_mode': 'recompose', 'se
             'num_threads': 4, 'eval_episodes_per_family': 4}
 
 
+def initialization_policy(config):
+    """Resolve the source of initial weights without changing the stage protocol."""
+    stage = config.get('stage', 'fresh')
+    if stage not in ('fresh', 'continue', 'curriculum', 'mixed'):
+        raise ValueError('unknown training stage: '+str(stage))
+    initialization = config.get('initialization', 'm1' if stage == 'fresh' else 'checkpoint')
+    if initialization not in ('m1', 'checkpoint'):
+        raise ValueError('initialization must be m1 or checkpoint')
+    if stage == 'fresh' and initialization != 'm1':
+        raise ValueError('fresh stage requires m1 initialization, not a checkpoint')
+    if stage in ('continue', 'curriculum') and initialization != 'checkpoint':
+        raise ValueError(stage+' stage requires checkpoint initialization')
+    if initialization == 'm1' and config.get('checkpoint'):
+        raise ValueError('m1 initialization cannot also specify a parent checkpoint')
+    return initialization
+
+
 def make_stage_plan(config, payload=None, receipt=None):
     explicit = {key: value for key, value in config.items() if value is not None and not key.startswith('_')}
     stage = explicit.get('stage', 'fresh')
-    if stage not in ('fresh', 'continue', 'curriculum', 'mixed'):
-        raise ValueError('unknown training stage: '+str(stage))
-    if (stage == 'fresh') != (payload is None):
-        raise ValueError('fresh starts without a checkpoint; all other stages require one')
+    initialization = initialization_policy(explicit)
+    if initialization == 'checkpoint' and (payload is None or receipt is None):
+        raise ValueError('checkpoint initialization requires a verified checkpoint payload and receipt')
+    if initialization == 'm1' and (payload is not None or receipt is not None):
+        raise ValueError('m1 initialization starts without parent checkpoint state')
     inherited = dict(receipt['effective_args'] if receipt else {})
     # Execution controls belong to the current invocation, not the previous CLI.
-    for key in ('stage', 'checkpoint', 'data', 'out', 'updates', 'stage_seed', 'eval_interval',
+    for key in ('stage', 'initialization', 'checkpoint', 'data', 'out', 'updates', 'stage_seed', 'eval_interval',
                 'skip_evaluation', 'conditions'):
         inherited.pop(key, None)
-    settings = {**DEFAULTS, **inherited, **explicit, 'stage': stage}
+    stage_defaults = {'score_mode': 'cosine', 'temperature': .2} if stage == 'mixed' and initialization == 'm1' else {}
+    settings = {**DEFAULTS, **stage_defaults, **inherited, **explicit,
+                'stage': stage, 'initialization': initialization}
     for required in ('model', 'writer_bundle', 'out'):
         if not settings.get(required):
             raise ValueError('training requires '+required)

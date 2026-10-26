@@ -31,6 +31,8 @@ There is one optimizer/update loop. `StagePlan` selects the start/end counters, 
 
 Curriculum and mixed stages retain weights and existing AdamW state while explicitly creating a new stage sampler. Enabling the previously frozen recall gate adds its parameters by name with fresh AdamW state, leaving every existing parameter's state unchanged. Checkpoints record global and sampler-local counters separately.
 
+A mixed stage may instead declare `initialization: m1`. This loads the released, trained delta-ngram D1 writer into W1 and independent W2/W3 copies, uses the original initialization for the association modules, and creates a new AdamW optimizer at global step zero. It performs no checkpoint or optimizer restoration. The mixed-task protocol still uses learned G without forced-open warmup, hard retrieval, and validation-only evaluation during training. The pre-update receipt checks actual writer tensor identity rather than relying only on a constructor load receipt.
+
 Periodic evaluation saves and restores sampler, Python, Torch, and CUDA RNG states. Mixed training evaluates validation episodes; test selection is left to standalone evaluation.
 
 ## Files and ownership

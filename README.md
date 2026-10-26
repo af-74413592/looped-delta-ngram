@@ -65,10 +65,12 @@ scripts/        offline plotting, report analysis, and source archiving
 | `p1_controlled80anneal.yaml` | Fresh | 80 updates, controlled worlds, dense-to-hard retrieval, question-only gate. |
 | `continue400.yaml` | Continue | Resume weights, AdamW, RNG, and sampler to global step 400. |
 | `curriculum32to528.yaml` | Curriculum | Retain checkpoint state; start a declared sampler for 128 additional updates. |
-| `mixed_train.yaml` | Mixed | Load step 528; enable learned G and a new mixed-task sampler. This configuration is a proposed stage, not a reported trained result. |
+| `mixed_m1_train.yaml` | Mixed | Start from the trained delta-ngram M1/D1 writer, with fresh association modules and AdamW; learned G from the first update. |
 | `hops_eval.yaml` | Evaluation | Evaluate independent relational episodes with the saved gate policy. |
 
 Evaluation inherits the checkpoint's gate policy unless the YAML explicitly overrides it. Add-on keys retain their original `mem.*` and `recall_projection.*` names; no conversion is necessary.
+
+Mixed stages accept `initialization: m1` or `initialization: checkpoint`. The current mixed-task run uses `mixed_m1_train.yaml`: 160 updates from the trained M1 writer, without the fitted color-task weights. `mixed_train.yaml` retains the earlier step-528 continuation recipe as a reference. Initialization receipts verify the actual writer tensors and empty optimizer state before the first update.
 
 ## Verification
 

@@ -42,6 +42,39 @@ def test_training_rejects_silent_protocol_changes(tmp_path, option):
         load_config(path, 'train')
 
 
+@pytest.mark.parametrize('stage,initialization', [('fresh', 'm1'), ('mixed', 'm1'),
+                                               ('mixed', 'checkpoint'), ('continue', 'checkpoint'),
+                                               ('curriculum', 'checkpoint')])
+def test_training_accepts_supported_initialization_policies(tmp_path, stage, initialization):
+    path = tmp_path/'initialization.yaml'
+    path.write_text(f'out: result\nstage: {stage}\ninitialization: {initialization}\n', encoding='utf-8')
+    value = load_config(path, 'train')
+    assert value['initialization'] == initialization
+
+
+@pytest.mark.parametrize('options', ['stage: fresh\ninitialization: checkpoint',
+                                    'stage: continue\ninitialization: m1',
+                                    'stage: curriculum\ninitialization: m1',
+                                    'stage: mixed\ninitialization: random',
+                                    'stage: mixed\ninitialization: m1\ncheckpoint: runs/old/final.pt'])
+def test_training_rejects_ambiguous_or_unsupported_initialization(tmp_path, options):
+    path = tmp_path/'initialization.yaml'
+    path.write_text('out: result\n'+options+'\n', encoding='utf-8')
+    with pytest.raises(ValueError):
+        load_config(path, 'train')
+
+
+def test_mixed_m1_example_is_explicit_and_has_no_parent_checkpoint(monkeypatch):
+    monkeypatch.delenv('LDN_EXPERIMENT_ROOT', raising=False)
+    path = Path(__file__).resolve().parents[1]/'configs/mixed_m1_train.yaml'
+    value = load_config(path, 'train')
+    assert value['stage'] == 'mixed' and value['initialization'] == 'm1'
+    assert 'checkpoint' not in value
+    assert value['model'].endswith('models/Qwen3-0.6B') or value['model'].endswith('models\\Qwen3-0.6B')
+    assert value['writer_bundle'].endswith('legacy_m1')
+    assert (value['seed'], value['stage_seed'], value['updates'], value['gate_policy']) == (17, 271828, 160, 'learned')
+
+
 def test_historical_asset_resolution_uses_run_origin(tmp_path):
     checkpoint = tmp_path/'old/runs/experiment/final_addons.pt'
     assert resolve_saved_asset('models/base', checkpoint) == tmp_path/'old/models/base'

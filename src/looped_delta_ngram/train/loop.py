@@ -14,7 +14,7 @@ from .checkpoint import (FORMAT_VERSION, REVISION, add_on_state, checkpoint_payl
                          load_addons_strict, load_checkpoint, migrate_optimizer_for_unfrozen_gate,
                          optimizer_for, package_source_hashes, restore_optimizer, sha256)
 from .schedule import schedule, gate_warmup
-from .stages import make_stage_plan, validate_curriculum
+from .stages import initialization_policy, make_stage_plan, validate_curriculum
 from ..utils.rng import preserved_rng, restore_rng, restore_sampler, sample_index
 from ..utils.io import dump, append_jsonl
 
@@ -44,7 +44,7 @@ def gradient_report(pilot, grad_norm, step):
 
 def _document(settings, plan):
     from ..data.worlds import controlled_dataset, dataset
-    parent_path = Path(settings['checkpoint']).resolve().parent / 'data.json' if plan.stage != 'fresh' else None
+    parent_path = Path(settings['checkpoint']).resolve().parent / 'data.json' if settings.get('checkpoint') else None
     if settings.get('data'):
         data_bytes = Path(settings['data']).read_bytes()
     elif plan.stage == 'continue':
@@ -80,6 +80,59 @@ def _compact(value):
     return {key: item for key, item in value.items() if key not in ('predictions', 'episodes')}
 
 
+def _tensor_state_digest(tensors):
+    digest = hashlib.sha256()
+    for name in sorted(tensors):
+        value = tensors[name].detach().cpu().contiguous()
+        metadata = {'name': name, 'dtype': str(value.dtype), 'shape': list(value.shape)}
+        digest.update(json.dumps(metadata, sort_keys=True, separators=(',', ':')).encode())
+        digest.update(b'\0')
+        digest.update(value.reshape(-1).view(torch.uint8).numpy().tobytes())
+        digest.update(b'\0')
+    return digest.hexdigest()
+
+
+def m1_initialization_receipt(pilot, optimizer, group_names, plan):
+    """Describe a verified bundle initialization before any optimizer update."""
+    if plan.settings['initialization'] != 'm1' or plan.start != 0 or plan.settings.get('checkpoint'):
+        raise RuntimeError('M1 initialization receipt cannot describe a checkpoint resume')
+    writer = getattr(pilot, 'writer_receipt', None)
+    if not isinstance(writer, dict) or writer.get('independent_writer_copies') is not True:
+        raise RuntimeError('m1 initialization requires the strict M1 writer bundle receipt')
+    writer_states = {name: getattr(pilot.mem, name).state_dict() for name in ('W1', 'W2', 'W3')}
+    writer_hashes = {name: _tensor_state_digest(tensors) for name, tensors in writer_states.items()}
+    if any(value != writer.get('writer_tensor_sha256') for value in writer_hashes.values()):
+        raise RuntimeError('actual initialized writer tensors differ from the released M1 writer')
+    independent = all(len({state[name].data_ptr() for state in writer_states.values()}) == 3
+                      for name in writer_states['W1'])
+    if not independent:
+        raise RuntimeError('M1 writers must have independent parameter storage')
+    state_count = len(optimizer.state_dict()['state'])
+    if state_count:
+        raise RuntimeError('m1 initialization must start with zero optimizer states')
+    frozen = all(not parameter.requires_grad for parameter in pilot.base.parameters())
+    if not frozen:
+        raise RuntimeError('M1 initialization requires a frozen backbone')
+    return {'initialization': 'm1', 'parent_checkpoint': None, 'parent_checkpoint_sha256': None,
+            'parent_addons_loaded': False, 'parent_optimizer_loaded': False,
+            'initial_global_step': plan.start, 'initialization_seed': plan.settings['seed'],
+            'writer_initialization': writer, 'frozen_backbone': frozen,
+            'actual_writer_tensor_sha256': writer_hashes,
+            'actual_writers_match_released_m1': True, 'actual_writer_storage_independent': independent,
+            'addon_key_count': sum(not name.startswith('base.') for name in pilot.state_dict()),
+            'actual_addon_tensor_sha256': _tensor_state_digest(add_on_state(pilot)),
+            'optimizer_state_count': state_count, 'optimizer_state': 'empty_until_first_gradient_update',
+            'optimizer_parameter_names': group_names,
+            'optimizer_group_sizes': [len(group['params']) for group in optimizer.param_groups],
+            'optimizer_group_lrs': [group['lr'] for group in optimizer.param_groups],
+            'gate_policy': plan.settings['gate_policy'],
+            'gate_parameters_trainable': all(p.requires_grad for p in pilot.mem.memory_gate.parameters()),
+            'gate_warmup_before_first_update': bool(pilot.gate_warmup),
+            'gate_warmup_enabled': plan.warmup_enabled,
+            'first_update_retrieval': schedule(plan.settings['retrieval'], 0, plan.schedule_updates)[0],
+            'sampler_seed': plan.sampler_seed, 'sampler_origin_global_step': plan.sampler_origin}
+
+
 def train(config):
     """Train from a flat resolved config; only explicit values override a parent."""
     from ..data.schema import normalize_document
@@ -88,14 +141,12 @@ def train(config):
     from ..model import Pilot
     from ..model.pilot import grad_norm
     payload = receipt = None
-    stage = config.get('stage', 'fresh')
-    if stage != 'fresh':
+    initialization = initialization_policy(config)
+    if initialization == 'checkpoint':
         if not config.get('checkpoint'):
-            raise ValueError('non-fresh stage requires checkpoint')
+            raise ValueError('checkpoint initialization requires checkpoint')
         payload, receipt = load_checkpoint(config['checkpoint'], purpose='resume',
                                           compatibility=config.get('compatibility', 'auto'))
-    elif config.get('checkpoint'):
-        raise ValueError('fresh stage cannot silently ignore a checkpoint')
     plan = make_stage_plan(config, payload, receipt)
     settings = plan.settings
     if receipt:
@@ -143,7 +194,8 @@ def train(config):
     out.mkdir(parents=True, exist_ok=False)
     settings['out'] = str(out)
     (out / 'data.json').write_bytes(data_bytes)
-    lineage = {'data_sha256': hashlib.sha256(data_bytes).hexdigest(),
+    lineage = {'initialization': initialization,
+               'data_sha256': hashlib.sha256(data_bytes).hexdigest(),
                'sampler_origin_global_step': plan.sampler_origin,
                'training_episodes': len(samples)}
     if receipt:
@@ -151,7 +203,11 @@ def train(config):
                        parent_checkpoint_sha256=receipt['checkpoint_sha256'],
                        parent_global_step=plan.start, parent_compatibility=receipt,
                        weights_and_adamw_retained=True)
-    if plan.new_sampler and plan.start:
+    else:
+        lineage.update(parent_checkpoint=None, parent_checkpoint_sha256=None,
+                       parent_addons_loaded=False, parent_optimizer_loaded=False,
+                       weights_and_adamw_retained=False)
+    if plan.new_sampler and plan.stage in ('curriculum', 'mixed'):
         lineage.update(stage_seed=plan.sampler_seed, new_sampler_at_stage_boundary=True)
     elif plan.start and 'stage_seed' in payload.get('lineage', {}):
         # Preserve the sampler's original seed when continuing a later stage.
@@ -212,6 +268,9 @@ def train(config):
     else:
         rng = random.Random(plan.sampler_seed)
         order = list(range(len(samples))); rng.shuffle(order)
+        initial_receipt = m1_initialization_receipt(pilot, optimizer, group_names, plan)
+        lineage['initialization_receipt'] = initial_receipt
+        dump(out / 'initialization_receipt.json', initial_receipt)
     del payload
     if baseline:
         from ..eval.baselines import full_context_baseline
