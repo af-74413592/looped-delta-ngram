@@ -16,7 +16,7 @@ Each fact user message contains its title and full paragraph followed by an inst
 
 The original question is followed by a short-answer instruction. Its single teacher target is the original answer, with no decomposition or support labels in the input. Regardless of the number of fact turns, `balanced_turn_types` gives half the episode loss to the mean fact-reply CE and half to the single question CE. Evaluation recomputes this objective per episode and selected question subgroup, retaining the unweighted turn mean as an auxiliary diagnostic. Since the single question ends the episode, its final D3 write has no later loss from which to receive a gradient; W3 can still train through earlier fact-reply writes used by later turns.
 
-The two `hotpot_m1*` configurations keep this protocol identical and vary `input_mode` between recompose and hidden feedback. Their 3,200-update training runs are being prepared and have not started; the longest-example GPU preflight is pending. The `mixed_m1*` configurations remain 160-update registered-row, hard-retrieval, no-warmup reference recipes.
+The two `hotpot_m1*` configurations keep this protocol identical and vary `input_mode` between recompose and hidden feedback. Their 3,200-update runs launched on 2026-10-27 (Asia/Shanghai), using immutable source revision `1d6fef9`, after both modes passed full-table forward/backward checks on the first sampled and longest training inputs. The actual saved initial states matched every original add-on tensor, with empty optimizer state. The `mixed_m1*` configurations remain 160-update registered-row, hard-retrieval, no-warmup reference recipes.
 
 ## Association candidate domain
 

@@ -1,0 +1,110 @@
+{
+  "status": "launched_not_completed",
+  "launched_date": "2026-10-27",
+  "timezone": "Asia/Shanghai",
+  "runtime_source_commit": "1d6fef90cbb6cd0c7fe68447377d28f54087d865",
+  "cpu_tests": {
+    "passed": 346,
+    "seconds": 19.92
+  },
+  "dataset": {
+    "name": "HotpotQA distractor, bridge subset",
+    "source_revision": "1908d6afbbead072334abe2965f91bd2709910ab",
+    "sha256": "e11876848d2b2f48587fab5f12ed572a81ac1ff69dd4beaa64442726b20c423c",
+    "train": 1600,
+    "validation": 64,
+    "internal_test": 256,
+    "official_source_splits": {
+      "train": "train",
+      "validation": "dev",
+      "internal_test": "dev"
+    },
+    "prior_dev_probe_ids_excluded": 16,
+    "selection": "seeded ID hash; bridge type only; no answer, support, length or model-result filter",
+    "training_paragraph_counts": {
+      "2": 1,
+      "5": 4,
+      "7": 1,
+      "10": 1594
+    },
+    "original_paragraphs_and_sentence_order_preserved": true,
+    "final_test_evaluated_during_launch": false
+  },
+  "protocol": {
+    "initialization": "released trained M1/D1 with independent W2/W3 copies and original association initialization",
+    "original_all_39_addon_tensors_exact": true,
+    "paired_all_39_addon_tensors_exact": true,
+    "initial_tensor_sha256": "d08a05cdad0615d8026c04dcb83c2810f4412c08e1985380aa9f76b85eb89a51",
+    "initial_optimizer_state_count": 0,
+    "paired_configuration_differences": [
+      "input_mode",
+      "out"
+    ],
+    "retrieval_space": "full_table",
+    "physical_candidates": 32768,
+    "occupancy_or_recent_write_candidate_mask": false,
+    "memory_reset": "each_episode",
+    "fact_reply": "Noted: <verbatim public source title>.",
+    "loss": "0.5 * mean fact turn CE + 0.5 * mean question turn CE; token CE includes EOS",
+    "original_questions_per_episode": 1,
+    "updates": 3200,
+    "dense_updates": 800,
+    "mixed_updates": 800,
+    "hard_updates": 1600,
+    "forced_open_gate_warmup_updates": 800,
+    "free_generation_max_tokens": 64,
+    "validation_interval_updates": 320,
+    "validation_questions": 64
+  },
+  "gpu_preflight": {
+    "status": "passed",
+    "modes": [
+      "recompose",
+      "hidden_feedback"
+    ],
+    "training_samples_per_mode": 3,
+    "selection": "canonical first sampled training example; maximum total input length; maximum individual-turn input length",
+    "no_optimizer_updates": true,
+    "initial_and_final_addons_identical": true,
+    "longest_total_training_prefix_tokens": 3494,
+    "longest_single_training_prefix_tokens": 2016,
+    "maximum_training_reply_tokens_including_eos": 49,
+    "peak_allocated_gb": {
+      "recompose": 18.590419456,
+      "hidden_feedback": 18.592216576
+    },
+    "peak_excludes_optimizer_step": true,
+    "finite_losses_and_gradients": true,
+    "frozen_backbone_parameter_gradients": 0,
+    "all_turns_scored_32768_physical_slots": true
+  },
+  "frozen_validation_baseline": {
+    "scoring_profile": "hotpot_answer_v1",
+    "scoring_version": "hotpot_official_answer_full_reply_v1",
+    "generation_protocol": "frozen_batched_explicit_greedy_v2",
+    "questions": 64,
+    "full_context": {
+      "correct": 9,
+      "exact_match": 0.140625,
+      "answer_f1": 0.26685886111437584,
+      "eos_completion": 1
+    },
+    "query_only": {
+      "correct": 1,
+      "exact_match": 0.015625,
+      "answer_f1": 0.03957205988455988,
+      "eos_completion": 1
+    },
+    "scope": "frozen task capability reference; not a matched sequential-memory prompt protocol"
+  },
+  "runs": [
+    "hotpot_m1_fullspace_v1_3200",
+    "hotpot_m1_h1_fullspace_v1_3200"
+  ],
+  "limitations": [
+    "This launch receipt is not a training completion or held-out accuracy result.",
+    "Per-episode reset does not evaluate persistent learning across episodes.",
+    "The final question's D3 write has no subsequent loss in a single-question episode.",
+    "The internal test split comes from official dev, not the official hidden test."
+  ]
+}
