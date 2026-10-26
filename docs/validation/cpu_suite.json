@@ -1,0 +1,10 @@
+{
+  "passed": true,
+  "tests": 189,
+  "command": "python -m pytest -q",
+  "seconds": 48.85,
+  "python": "3.12.7",
+  "torch": "2.8.0+cu129",
+  "transformers": "5.5.0",
+  "platform": "Windows"
+}

@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+build/
+dist/
+tmp/
+models/
+runs/
+results/
+data/
+*.pt
+*.safetensors
+*.log
+!src/looped_delta_ngram/data/

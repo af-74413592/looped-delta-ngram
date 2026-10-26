@@ -1,0 +1,7 @@
+experiment_root: ../../looped-delta-ngram-p1
+stage: curriculum
+checkpoint: runs/recompose_controlled_v2_step400/final_addons.pt
+data: data/curriculum_32worlds_v2.json
+out: runs/package_curriculum528
+updates: 128
+stage_seed: 17

@@ -1,0 +1,302 @@
+{
+  "passed": true,
+  "files": 18,
+  "resumable": 13,
+  "checkpoints": [
+    {
+      "checkpoint": "runs/feedback_anneal_seed17_v1/final_addons.pt",
+      "sha256": "42d5962595064d43439179877b62b900678f8fcf9612a899d1b6818110a84d03",
+      "profile": "p1_v1",
+      "addon_key_count": 39,
+      "resume_state_available": true,
+      "optimizer_parameter_count": 38,
+      "initialized_optimizer_state_count": 37,
+      "historical_defaults_applied": {
+        "dataset": "random",
+        "score_mode": "scaled_dot",
+        "temperature": 1.0,
+        "gate_policy": "learned",
+        "diagnostics": false
+      },
+      "sampler": {
+        "sampler_seed": 17,
+        "sampler_step": 80,
+        "sampler_origin_global_step": 0,
+        "sampler_count": 32,
+        "reconstruction_verified": true
+      }
+    },
+    {
+      "checkpoint": "runs/feedback_anneal_seed17_v1/initial_addons.pt",
+      "sha256": "ab50eb10a7d4aebcb228816c9b2ff0094b8a8d9fdcb63cf6a59d219441032ef0",
+      "profile": "p1_v1",
+      "addon_key_count": 39,
+      "resume_state_available": false,
+      "optimizer_parameter_count": null,
+      "initialized_optimizer_state_count": null,
+      "historical_defaults_applied": {
+        "dataset": "random",
+        "score_mode": "scaled_dot",
+        "temperature": 1.0,
+        "gate_policy": "learned",
+        "diagnostics": false
+      }
+    },
+    {
+      "checkpoint": "runs/feedback_controlled_v2/final_addons.pt",
+      "sha256": "88aab6883d8bed2e4fd9b31f26d29876071056da000274d241e57a147b7c28de",
+      "profile": "p1_v2",
+      "addon_key_count": 39,
+      "resume_state_available": true,
+      "optimizer_parameter_count": 36,
+      "initialized_optimizer_state_count": 35,
+      "historical_defaults_applied": {},
+      "sampler": {
+        "sampler_seed": 17,
+        "sampler_step": 80,
+        "sampler_origin_global_step": 0,
+        "sampler_count": 16,
+        "reconstruction_verified": true
+      }
+    },
+    {
+      "checkpoint": "runs/feedback_controlled_v2/initial_addons.pt",
+      "sha256": "ab50eb10a7d4aebcb228816c9b2ff0094b8a8d9fdcb63cf6a59d219441032ef0",
+      "profile": "p1_v2",
+      "addon_key_count": 39,
+      "resume_state_available": false,
+      "optimizer_parameter_count": null,
+      "initialized_optimizer_state_count": null,
+      "historical_defaults_applied": {}
+    },
+    {
+      "checkpoint": "runs/feedback_controlled_v2_step400/checkpoint_step0128.pt",
+      "sha256": "ed3a9c8f57661e881451e74b632cae49044094ad9df5d4891087376e9487192d",
+      "profile": "p1_v2",
+      "addon_key_count": 39,
+      "resume_state_available": true,
+      "optimizer_parameter_count": 36,
+      "initialized_optimizer_state_count": 35,
+      "historical_defaults_applied": {},
+      "sampler": {
+        "sampler_seed": 17,
+        "sampler_step": 128,
+        "sampler_origin_global_step": 0,
+        "sampler_count": 16,
+        "reconstruction_verified": true
+      }
+    },
+    {
+      "checkpoint": "runs/feedback_controlled_v2_step400/checkpoint_step0256.pt",
+      "sha256": "de542e98baa4a130d3286243fa258b56732635279751fe7c7ab36f7f69ece548",
+      "profile": "p1_v2",
+      "addon_key_count": 39,
+      "resume_state_available": true,
+      "optimizer_parameter_count": 36,
+      "initialized_optimizer_state_count": 35,
+      "historical_defaults_applied": {},
+      "sampler": {
+        "sampler_seed": 17,
+        "sampler_step": 256,
+        "sampler_origin_global_step": 0,
+        "sampler_count": 16,
+        "reconstruction_verified": true
+      }
+    },
+    {
+      "checkpoint": "runs/feedback_controlled_v2_step400/checkpoint_step0384.pt",
+      "sha256": "316b8f7d0476e78e79f790e318ed74e603e724983e65ac562310ee0d880c5d46",
+      "profile": "p1_v2",
+      "addon_key_count": 39,
+      "resume_state_available": true,
+      "optimizer_parameter_count": 36,
+      "initialized_optimizer_state_count": 35,
+      "historical_defaults_applied": {},
+      "sampler": {
+        "sampler_seed": 17,
+        "sampler_step": 384,
+        "sampler_origin_global_step": 0,
+        "sampler_count": 16,
+        "reconstruction_verified": true
+      }
+    },
+    {
+      "checkpoint": "runs/feedback_controlled_v2_step400/final_addons.pt",
+      "sha256": "03b2ab32e34c89b009284ddc0cd685a42079b99f6ba0e0cc82d9c51a9058202a",
+      "profile": "p1_v2",
+      "addon_key_count": 39,
+      "resume_state_available": true,
+      "optimizer_parameter_count": 36,
+      "initialized_optimizer_state_count": 35,
+      "historical_defaults_applied": {},
+      "sampler": {
+        "sampler_seed": 17,
+        "sampler_step": 400,
+        "sampler_origin_global_step": 0,
+        "sampler_count": 16,
+        "reconstruction_verified": true
+      }
+    },
+    {
+      "checkpoint": "runs/recompose_anneal_seed17_v1/final_addons.pt",
+      "sha256": "86648f4da4f54455d82bdbb8275e253fbf315417b8e99703ff97e2ebe18afc0b",
+      "profile": "p1_v1",
+      "addon_key_count": 39,
+      "resume_state_available": true,
+      "optimizer_parameter_count": 38,
+      "initialized_optimizer_state_count": 37,
+      "historical_defaults_applied": {
+        "dataset": "random",
+        "score_mode": "scaled_dot",
+        "temperature": 1.0,
+        "gate_policy": "learned",
+        "diagnostics": false
+      },
+      "sampler": {
+        "sampler_seed": 17,
+        "sampler_step": 80,
+        "sampler_origin_global_step": 0,
+        "sampler_count": 32,
+        "reconstruction_verified": true
+      }
+    },
+    {
+      "checkpoint": "runs/recompose_anneal_seed17_v1/initial_addons.pt",
+      "sha256": "ab50eb10a7d4aebcb228816c9b2ff0094b8a8d9fdcb63cf6a59d219441032ef0",
+      "profile": "p1_v1",
+      "addon_key_count": 39,
+      "resume_state_available": false,
+      "optimizer_parameter_count": null,
+      "initialized_optimizer_state_count": null,
+      "historical_defaults_applied": {
+        "dataset": "random",
+        "score_mode": "scaled_dot",
+        "temperature": 1.0,
+        "gate_policy": "learned",
+        "diagnostics": false
+      }
+    },
+    {
+      "checkpoint": "runs/recompose_controlled_v2/final_addons.pt",
+      "sha256": "29516f8b9639e69d4b97a1e25777953d506dd9c3351ef1ef7eb41a6a805307dc",
+      "profile": "p1_v2",
+      "addon_key_count": 39,
+      "resume_state_available": true,
+      "optimizer_parameter_count": 36,
+      "initialized_optimizer_state_count": 35,
+      "historical_defaults_applied": {},
+      "sampler": {
+        "sampler_seed": 17,
+        "sampler_step": 80,
+        "sampler_origin_global_step": 0,
+        "sampler_count": 16,
+        "reconstruction_verified": true
+      }
+    },
+    {
+      "checkpoint": "runs/recompose_controlled_v2/initial_addons.pt",
+      "sha256": "ab50eb10a7d4aebcb228816c9b2ff0094b8a8d9fdcb63cf6a59d219441032ef0",
+      "profile": "p1_v2",
+      "addon_key_count": 39,
+      "resume_state_available": false,
+      "optimizer_parameter_count": null,
+      "initialized_optimizer_state_count": null,
+      "historical_defaults_applied": {}
+    },
+    {
+      "checkpoint": "runs/recompose_controlled_v2_step400/checkpoint_step0128.pt",
+      "sha256": "546c01075b8e8e05b12024b181933f015ec530786f6de5c59fafae3b848749db",
+      "profile": "p1_v2",
+      "addon_key_count": 39,
+      "resume_state_available": true,
+      "optimizer_parameter_count": 36,
+      "initialized_optimizer_state_count": 35,
+      "historical_defaults_applied": {},
+      "sampler": {
+        "sampler_seed": 17,
+        "sampler_step": 128,
+        "sampler_origin_global_step": 0,
+        "sampler_count": 16,
+        "reconstruction_verified": true
+      }
+    },
+    {
+      "checkpoint": "runs/recompose_controlled_v2_step400/checkpoint_step0256.pt",
+      "sha256": "68b9f452c746a17447d6bc20a160d4e8760d21f5558e801e0b9f9dc71298f541",
+      "profile": "p1_v2",
+      "addon_key_count": 39,
+      "resume_state_available": true,
+      "optimizer_parameter_count": 36,
+      "initialized_optimizer_state_count": 35,
+      "historical_defaults_applied": {},
+      "sampler": {
+        "sampler_seed": 17,
+        "sampler_step": 256,
+        "sampler_origin_global_step": 0,
+        "sampler_count": 16,
+        "reconstruction_verified": true
+      }
+    },
+    {
+      "checkpoint": "runs/recompose_controlled_v2_step400/checkpoint_step0384.pt",
+      "sha256": "1f0639af2b39171e3f7f725714a27cea1eee6889a36e8e6ea4e5368b0dce9418",
+      "profile": "p1_v2",
+      "addon_key_count": 39,
+      "resume_state_available": true,
+      "optimizer_parameter_count": 36,
+      "initialized_optimizer_state_count": 35,
+      "historical_defaults_applied": {},
+      "sampler": {
+        "sampler_seed": 17,
+        "sampler_step": 384,
+        "sampler_origin_global_step": 0,
+        "sampler_count": 16,
+        "reconstruction_verified": true
+      }
+    },
+    {
+      "checkpoint": "runs/recompose_controlled_v2_step400/final_addons.pt",
+      "sha256": "9a8882c3bd7b4896ecc972560c312753b86069f18fd6922fca30ed8e423ed8ca",
+      "profile": "p1_v2",
+      "addon_key_count": 39,
+      "resume_state_available": true,
+      "optimizer_parameter_count": 36,
+      "initialized_optimizer_state_count": 35,
+      "historical_defaults_applied": {},
+      "sampler": {
+        "sampler_seed": 17,
+        "sampler_step": 400,
+        "sampler_origin_global_step": 0,
+        "sampler_count": 16,
+        "reconstruction_verified": true
+      }
+    },
+    {
+      "checkpoint": "runs/recompose_curriculum32_v2_step528/final_addons.pt",
+      "sha256": "a79f53fb36a0d39c6fc4d997f63bcb1f10177ad1d16b8a653725e08d94307df0",
+      "profile": "p1_v2",
+      "addon_key_count": 39,
+      "resume_state_available": true,
+      "optimizer_parameter_count": 36,
+      "initialized_optimizer_state_count": 35,
+      "historical_defaults_applied": {},
+      "sampler": {
+        "sampler_seed": 17,
+        "sampler_step": 128,
+        "sampler_origin_global_step": 400,
+        "sampler_count": 64,
+        "reconstruction_verified": true
+      }
+    },
+    {
+      "checkpoint": "runs/recompose_curriculum32_v2_step528/initial_addons.pt",
+      "sha256": "a48c7890eb411c28a06aa66883c7c9aee6d6feb3dbe2095fd4a6e08ead8a1fd5",
+      "profile": "p1_v2",
+      "addon_key_count": 39,
+      "resume_state_available": false,
+      "optimizer_parameter_count": null,
+      "initialized_optimizer_state_count": null,
+      "historical_defaults_applied": {}
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "passed": true,
+  "hash_version": "released_external_v1",
+  "initialization": {
+    "bundle": "/data/codex-looped-delta-ngram-p1-20261026/legacy_m1",
+    "writer_tensor_sha256": "deb7463e9ccc8ea7139b1a4b378600075b38c2bae9378a707c38610f87085b8a",
+    "checkpoint": {
+      "label": "endpoint100M",
+      "nominal_loss_token_budget": 100000000,
+      "source_file": "writer.pt",
+      "source_run_id": "m1_event_mixture_seed17_20261019",
+      "source_sha256": "20b2bef8788d6c3c5c65e22eef3646d220aea01905193d42e99028e19b7f8c1d",
+      "step": 4173,
+      "training_loss_tokens": 99999524,
+      "unspent_loss_tokens": 476
+    },
+    "model": {
+      "name_or_path": "Qwen/Qwen3-0.6B",
+      "revision": "c1899de289a04d12100db370d81485cdf75e47ca",
+      "smoke": false
+    },
+    "reader": {
+      "backend": "external_hash",
+      "buckets": 16384,
+      "layer_index": 1,
+      "orders": [
+        2,
+        3
+      ]
+    },
+    "parameters_per_writer": 1190465,
+    "independent_writer_copies": true,
+    "base_table": "implicit_zero",
+    "write_update": "legacy_mean",
+    "count_update": "once_per_touched_row_per_block",
+    "delta_cap": null,
+    "D1_D3_features": "detached_H_rightmean4_trainable_attention_pool_head_embedding",
+    "D2_features": "detached_H2_projected_recall_H2_head_embedding"
+  },
+  "checks": [
+    {
+      "iteration": 0,
+      "physical_rows_exact": true,
+      "row_values_exact": true,
+      "row_values_max_abs_error": 0.0,
+      "counts_exact": true,
+      "read_residual_exact": true
+    },
+    {
+      "iteration": 1,
+      "physical_rows_exact": true,
+      "row_values_exact": true,
+      "row_values_max_abs_error": 0.0,
+      "counts_exact": true,
+      "read_residual_exact": true
+    },
+    {
+      "iteration": 2,
+      "physical_rows_exact": true,
+      "row_values_exact": true,
+      "row_values_max_abs_error": 0.0,
+      "counts_exact": true,
+      "read_residual_exact": true
+    }
+  ],
+  "W1_W2_W3_equal_initial_values": true,
+  "W1_W2_W3_independent_storage": true,
+  "zero_base_storage_bytes": 4096,
+  "zero_base_virtual_elements": 33554432,
+  "cuda_initialized": false,
+  "runtime_archive_sha256": "cd64c21e06bb77e7a820bbee38b2ccd27046a05bf7562911f58924f8739127e6",
+  "torch_version": "2.9.1+cu128",
+  "scope": "CPU exact hash, repeated-row block updates, counts, and original sum/sqrt(2) readout; no backbone loaded"
+}

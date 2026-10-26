@@ -1,0 +1,6 @@
+experiment_root: ../../looped-delta-ngram-p1
+checkpoint: runs/recompose_curriculum32_v2_step528/final_addons.pt
+out: results/package_checkpoint528_eval
+splits: [test]
+conditions: [correct, zero, mismatch, no_recall, no_d2, no_d3]
+eval_size: 4

@@ -1,0 +1,7 @@
+{
+  "wheel": "looped_delta_ngram-0.1.0-py3-none-any.whl",
+  "sha256": "f7e922240da2837c4aee7a91c621357bf8e8f74e68c5b2fba7e0ed282d7a34d9",
+  "runtime_files": 48,
+  "all_runtime_bytes_match_checkout": true,
+  "excluded_tests_and_legacy_fixture": true
+}

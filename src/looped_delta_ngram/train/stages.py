@@ -1,0 +1,125 @@
+"""Stage policies: initialization and counters, without a second training loop."""
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class StagePlan:
+    settings: dict
+    stage: str
+    start: int
+    end: int
+    new_sampler: bool
+    sampler_origin: int
+    sampler_seed: int
+    schedule_origin: int
+    schedule_updates: int
+    warmup_enabled: bool
+
+
+DEFAULTS = {'stage': 'fresh', 'device': 'cuda:0', 'input_mode': 'recompose', 'seed': 17,
+            'score_mode': 'scaled_dot', 'temperature': 1.0, 'gate_policy': 'learned',
+            'dataset': 'random', 'diagnostics': False, 'steps': 80, 'retrieval': 'anneal',
+            'lr': .001, 'writer_lr': .0003, 'eval_size': 0, 'skip_evaluation': False,
+            'num_threads': 4, 'eval_episodes_per_family': 4}
+
+
+def make_stage_plan(config, payload=None, receipt=None):
+    explicit = {key: value for key, value in config.items() if value is not None and not key.startswith('_')}
+    stage = explicit.get('stage', 'fresh')
+    if stage not in ('fresh', 'continue', 'curriculum', 'mixed'):
+        raise ValueError('unknown training stage: '+str(stage))
+    if (stage == 'fresh') != (payload is None):
+        raise ValueError('fresh starts without a checkpoint; all other stages require one')
+    inherited = dict(receipt['effective_args'] if receipt else {})
+    # Execution controls belong to the current invocation, not the previous CLI.
+    for key in ('stage', 'checkpoint', 'data', 'out', 'updates', 'stage_seed', 'eval_interval',
+                'skip_evaluation', 'conditions'):
+        inherited.pop(key, None)
+    settings = {**DEFAULTS, **inherited, **explicit, 'stage': stage}
+    for required in ('model', 'writer_bundle', 'out'):
+        if not settings.get(required):
+            raise ValueError('training requires '+required)
+    for key in ('model', 'writer_bundle', 'out', 'checkpoint', 'data'):
+        if settings.get(key) is not None:
+            settings[key] = str(settings[key])
+    start = payload['step'] if payload else 0
+    if stage == 'fresh':
+        end = settings['steps']
+        origin, seed = 0, settings['seed']
+        schedule_origin, schedule_updates, warmup = 0, end, True
+        settings.setdefault('eval_interval', 0)
+    elif stage == 'continue':
+        end = explicit.get('steps', 400)
+        # A continuation retains model/data/optimization semantics. New tasks use
+        # an explicit curriculum or mixed boundary instead.
+        for key in ('input_mode', 'seed', 'gate_policy', 'score_mode', 'temperature',
+                    'dataset', 'retrieval', 'lr', 'writer_lr'):
+            if key in explicit and explicit[key] != receipt['effective_args'].get(key, DEFAULTS.get(key)):
+                raise ValueError('continue cannot change inherited protocol: '+key)
+        origin = payload.get('sampler_origin_global_step', 0)
+        seed = payload.get('sampler_seed', payload.get('lineage', {}).get('stage_seed', settings['seed']))
+        schedule_origin = payload.get('schedule_origin_global_step', 0)
+        schedule_updates = payload.get('schedule_total_updates', payload['args']['steps'])
+        warmup = payload.get('gate_warmup_enabled', origin == 0)
+        settings.setdefault('eval_interval', 128)
+    else:
+        updates = explicit.get('updates', 128 if stage == 'curriculum' else 160)
+        if not isinstance(updates, int) or updates < 1:
+            raise ValueError('stage updates must be a positive integer')
+        end = start + updates
+        settings['updates'] = updates
+        origin = start
+        seed = explicit.get('stage_seed', 17 if stage == 'curriculum' else 271828)
+        settings['stage_seed'] = seed
+        settings['retrieval'] = 'hard'
+        schedule_origin, schedule_updates, warmup = start, updates, False
+        settings.setdefault('eval_interval', 0 if stage == 'curriculum' else 80)
+        if stage == 'mixed':
+            settings['gate_policy'] = explicit.get('gate_policy', 'learned')
+            settings['dataset'] = explicit.get('dataset', 'mixed_reasoning_v2')
+            settings['max_tokens'] = explicit.get('max_tokens', 160)
+            settings['diagnostics'] = explicit.get('diagnostics', True)
+            if settings['input_mode'] != 'recompose' or settings['gate_policy'] not in ('learned', 'question_only'):
+                raise ValueError('mixed stage requires recompose and a supported gate policy')
+        else:
+            settings['dataset'] = explicit.get('dataset', 'expanded')
+            if (settings['input_mode'], settings['score_mode'], settings['temperature'], settings['gate_policy']) != ('recompose', 'cosine', .2, 'question_only'):
+                raise ValueError('curriculum stage retains the controlled recompose protocol')
+    if not isinstance(end, int) or end <= start:
+        raise ValueError('global endpoint must exceed the saved global step')
+    if not isinstance(settings['eval_interval'], int) or settings['eval_interval'] < 0:
+        raise ValueError('eval_interval must be a nonnegative integer')
+    if not isinstance(settings['eval_size'], int) or settings['eval_size'] < 0:
+        raise ValueError('eval_size must be a nonnegative integer')
+    if settings.get('max_tokens') is not None and settings['max_tokens'] < 1:
+        raise ValueError('max_tokens must be positive')
+    settings['steps'] = end
+    return StagePlan(settings, stage, start, end, stage != 'continue', origin, seed,
+                     schedule_origin, schedule_updates, warmup)
+
+
+def validate_curriculum(old, new):
+    """Original retained-world expansion boundary, independent of training code."""
+    def world_key(sample):
+        return tuple(sorted(tuple(pair) for pair in sample['world']))
+    if any(old[key] != new[key] for key in ('validation', 'test')):
+        raise ValueError('held-out data must remain identical')
+    if new['train'][:len(old['train'])] != old['train']:
+        raise ValueError('all original training examples must be retained')
+    train = {world_key(sample) for sample in new['train']}
+    heldout = {world_key(sample) for split in ('validation', 'test') for sample in new[split]}
+    if train & heldout or len(train) <= len({world_key(sample) for sample in old['train']}):
+        raise ValueError('invalid training expansion')
+    ids = [sample['id'] for sample in new['train']]
+    if len(ids) != len(set(ids)):
+        raise ValueError('duplicate episode IDs')
+    for sample in new['train']:
+        mapping = dict(sample['world'])
+        if len(mapping) != 4 or len(sample['facts']) != 4 or len(sample['questions']) != 2:
+            raise ValueError('four-fact/two-question protocol changed')
+        if set(sample['facts']) != {f'{name} has a {color} key.' for name, color in mapping.items()}:
+            raise ValueError('fact and world mismatch')
+        for qa in sample['questions']:
+            if qa['color'] != mapping[qa['entity']] or qa['target'] != f"{qa['entity']} has a {qa['color']} key.":
+                raise ValueError('question label and world mismatch')
+    return len(train)

@@ -1,0 +1,87 @@
+{
+  "status": "five_fixtures_pass_unique_solution_and_support_sufficiency; review_clarifications_recorded",
+  "reviewed_design_sha256": "08a7e75d5b5a965c1a74e6814edbf572570dc2b86dbab5789a805eb3e258e279",
+  "scope": "Design and five fixtures only; no generated dataset, model run, or training.",
+  "fixtures": [
+    {
+      "world_id": "review-lookup-001",
+      "family": "lookup",
+      "answer": "red",
+      "full_input_oracle_answer_verified": true,
+      "support_subset_sufficient": true,
+      "verbatim_input_order_copy": true,
+      "paired_styles_separate_fresh_episodes": true
+    },
+    {
+      "world_id": "review-composition-001",
+      "family": "relation_composition",
+      "answer": "blue",
+      "full_input_oracle_answer_verified": true,
+      "support_subset_sufficient": true,
+      "verbatim_input_order_copy": true,
+      "paired_styles_separate_fresh_episodes": true
+    },
+    {
+      "world_id": "review-rule-001",
+      "family": "rule_application",
+      "answer": "yes",
+      "full_input_oracle_answer_verified": true,
+      "support_subset_sufficient": true,
+      "verbatim_input_order_copy": true,
+      "paired_styles_separate_fresh_episodes": true
+    },
+    {
+      "world_id": "review-comparison-001",
+      "family": "comparison_choice",
+      "answer": "P1",
+      "full_input_oracle_answer_verified": true,
+      "support_subset_sufficient": true,
+      "verbatim_input_order_copy": true,
+      "paired_styles_separate_fresh_episodes": true
+    },
+    {
+      "world_id": "review-update-001",
+      "family": "state_update",
+      "answer": "green",
+      "full_input_oracle_answer_verified": true,
+      "support_subset_sufficient": true,
+      "verbatim_input_order_copy": true,
+      "paired_styles_separate_fresh_episodes": true
+    }
+  ],
+  "necessary_clarifications": [
+    {
+      "topic": "support sufficiency versus minimality",
+      "finding": "Canonical copied support may be sufficient without being minimal. Removing the old time3 assignment leaves green; changing its timestamp to10 changes the answer to red.",
+      "required_rule": "Define intervention expectations explicitly. Do not require deletion or arbitrary modification of every support sentence to change the answer. Separate sensitivity tests from invariance tests."
+    },
+    {
+      "topic": "valid alternative support",
+      "finding": "Negative conjunction cases can have several valid sufficient evidence sets. A false checked condition alone can establish not-ready under the stated iff rule.",
+      "required_rule": "Use symbolic support sufficiency/faithfulness as the primary evidence criterion. Canonical exact copy and precision/recall against a chosen set are secondary formatting statistics."
+    },
+    {
+      "topic": "rule balance",
+      "finding": "Uniform sampling of the four checked/open truth combinations yields yes25/no75, not yes50/no50.",
+      "required_rule": "Declare the sampling distribution: e.g. balance final yes/no, and distribute the three negative combinations uniformly conditional on no."
+    }
+  ],
+  "long_stream_review": {
+    "axes_separated": true,
+    "same_style_views_need_fresh_state": true,
+    "shared_rule_vocabulary_required_before_long_compositions": true,
+    "related_new_tasks_vs_exact_replay_separated": true,
+    "matched_reset_tokens_exposures_optimizer_boundaries": true,
+    "BPTT_or_detachment_boundaries_must_be_declared": true,
+    "extra_requirement": "Every long-stream question intended to test memory must depend on earlier blocks. Repeating all its support in the current block creates a relearning control rather than a retention requirement.",
+    "D2_D3_attribution": "Record subsequent reads of D2-written rows; use matched D2 on/off and separate D3 controls before causal attribution. Output evidence and old fact acknowledgments both replay evidence."
+  },
+  "remaining_implementation_requirements_not_executed": [
+    "Use typed symbolic solvers and answer parsers supporting color, yes/no, identifiers with digits, and declared finite values; do not reuse whole-reply color-word scoring.",
+    "The final Answer line must be the last nonempty line and unique. Evidence alone must not count as an answer.",
+    "Report per-family and per-style free accuracy with typed baselines; do not compare an undifferentiated accuracy across two-choice yes/no and four-color tasks.",
+    "Keep all paired styles, renamings, and near-identical counterfactual variants within one split; evaluate entity OOD and template OOD separately.",
+    "The review examples are illustrative, not balanced statistical evidence of model generalization."
+  ],
+  "direct_answer_observation": "Direct targets have only the final Answer line; no supporting facts are inserted into those targets. All required facts remain present in the input for both styles."
+}

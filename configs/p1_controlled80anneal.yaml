@@ -1,0 +1,17 @@
+experiment_root: ../../looped-delta-ngram-p1
+stage: fresh
+model: models/Qwen3-0.6B
+writer_bundle: legacy_m1
+out: runs/package_controlled80anneal
+device: cuda:0
+input_mode: recompose
+seed: 17
+score_mode: cosine
+temperature: 0.2
+gate_policy: question_only
+diagnostics: true
+dataset: controlled
+retrieval: anneal
+steps: 80
+lr: 0.001
+writer_lr: 0.0003

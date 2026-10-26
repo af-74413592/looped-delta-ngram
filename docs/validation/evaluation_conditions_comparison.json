@@ -1,0 +1,15 @@
+{
+  "passed": true,
+  "conditions": [
+    "correct",
+    "zero",
+    "mismatch",
+    "no_recall",
+    "no_d2",
+    "no_d3"
+  ],
+  "episodes_per_condition": 4,
+  "comparison": "all historical metrics and prediction fields exactly equal; new audit fields allowed",
+  "new_entrypoint": "ldn.cli.main eval --config",
+  "gate_policy_inherited_without_override": true
+}

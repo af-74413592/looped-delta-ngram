@@ -1,0 +1,4 @@
+experiment_root: ../../looped-delta-ngram-p1
+dataset: mixed
+out: data/package_mixed_reasoning_v2.json
+seed: 1729
