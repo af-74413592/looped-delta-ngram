@@ -44,7 +44,7 @@ def model_pair(**overrides):
     legacy = old.LoopedMemory(old.MemoryConfig(**config))
     old_rng = torch.get_rng_state().clone()
     torch.set_rng_state(before)
-    new = packaged.LoopedMemory(packaged.MemoryConfig(**config))
+    new = packaged.LoopedMemory(packaged.MemoryConfig(**config, retrieval_space='registered'))
     new_rng = torch.get_rng_state().clone()
     return legacy, new, old_rng, new_rng
 
@@ -87,8 +87,9 @@ class MemoryPackageParityTests(unittest.TestCase):
             self.assertTrue(torch.equal(getattr(first, name), getattr(second, name)), name)
         self.assertEqual(first.summary(), second.summary())
 
-    def test_all_original_method_bodies_are_verbatim(self):
+    def test_only_full_table_extension_methods_differ_from_original_source(self):
         old = reference_module()
+        changed = set()
         for class_name in ('MemoryConfig', 'MemoryState', 'ReadResult', 'RowWriter', 'LoopedMemory'):
             original = getattr(old, class_name)
             moved = getattr(packaged, class_name)
@@ -100,13 +101,17 @@ class MemoryPackageParityTests(unittest.TestCase):
                 else:
                     continue
                 with self.subTest(owner=class_name, method=name):
-                    self.assertEqual(inspect.getsource(value), inspect.getsource(counterpart))
+                    if inspect.getsource(value) != inspect.getsource(counterpart):
+                        changed.add((class_name, name))
+        self.assertEqual(changed, {('MemoryConfig', '__post_init__'), ('ReadResult', 'summary'),
+                                  ('LoopedMemory', 'total_rows'), ('LoopedMemory', 'retrieve'),
+                                  ('LoopedMemory', '_apply_rows'), ('LoopedMemory', '_apply_block_mean')})
 
     def test_initial_values_registration_order_and_rng_are_exact(self):
         for heads in (2, 4):
             with self.subTest(heads=heads):
                 old, new, old_rng, new_rng = model_pair(num_heads=heads)
-                self.assertEqual(asdict(old.config), asdict(new.config))
+                self.assertEqual({**asdict(old.config), 'retrieval_space': 'registered'}, asdict(new.config))
                 self.assertEqual(list(old.state_dict()), list(new.state_dict()))
                 self.assertEqual([n for n, _ in old.named_parameters()], [n for n, _ in new.named_parameters()])
                 self.assertEqual([n for n, _ in old.named_modules()], [n for n, _ in new.named_modules()])

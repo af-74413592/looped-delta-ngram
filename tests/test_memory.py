@@ -18,7 +18,7 @@ class MemoryTests(unittest.TestCase):
         torch.manual_seed(103)
         self.config = MemoryConfig(
             hidden_size=8, num_heads=2, row_dim=6, buckets=32,
-            writer_width=12, key_dim=4, head_dim=3, delta_cap=2.0, seed=17,
+            writer_width=12, key_dim=4, head_dim=3, delta_cap=2.0, seed=17, retrieval_space='registered',
         )
         self.memory = LoopedMemory(self.config)
         self.query = torch.randn(8, requires_grad=True)

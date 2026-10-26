@@ -26,7 +26,8 @@ def grad_norm(parameters):
 
 class Pilot(nn.Module):
     def __init__(self, model_path, device, input_mode, seed=17, writer_bundle=None,
-                 score_mode='scaled_dot', temperature=1.0, gate_policy='learned', diagnostics=False):
+                 score_mode='scaled_dot', temperature=1.0, gate_policy='learned', diagnostics=False,
+                 retrieval_space='full_table'):
         super().__init__()
         torch.manual_seed(seed)
         self.tokenizer = AutoTokenizer.from_pretrained(model_path, local_files_only=True)
@@ -35,7 +36,8 @@ class Pilot(nn.Module):
             attn_implementation='sdpa').to(device).eval()
         self.base.requires_grad_(False)
         h = self.base.config.hidden_size
-        self.mem = LoopedMemory(MemoryConfig(hidden_size=h, seed=seed,score_mode=score_mode)).to(device)
+        self.mem = LoopedMemory(MemoryConfig(hidden_size=h, seed=seed, score_mode=score_mode,
+                                             retrieval_space=retrieval_space)).to(device)
         self.writer_receipt = self.mem.load_m1(writer_bundle) if writer_bundle else None
         nn.init.zeros_(self.mem.memory_gate.weight)
         nn.init.constant_(self.mem.memory_gate.bias, 2.0)
@@ -140,10 +142,11 @@ class Pilot(nn.Module):
         # At inference a learned closed gate skips Q/K scoring, F2 and D2.
         # Explicit gate overrides retain F2 for the zero-gate identity tests.
         controlled_off = (gate_value is None and getattr(self,'gate_policy','learned') == 'question_only' and not active)
-        skip_recall = self.no_recall or not state.delta or controlled_off or (
+        no_candidates = self.mem.config.retrieval_space == 'registered' and not state.delta
+        skip_recall = self.no_recall or no_candidates or controlled_off or (
             gate_value is None and not torch.is_grad_enabled() and not active)
         if skip_recall:
-            reason = 'disabled' if self.no_recall else ('no_candidates' if not state.delta else gate_reason)
+            reason = 'disabled' if self.no_recall else ('no_candidates' if no_candidates else gate_reason)
             if trace:
                 self.last_trace.append({
                     'h1': h1, 'read': None, 'h2': None,

@@ -114,7 +114,7 @@ def main(argv=None):
         options.device or config['device'], config["input_mode"], config["seed"],
         writer_bundle=str(resolve_saved_asset(options.writer_bundle or config['writer_bundle'], checkpoint_path, root)),
         score_mode=config["score_mode"], temperature=config["temperature"],
-        gate_policy=config["gate_policy"], diagnostics=True,
+        gate_policy=config["gate_policy"], diagnostics=True, retrieval_space=config['retrieval_space'],
     )
     load_addons_strict(pilot, checkpoint["addons"])
     pilot.eval().requires_grad_(False)

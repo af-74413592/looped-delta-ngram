@@ -86,8 +86,9 @@ def worker(cli):
     settings = {'writer_lr': .0003, 'lr': .001}
 
     def construct(cls=Pilot, policy='question_only'):
+        options = {'retrieval_space': 'registered'} if cli.worker == 'new' else {}
         return cls(cli.model, cli.device, 'recompose', cli.seed, cli.writer_bundle,
-                   score_mode='cosine', temperature=.2, gate_policy=policy, diagnostics=True)
+                   score_mode='cosine', temperature=.2, gate_policy=policy, diagnostics=True, **options)
 
     def train_two(pilot, samples, opt, trainable, rng, order, generic=False):
         records = []

@@ -11,10 +11,12 @@ def model_turns(sample, facts=None):
     """Construct model inputs without exposing graph, provenance, or task labels."""
     facts = sample['facts'] if facts is None else facts
     legacy = sample['episode_format'] == 'legacy_color'
+    fact_targets = sample.get('fact_targets')
     turns = []
-    for fact in facts:
+    for index, fact in enumerate(facts):
         colors = set(re.findall(r'\b(red|blue|green|yellow)\b', fact.lower()))
-        turn = {'question': fact, 'target': 'Noted. ' + fact,
+        target = 'Noted. ' + fact if fact_targets is None else fact_targets[index]
+        turn = {'question': fact, 'target': target,
                 'color': next(iter(colors)) if len(colors) == 1 else None, 'turn_type': 'fact'}
         if legacy:
             turn.update(color=re.search(r'\b(red|blue|green|yellow)\b', fact)[0],
@@ -33,8 +35,11 @@ def model_turns(sample, facts=None):
 def run_episode(pilot, sample, training, retrieval_mode, alpha, trace, condition, max_tokens):
     sample = normalize_episode(sample)
     legacy = sample['episode_format'] == 'legacy_color'
+    aggregation = sample.get('loss_aggregation', 'per_turn_mean')
+    pilot.last_loss_aggregation = aggregation
     max_tokens = (18 if legacy else 32) if max_tokens is None else max_tokens
-    if max_tokens < 1 or (not legacy and not sample['questions']):
+    fact_only_balanced = aggregation == 'balanced_turn_types' and bool(sample['facts'])
+    if max_tokens < 1 or (not legacy and not sample['questions'] and not fact_only_balanced):
         raise ValueError('positive max_tokens and at least one question required')
     intervention = get_condition(condition)
     facts = intervention.facts(sample['facts'])
@@ -67,6 +72,8 @@ def run_episode(pilot, sample, training, retrieval_mode, alpha, trace, condition
                              'turn_events': {k: state.events[k]-before_events[k] for k in state.events}})
                 if legacy:
                     pred.update(entity=qa['entity'], recall_timing_label=qa['recall_timing_label'])
+                if 'loss_aggregation' in sample:
+                    pred['episode_loss_aggregation'] = aggregation
                 if kind == 'question':
                     q_index = index-len(facts)
                     original = sample['questions'][q_index]
@@ -78,6 +85,8 @@ def run_episode(pilot, sample, training, retrieval_mode, alpha, trace, condition
                                  'final_answer_prefix': original.get('final_answer_prefix'),
                                  'pair_id': original.get('pair_id'), 'family': original.get('family', 'unspecified'),
                                  'target_entity': original.get('target_entity'), 'audit': original.get('audit', {})})
+                    if original.get('scoring_profile') is not None:
+                        pred['scoring_profile'] = original['scoring_profile']
                 else:
                     pred['fact_index'] = index
                 if getattr(pilot, 'diagnostics', False):
@@ -113,4 +122,9 @@ def run_episode(pilot, sample, training, retrieval_mode, alpha, trace, condition
             pilot.last_read_result = None
     pilot.last_loss_breakdown = {k: float(torch.stack(v).mean().detach()) for k, v in per_type.items() if v}
     pilot.last_token_metrics = aggregate_token_metrics(predictions)
+    if aggregation == 'balanced_turn_types':
+        # Average differentiable turn means within each present type, then give
+        # those types equal weight. No detached diagnostic enters the objective.
+        type_means = [torch.stack(values).mean() for values in per_type.values() if values]
+        return torch.stack(type_means).mean() if type_means else None, predictions, state
     return torch.stack(losses).mean() if losses else None, predictions, state

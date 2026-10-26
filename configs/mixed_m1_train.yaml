@@ -10,6 +10,9 @@ input_mode: recompose
 score_mode: cosine
 temperature: 0.2
 gate_policy: learned
+retrieval: hard
+retrieval_space: registered
+gate_warmup: false
 diagnostics: true
 lr: 0.001
 writer_lr: 0.0003

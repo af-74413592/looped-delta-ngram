@@ -117,7 +117,8 @@ def diagnose(run_path, root, device, samples):
     args = compatibility_receipt['effective_args']
     pilot = DiagnosticPilot(str(resolve_saved_asset(args['model'], checkpoint_path, root)),
                             device, args['input_mode'], args['seed'],
-                            writer_bundle=str(resolve_saved_asset(args['writer_bundle'], checkpoint_path, root)))
+                            writer_bundle=str(resolve_saved_asset(args['writer_bundle'], checkpoint_path, root)),
+                            retrieval_space=args['retrieval_space'])
     load_addons_strict(pilot, checkpoint['addons'])
     pilot.requires_grad_(False)
     pilot.eval()

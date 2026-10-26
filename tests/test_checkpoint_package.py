@@ -3,6 +3,7 @@ import copy
 import io
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import random
 import tempfile
 import unittest
@@ -161,6 +162,7 @@ class TinyAddons(nn.Module):
     def __init__(self, gate_trainable):
         super().__init__()
         self.mem = nn.Module()
+        self.mem.config = SimpleNamespace(num_heads=2, buckets=16384, retrieval_space='registered')
         self.mem.W1 = nn.Linear(3, 3)
         self.mem.W2 = nn.Linear(3, 3)
         self.mem.W3 = nn.Linear(3, 3)
@@ -469,10 +471,79 @@ class StagePolicyTests(unittest.TestCase):
                           plan.settings['eval_episodes_per_family'], plan.settings['max_tokens']),
                          ('learned', 80, 4, 160))
         self.assertTrue(plan.new_sampler)
-        self.assertFalse(plan.warmup_enabled)
-        self.assertTrue(all(schedule(plan.settings['retrieval'], step, 160) == ('hard', 1.0)
-                            and not gate_warmup('learned', step, 160, plan.warmup_enabled)
-                            for step in range(160)))
+        self.assertTrue(plan.warmup_enabled)
+        modes = [schedule(plan.settings['retrieval'], step, 160)[0] for step in range(160)]
+        self.assertEqual(modes, ['dense']*40 + ['mixed']*40 + ['hard']*80)
+        self.assertEqual([gate_warmup('learned', step, 160, plan.warmup_enabled)
+                          for step in range(160)], [True]*40 + [False]*120)
+        self.assertEqual(plan.settings['gate_warmup'], True)
+
+    def test_mixed_input_modes_have_identical_stage_protocol(self):
+        from dataclasses import asdict
+        from looped_delta_ngram.train.stages import make_stage_plan
+        for initialization in ('m1', 'checkpoint'):
+            payload, receipt = self.parent(528) if initialization == 'checkpoint' else (None, None)
+            common = {'stage': 'mixed', 'initialization': initialization,
+                      'model': '/model', 'writer_bundle': '/writers', 'out': '/new'}
+            plans = [make_stage_plan({**common, 'input_mode': mode}, payload, receipt)
+                     for mode in ('recompose', 'hidden_feedback')]
+            with self.subTest(initialization=initialization):
+                first, second = (asdict(plan) for plan in plans)
+                self.assertEqual(first['settings'].pop('input_mode'), 'recompose')
+                self.assertEqual(second['settings'].pop('input_mode'), 'hidden_feedback')
+                self.assertEqual(first, second)
+                self.assertEqual(plans[1].warmup_enabled, initialization == 'm1')
+                self.assertEqual(plans[1].settings['gate_policy'], 'learned')
+                self.assertEqual(plans[1].settings['retrieval'], 'anneal' if initialization == 'm1' else 'hard')
+                self.assertEqual(plans[1].sampler_seed, 271828)
+        with self.assertRaisesRegex(ValueError, 'input mode'):
+            make_stage_plan({**common, 'input_mode': 'invalid'}, payload, receipt)
+
+    def test_explicit_retrieval_is_respected_and_warmup_is_independent(self):
+        from looped_delta_ngram.train.stages import make_stage_plan
+        from looped_delta_ngram.train.schedule import gate_warmup, schedule
+        for stage, initialization in (('fresh', 'm1'), ('mixed', 'm1'),
+                                      ('mixed', 'checkpoint'), ('curriculum', 'checkpoint')):
+            payload, receipt = self.parent(528) if initialization == 'checkpoint' else (None, None)
+            for retrieval in ('anneal', 'hard'):
+                for warming in (False, True):
+                    with self.subTest(stage=stage, initialization=initialization,
+                                      retrieval=retrieval, warming=warming):
+                        plan = make_stage_plan({'stage': stage, 'initialization': initialization,
+                            'model': '/model', 'writer_bundle': '/writers', 'out': '/new',
+                            'retrieval': retrieval, 'gate_warmup': warming}, payload, receipt)
+                        self.assertEqual(plan.settings['retrieval'], retrieval)
+                        self.assertIs(plan.settings['gate_warmup'], warming)
+                        self.assertIs(plan.warmup_enabled, warming)
+                        first_mode = schedule(plan.settings['retrieval'], 0, plan.schedule_updates)[0]
+                        self.assertEqual(first_mode, 'dense' if retrieval == 'anneal' else 'hard')
+                        if plan.settings['gate_policy'] == 'learned':
+                            self.assertIs(gate_warmup('learned', 0, plan.schedule_updates, plan.warmup_enabled), warming)
+
+    def test_continuation_retains_saved_schedule_and_rejects_warmup_change(self):
+        from looped_delta_ngram.train.stages import make_stage_plan
+        from looped_delta_ngram.train.schedule import schedule
+        payload, receipt = self.parent(580)
+        payload['args'].update(steps=688, gate_policy='learned', gate_warmup=True)
+        payload.update(sampler_origin_global_step=528, sampler_step=52,
+                       sampler_seed=271828, schedule_origin_global_step=528,
+                       schedule_total_updates=160, gate_warmup_enabled=False)
+        for supplied in ({}, {'gate_warmup': False}):
+            plan = make_stage_plan({'stage': 'continue', 'steps': 900, 'out': '/new', **supplied}, payload, receipt)
+            self.assertEqual((plan.start, plan.end, plan.schedule_origin, plan.schedule_updates), (580, 900, 528, 160))
+            self.assertEqual((plan.sampler_origin, plan.sampler_seed), (528, 271828))
+            self.assertFalse(plan.warmup_enabled)
+            self.assertFalse(plan.settings['gate_warmup'])
+            self.assertEqual(schedule(plan.settings['retrieval'], plan.start-plan.schedule_origin,
+                                      plan.schedule_updates), schedule('anneal', 52, 160))
+            self.assertEqual(schedule('anneal', 52, 160)[0], 'mixed')
+        with self.assertRaisesRegex(ValueError, 'gate_warmup'):
+            make_stage_plan({'stage': 'continue', 'steps': 900, 'out': '/new', 'gate_warmup': True}, payload, receipt)
+        for stage in ('fresh', 'mixed'):
+            for warming in ('false', 0, 1):
+                with self.subTest(stage=stage, warming=warming), self.assertRaisesRegex(ValueError, 'boolean'):
+                    make_stage_plan({'stage': stage, 'initialization': 'm1', 'model': '/model',
+                                     'writer_bundle': '/writers', 'out': '/new', 'gate_warmup': warming})
 
     def test_initialization_constraints_and_old_defaults(self):
         from looped_delta_ngram.train.stages import initialization_policy, make_stage_plan
@@ -498,6 +569,7 @@ class M1StartTests(unittest.TestCase):
     def initialized_model(self):
         from looped_delta_ngram.train.loop import _tensor_state_digest
         model = TinyAddons(True)
+        model.mem.config.retrieval_space = 'full_table'
         model.base = nn.Linear(3, 3).requires_grad_(False)
         model.mem.W2.load_state_dict(model.mem.W1.state_dict())
         model.mem.W3.load_state_dict(model.mem.W1.state_dict())
@@ -519,7 +591,11 @@ class M1StartTests(unittest.TestCase):
         self.assertTrue(receipt['actual_writers_match_released_m1'])
         self.assertTrue(receipt['actual_writer_storage_independent'])
         self.assertTrue(receipt['gate_parameters_trainable'])
-        self.assertFalse(receipt['gate_warmup_enabled'])
+        self.assertTrue(receipt['gate_warmup_enabled'])
+        self.assertTrue(receipt['first_update_gate_warmup'])
+        self.assertEqual(receipt['first_update_retrieval'], 'dense')
+        self.assertEqual(receipt['retrieval_space'], 'full_table')
+        self.assertEqual(receipt['physical_candidate_count'], 32768)
         with torch.no_grad(): model.mem.W2.weight.add_(1)
         with self.assertRaisesRegex(RuntimeError, 'actual initialized writer'):
             m1_initialization_receipt(model, opt, names, plan)
@@ -529,7 +605,17 @@ class M1StartTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'zero optimizer'):
             m1_initialization_receipt(model, opt, names, plan)
 
-    def test_mixed_m1_runs_single_loop_without_loading_parent_or_evaluating_test(self):
+    def test_receipt_reports_next_scheduled_warmup_separately_from_constructor_flag(self):
+        from looped_delta_ngram.train.loop import m1_initialization_receipt
+        from looped_delta_ngram.train.stages import make_stage_plan
+        model = self.initialized_model()
+        plan = make_stage_plan({'stage': 'fresh', 'model': '/model', 'writer_bundle': '/writers', 'out': '/new'})
+        opt, _, names = optimizer_for(model, plan.settings)
+        receipt = m1_initialization_receipt(model, opt, names, plan)
+        self.assertFalse(receipt['gate_warmup_before_first_update'])
+        self.assertTrue(receipt['first_update_gate_warmup'])
+
+    def test_mixed_m1_accepts_single_qa_without_loading_parent_or_evaluating_test(self):
         from contextlib import ExitStack, redirect_stdout
         from types import SimpleNamespace
         from looped_delta_ngram.train.loop import train
@@ -543,6 +629,7 @@ class M1StartTests(unittest.TestCase):
                 initialized = test.initialized_model()
                 self.base = initialized.base
                 self.mem = initialized.mem
+                self.mem.config.retrieval_space = kwargs['retrieval_space']
                 self.recall_projection = initialized.recall_projection
                 self.writer_receipt = initialized.writer_receipt
                 self.device = torch.device(device)
@@ -562,16 +649,17 @@ class M1StartTests(unittest.TestCase):
 
         def evaluate(pilot, samples, **kwargs):
             evaluated.append([sample['split'] for sample in samples])
-            return {'predictions': [], 'n_questions': len(samples)*2}
+            return {'predictions': [], 'n_questions': sum(len(s['questions']) for s in samples)}
 
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             root = Path(tmp)
             examples = []
             for split in ('train', 'validation', 'test'):
                 examples.append({'id': split, 'split': split, 'episode_format': 'generic',
+                    'loss_aggregation': 'balanced_turn_types', 'fact_targets': ['Noted: Source.'],
                     'facts': ['A fact.'], 'questions': [
                         {'question': f'Question {index}?', 'answer': 'yes', 'target': 'yes',
-                         'allowed_answers': ['yes', 'no'], 'family': 'lookup'} for index in range(2)]})
+                         'allowed_answers': ['yes', 'no'], 'family': 'lookup'} for index in range(1)]})
             data = root/'data.json'; data.write_text(json.dumps(examples), encoding='utf-8')
             stack.enter_context(mock.patch('looped_delta_ngram.model.Pilot', FakePilot))
             stack.enter_context(mock.patch('looped_delta_ngram.eval.evaluate.evaluate', evaluate))
@@ -584,21 +672,29 @@ class M1StartTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()):
                 summary = train({'stage': 'mixed', 'initialization': 'm1', 'model': '/model',
                                  'writer_bundle': '/trained_writers', 'device': 'cpu', 'data': str(data),
-                                 'out': str(root/'run'), 'updates': 2, 'eval_interval': 1})
+                                 'out': str(root/'run'), 'updates': 2, 'eval_interval': 1,
+                                 'gate_warmup': False})
             receipt = json.loads((root/'run/initialization_receipt.json').read_text(encoding='utf-8'))
             saved = torch.load(root/'run/final_addons.pt', weights_only=True)
             self.assertEqual(receipt['optimizer_state_count'], 0)
             self.assertFalse(receipt['parent_optimizer_loaded'])
+            self.assertFalse(receipt['first_update_gate_warmup'])
+            self.assertEqual(receipt['first_update_retrieval'], 'dense')
             self.assertFalse((root/'run/resume_receipt.json').exists())
             self.assertEqual((saved['step'], saved['sampler_step'], saved['sampler_origin_global_step'],
                               saved['sampler_seed']), (2, 2, 0, 271828))
             self.assertEqual(saved['args']['initialization'], 'm1')
+            self.assertEqual(saved['lineage']['loss_aggregation'], 'balanced_turn_types')
+            run_config = json.loads((root/'run/config.json').read_text(encoding='utf-8'))
+            self.assertEqual(run_config['loss_aggregation'], 'balanced_turn_types')
+            self.assertEqual(run_config['loss'], 'mean_of_turn_type_means_of_target_token_CE_including_EOS')
             self.assertIsNone(saved['lineage']['parent_checkpoint'])
             self.assertEqual(summary['test_evaluation'], 'not_run_by_training')
         self.assertEqual(len(calls), 2)
         self.assertTrue(all(split == 'train' and not warmup and reason == 'learned_st'
-                            and kwargs['retrieval_mode'] == 'hard' and kwargs['alpha'] == 1.
                             for split, warmup, reason, kwargs in calls))
+        self.assertEqual([(kwargs['retrieval_mode'], kwargs['alpha']) for _, _, _, kwargs in calls],
+                         [('dense', 0.0), ('hard', 1.0)])
         self.assertEqual(evaluated, [['validation'], ['validation'], ['validation']])
         self.assertEqual(built[0][:3], ('/model', '/trained_writers', 17))
 

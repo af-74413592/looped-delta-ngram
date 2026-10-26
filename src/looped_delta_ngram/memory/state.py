@@ -25,6 +25,7 @@ class MemoryConfig:
     update_mode: str = "legacy_mean"
     score_mode: str = "scaled_dot"
     seed: int = 17
+    retrieval_space: str = "full_table"
 
     def __post_init__(self) -> None:
         for name in ("hidden_size", "num_heads", "row_dim", "buckets",
@@ -41,6 +42,8 @@ class MemoryConfig:
             raise ValueError("update_mode must be legacy_mean or sequential")
         if self.score_mode not in {"scaled_dot", "cosine"}:
             raise ValueError("score_mode must be scaled_dot or cosine")
+        if self.retrieval_space not in {"full_table", "registered"}:
+            raise ValueError("retrieval_space must be full_table or registered")
 
 
 def _stage_counts() -> dict[str, int]:
@@ -53,7 +56,12 @@ def _stage_betas() -> dict[str, list[Tensor]]:
 
 @dataclass
 class MemoryState:
-    """Owner-local sparse deltas. Never share one state across different owners."""
+    """Owner-local sparse values and graphs, independent of the full candidate domain.
+
+    A stored zero can retain a straight-through write graph. Full-table reads
+    treat it numerically like an unstored zero, without using occupancy as a mask.
+    Never share one state across different owners.
+    """
 
     owner: str
     delta: dict[Row, Tensor] = field(default_factory=dict)

@@ -271,7 +271,8 @@ def main(argv=None):
     dump(args.out / 'episode.json', sample)
     pilot = Pilot(str(model), args.device or settings['device'], settings['input_mode'],
                   settings['seed'], str(writer), score_mode=settings['score_mode'],
-                  temperature=settings['temperature'], gate_policy=settings['gate_policy'], diagnostics=True)
+                  temperature=settings['temperature'], gate_policy=settings['gate_policy'], diagnostics=True,
+                  retrieval_space=settings['retrieval_space'])
     load_addons_strict(pilot, payload['addons'])
     loaded_g_exact = all(torch.equal(value.detach().cpu(), payload['addons']['mem.memory_gate.' + name])
                          for name, value in pilot.mem.memory_gate.named_parameters())

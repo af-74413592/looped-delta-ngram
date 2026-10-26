@@ -39,7 +39,7 @@ class ToyTokenizer:
         return " ".join(inverse.get(token, "?") for token in ids if token != self.eos_token_id)
 
 def tiny_pilot(mode="recompose", score_mode="scaled_dot", temperature=1.0,
-               gate_policy="always_on", diagnostics=False):
+               gate_policy="always_on", diagnostics=False, retrieval_space="registered"):
     torch.manual_seed(13)
     pilot = Pilot.__new__(Pilot)
     nn.Module.__init__(pilot)
@@ -56,7 +56,7 @@ def tiny_pilot(mode="recompose", score_mode="scaled_dot", temperature=1.0,
     pilot.mem = LoopedMemory(MemoryConfig(
         hidden_size=32, num_heads=2, row_dim=32, buckets=16,
         writer_width=12, key_dim=4, head_dim=3, delta_cap=10.0, seed=13,
-        score_mode=score_mode,
+        score_mode=score_mode, retrieval_space=retrieval_space,
     ))
     pilot.mem.memory_gate.requires_grad_(gate_policy == "learned")
     pilot.gate_policy = gate_policy

@@ -7,7 +7,8 @@ import pytest
 def saved_settings():
     return {'model': 'assets/custom-backbone', 'writer_bundle': 'assets/custom-writer',
             'device': 'cpu', 'input_mode': 'recompose', 'seed': 17,
-            'score_mode': 'cosine', 'temperature': 0.2, 'gate_policy': 'question_only'}
+            'score_mode': 'cosine', 'temperature': 0.2, 'gate_policy': 'question_only',
+            'retrieval_space': 'registered'}
 
 
 def test_readout_resolves_v1_saved_assets_before_model_loading(tmp_path, monkeypatch):
@@ -28,7 +29,8 @@ def test_readout_resolves_v1_saved_assets_before_model_loading(tmp_path, monkeyp
     with pytest.raises(ConstructorReached):
         readout.diagnose(tmp_path / 'relocated_run', tmp_path, 'cpu', [])
     assert calls == [((str(tmp_path / settings['model']), 'cpu', 'recompose', 17),
-                      {'writer_bundle': str(tmp_path / settings['writer_bundle'])})]
+                      {'writer_bundle': str(tmp_path / settings['writer_bundle']),
+                       'retrieval_space': 'registered'})]
 
 
 @pytest.mark.parametrize('profile', ['p1_v2', 'package_v2'])
@@ -74,7 +76,8 @@ def test_rollout_metadata_uses_saved_assets_and_correct_snapshot_directory(tmp_p
     assert calls == [((str(tmp_path / settings['model']), 'cpu', 'recompose', 17),
                       {'writer_bundle': str(tmp_path / settings['writer_bundle']),
                        'score_mode': 'cosine', 'temperature': 0.2,
-                       'gate_policy': 'question_only', 'diagnostics': True})]
+                       'gate_policy': 'question_only', 'diagnostics': True,
+                       'retrieval_space': 'registered'})]
     summary = json.loads((out / 'summary.json').read_text(encoding='utf-8'))
     folder = 'source_snapshot' if historical else 'package_source_snapshot'
     assert summary['source_snapshot'] == str(run / folder)

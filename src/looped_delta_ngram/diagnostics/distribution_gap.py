@@ -445,7 +445,8 @@ def main(argv=None):
                        options.device or settings['device'], settings["input_mode"], settings["seed"],
                        writer_bundle=str(resolve_saved_asset(options.writer_bundle or settings['writer_bundle'], checkpoint_path, root)),
                        score_mode=settings["score_mode"], temperature=settings["temperature"],
-                       gate_policy=settings["gate_policy"], diagnostics=True)
+                       gate_policy=settings["gate_policy"], diagnostics=True,
+                       retrieval_space=settings['retrieval_space'])
     pilot.current, pilot.decode_active = None, False
     load_addons_strict(pilot, checkpoint["addons"])
     pilot.eval().requires_grad_(False)

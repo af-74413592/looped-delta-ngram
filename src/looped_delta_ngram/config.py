@@ -9,10 +9,10 @@ PATH_KEYS = {'model', 'writer_bundle', 'checkpoint', 'data', 'out', 'run', 'sour
              'parent', 'reference', 'initial', 'final', 'baseline_run', 'data_path'}
 COMMON_KEYS = {'model', 'writer_bundle', 'checkpoint', 'data', 'out', 'root',
     'experiment_root', 'device', 'seed', 'num_threads', 'compatibility',
-    'input_mode', 'score_mode', 'temperature', 'gate_policy', 'diagnostics', 'max_tokens',
+    'input_mode', 'score_mode', 'retrieval_space', 'temperature', 'gate_policy', 'diagnostics', 'max_tokens',
     'eval_size', 'conditions', 'baseline'}
 COMMAND_KEYS = {
-    'train': COMMON_KEYS | {'stage', 'initialization', 'steps', 'updates', 'stage_seed', 'dataset', 'retrieval',
+    'train': COMMON_KEYS | {'stage', 'initialization', 'steps', 'updates', 'stage_seed', 'dataset', 'retrieval', 'gate_warmup',
         'lr', 'writer_lr', 'eval_interval', 'eval_episodes_per_family', 'skip_evaluation',
         'smoke'},
     'eval': COMMON_KEYS | {'condition', 'no_d2', 'no_d3', 'splits',
@@ -61,11 +61,12 @@ def load_config(path, command=None):
         if key in value and (not isinstance(value[key], list) or not value[key] or
                              not all(isinstance(x, str) for x in value[key])):
             raise ValueError(f'{key} must be a nonempty list of strings')
-    for key in ('diagnostics', 'skip_evaluation', 'smoke', 'no_d2', 'no_d3', 'validate_only', 'no_system_prompt'):
+    for key in ('diagnostics', 'gate_warmup', 'skip_evaluation', 'smoke', 'no_d2', 'no_d3', 'validate_only', 'no_system_prompt'):
         if key in value and type(value[key]) is not bool:
             raise ValueError(f'{key} must be a YAML boolean (true or false)')
     choices = {'input_mode': ('recompose', 'hidden_feedback'),
                'score_mode': ('scaled_dot', 'cosine'),
+               'retrieval_space': ('full_table', 'registered'),
                'gate_policy': ('learned', 'question_only', 'always_on'),
                'retrieval': ('hard', 'anneal'),
                'stage': ('fresh', 'continue', 'curriculum', 'mixed'),

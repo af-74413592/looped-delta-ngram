@@ -34,7 +34,8 @@ def test_config_rejects_typos_and_wrong_list_types(tmp_path):
 
 @pytest.mark.parametrize('option', ["skip_evaluation: 'false'", "diagnostics: 1", 'input_mode: recompoze',
                                    'checkpoint_interval: 3', 'no_d2: true', 'updates: 5',
-                                   'temperature: .nan', 'conditions: [unknown]'])
+                                   'temperature: .nan', 'conditions: [unknown]', "gate_warmup: 'false'",
+                                   'retrieval_space: written_only', 'retrieval_space: true'])
 def test_training_rejects_silent_protocol_changes(tmp_path, option):
     path = tmp_path/'bad.yaml'
     path.write_text('out: result\n'+option+'\n', encoding='utf-8')
@@ -73,6 +74,25 @@ def test_mixed_m1_example_is_explicit_and_has_no_parent_checkpoint(monkeypatch):
     assert value['model'].endswith('models/Qwen3-0.6B') or value['model'].endswith('models\\Qwen3-0.6B')
     assert value['writer_bundle'].endswith('legacy_m1')
     assert (value['seed'], value['stage_seed'], value['updates'], value['gate_policy']) == (17, 271828, 160, 'learned')
+    assert value['retrieval'] == 'hard' and value['gate_warmup'] is False
+    assert value['eval_interval'] == 80 and value['eval_episodes_per_family'] == 4
+    assert value['data'].endswith('mixed_reasoning_v2.json')
+    assert value['retrieval_space'] == 'registered'
+    assert value['out'].endswith('mixed_m1_v1_160')
+
+
+def test_mixed_h1_example_changes_only_input_mode_and_output(monkeypatch):
+    monkeypatch.delenv('LDN_EXPERIMENT_ROOT', raising=False)
+    root = Path(__file__).resolve().parents[1]/'configs'
+    reference = load_config(root/'mixed_m1_train.yaml', 'train')
+    h1 = load_config(root/'mixed_m1_h1_train.yaml', 'train')
+    self_keys = {key for key in reference.keys() | h1.keys() if reference.get(key) != h1.get(key)}
+    assert self_keys == {'input_mode', 'out'}
+    assert reference['input_mode'] == 'recompose' and h1['input_mode'] == 'hidden_feedback'
+    assert h1['out'].endswith('mixed_m1_h1_v1_160')
+    assert h1['retrieval_space'] == 'registered'
+    assert reference['device'] == h1['device'] == 'cuda:0'
+    assert h1['retrieval'] == 'hard' and h1['gate_warmup'] is False
 
 
 def test_historical_asset_resolution_uses_run_origin(tmp_path):

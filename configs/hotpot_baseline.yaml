@@ -1,0 +1,11 @@
+experiment_root: ../../looped-delta-ngram-p1
+baseline: generic
+model: models/Qwen3-0.6B
+data: data/hotpot_bridge_v1_train1600_val64_test256.json
+out: results/hotpot_bridge_v1_validation_baseline
+splits: [validation]
+conditions: [full_context, query_only]
+device: cuda:0
+batch_size: 1
+max_new_tokens: 64
+seed: 17

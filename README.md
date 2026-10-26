@@ -2,7 +2,7 @@
 
 Sparse, per-episode delta memory around a frozen language model. Facts and questions share one conversational execution path; memory reads and writes carry information between turns.
 
-The package preserves the existing P1 mechanism and checkpoints. **Looped** describes the feedback from memory to the model and back into memory. The current implementation performs one association read per eligible turn; the name does not imply repeated internal reasoning iterations.
+The package supports historical P1 checkpoints and a new full-table association reader. New runs default to all **2 × 16,384 = 32,768 physical slots**, including never-written and zero-valued slots. Historical P1 v1/v2 runs searched only registered rows; their results do not establish full-space retrieval. **Looped** describes feedback from memory to the model and back into memory. There is one association read per eligible turn, not repeated internal reasoning iterations.
 
 ## Quick start
 
@@ -60,26 +60,37 @@ scripts/        offline plotting, report analysis, and source archiving
 
 ## Experiment stages
 
-| Configuration | Stage | Historical protocol |
+| Configuration | Stage | Purpose and status |
 | --- | --- | --- |
-| `p1_controlled80anneal.yaml` | Fresh | 80 updates, controlled worlds, dense-to-hard retrieval, question-only gate. |
+| `p1_controlled80anneal.yaml` | Fresh | 80-update controlled-world recipe with dense-to-hard retrieval and a question-only gate. New runs use the full-table default. |
 | `continue400.yaml` | Continue | Resume weights, AdamW, RNG, and sampler to global step 400. |
 | `curriculum32to528.yaml` | Curriculum | Retain checkpoint state; start a declared sampler for 128 additional updates. |
-| `mixed_m1_train.yaml` | Mixed | Start from the trained delta-ngram M1/D1 writer, with fresh association modules and AdamW; learned G from the first update. |
+| `mixed_m1_train.yaml` / `mixed_m1_h1_train.yaml` | Mixed | Historical-reference 160-update registered-row recipes: hard retrieval, learned G, no forced-open warmup. |
+| `hotpot_m1_train.yaml` / `hotpot_m1_h1_train.yaml` | Mixed | Preparing the 3,200-update full-table recompose/H1 pair, initialized from trained M1/D1 with retrieval annealing and forced-open gate warmup. |
 | `hops_eval.yaml` | Evaluation | Evaluate independent relational episodes with the saved gate policy. |
 
-Evaluation inherits the checkpoint's gate policy unless the YAML explicitly overrides it. Add-on keys retain their original `mem.*` and `recall_projection.*` names; no conversion is necessary.
+Evaluation inherits the checkpoint's retrieval space and gate policy unless explicitly overridden. Checkpoints without a retrieval-space field use historical `registered` semantics. An exact continuation cannot change that space. To reproduce the historical fresh P1 candidate domain, explicitly set `retrieval_space: registered`; omitting it in a new run selects `full_table`. Add-on keys retain their original `mem.*` and `recall_projection.*` names.
 
-Mixed stages accept `initialization: m1` or `initialization: checkpoint`. The current mixed-task run uses `mixed_m1_train.yaml`: 160 updates from the trained M1 writer, without the fitted color-task weights. `mixed_train.yaml` retains the earlier step-528 continuation recipe as a reference. Initialization receipts verify the actual writer tensors and empty optimizer state before the first update.
+Mixed stages accept `initialization: m1` or `initialization: checkpoint`. New M1 association modules default to retrieval annealing and gate warmup; new stages initialized from a trained checkpoint default to hard retrieval without warmup. Explicit settings take precedence. Initialization receipts verify the actual writer tensors and empty optimizer state before the first update.
+
+The Hotpot pair uses `data/hotpot_bridge_v1_train1600_val64_test256.json`: 1,600 bridge examples from official training data, plus 64 validation and 256 internal test examples from official dev, excluding the earlier 16-example feasibility probe. Every example retains all source paragraphs in order: 1,594 training examples and all validation/test examples have ten; six training examples retain their original shorter contexts (four with five paragraphs, one with seven, one with two). IDs are not replaced and paragraphs are not fabricated. Each paragraph is followed by a short acknowledgement of its public title; the final question receives half of the episode loss and the mean paragraph-reply loss receives the other half. Both modes use the same data, initialization, sampling, and loss protocol. Formal training has not started; the longest-example GPU preflight is pending.
+
+The completed `mixed_m1_v1_160` reference used registered rows and hard retrieval from the start; it reached 15/40 final-answer accuracy on its validation questions with the learned gate open on all evaluated turns. The restored `mixed_m1*` files describe that reference protocol rather than the Hotpot plan. `mixed_train.yaml` retains the older step-528 continuation recipe.
 
 ## Verification
 
-The deterministic GPU comparison passed for both the original controlled task and the mixed-task adapter: two updates have **bit-identical losses, every trainable gradient, add-on weights, and AdamW state**. The saved step-528 checkpoint also produced identical token IDs, text, and EOS completion on four fixed six-turn episodes. See [the regression receipt](docs/validation/gpu_refactor_comparison.json).
+The historical registered-row protocol passed the deterministic GPU refactor comparison for both the controlled task and the mixed-task adapter: two updates have **bit-identical losses, every trainable gradient, add-on weights, and AdamW state**. The saved step-528 checkpoint also produced identical token IDs, text, and EOS completion on four fixed six-turn episodes. These receipts establish packaging parity, not equivalence between registered-row and full-table retrieval. See [the regression receipt](docs/validation/gpu_refactor_comparison.json).
 
 The unified CLI also passed an end-to-end comparison against the old training script, and a three-step run exactly matched a two-step run followed by one resumed step. See [the CLI and resume receipt](docs/validation/cli_gpu_comparison.json) and [the audit of 18 historical checkpoints](docs/validation/historical_checkpoint_audit.json).
 
 All six evaluation conditions also reproduced the historical metrics and predictions exactly on that four-episode subset; see [the condition regression](docs/validation/evaluation_conditions_comparison.json).
 
-All **189 CPU tests passed**, covering memory parity, data and scoring parity, checkpoint loading, optimizer migration, sampler restoration, conditions, and diagnostic boundaries. The frozen legacy code exists only as a hashed test fixture; it is excluded from the installed package.
+All **346 CPU tests passed**, covering full-table candidate and gradient contracts, historical memory parity, canonical and Hotpot answer scoring, checkpoint loading, optimizer migration, sampler restoration, conditions, and diagnostic boundaries. The frozen legacy code exists only as a hashed test fixture; it is excluded from the installed package.
+
+A bounded 12-update full-table diagnostic reduced zero-valued rows' mean QA read mass from 99.287% to 6.356% on the same training reference episode. This shows that AdamW can escape the initial dilution in that probe; it does not establish held-out QA accuracy. Its weights are diagnostic artifacts, not a formal training initialization or resumable checkpoint.
+
+The hop, mixed, and `baseline: generic` adapters share one explicit-greedy generation engine. Hotpot questions declare `scoring_profile: hotpot_answer_v1`, using official answer EM/F1 on the complete reply while preserving strict matching as an auxiliary metric. Historical outputs with inherited generation defaults require regeneration for a matched comparison; rescoring the existing 160 mixed-baseline replies changed no correctness decisions.
+
+On a fixed 16-example Hotpot bridge feasibility probe, the frozen 0.6B model scored 5/16 EM and 0.559157 F1 with all paragraphs, versus 0/16 EM and 0.133479 F1 with only the question. The earlier 16-example MuSiQue probe scored 0/16 full-context EM. These small probes inform task choice; they are not benchmark-wide or memory-model results.
 
 Read [the architecture and experiment contract](docs/architecture.md), [checkpoint compatibility](docs/checkpoints.md), and [known research limitations](docs/known_limitations.md) before interpreting results.

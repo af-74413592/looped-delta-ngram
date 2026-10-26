@@ -191,7 +191,8 @@ def test_main_uses_verified_checkpoint_metadata_and_saved_asset_paths(tmp_path, 
     checkpoint_path.write_bytes(b'mocked-checkpoint')
     settings = {'model': 'assets/custom-backbone', 'writer_bundle': 'assets/custom-writer',
                 'device': 'cpu', 'input_mode': 'recompose', 'seed': 17,
-                'score_mode': 'cosine', 'temperature': 0.2, 'gate_policy': 'question_only'}
+                'score_mode': 'cosine', 'temperature': 0.2, 'gate_policy': 'question_only',
+                'retrieval_space': 'registered'}
     # New runs have no source_sha256/legacy source_snapshot; compatibility
     # defaults, when needed, come from the central loader's verified receipt.
     (run / 'config.json').write_text(json.dumps({'input_mode': 'recompose'}), encoding='utf-8')
@@ -228,7 +229,8 @@ def test_main_uses_verified_checkpoint_metadata_and_saved_asset_paths(tmp_path, 
     assert args == (str(root / settings['model']), 'cpu', 'recompose', 17)
     assert kwargs == {'writer_bundle': str(root / settings['writer_bundle']),
                       'score_mode': 'cosine', 'temperature': 0.2,
-                      'gate_policy': 'question_only', 'diagnostics': True}
+                      'gate_policy': 'question_only', 'diagnostics': True,
+                      'retrieval_space': 'registered'}
     summary = json.loads((out / 'summary.json').read_text(encoding='utf-8'))
     assert summary['status'] == 'complete'
     assert summary['checkpoint_compatibility'] == receipt

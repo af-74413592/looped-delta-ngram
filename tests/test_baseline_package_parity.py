@@ -1,4 +1,4 @@
-"""Pure baseline helper parity and CPU-only configuration adapter checks."""
+"""Historical prompt/selection/alias parity and CPU-only baseline adapters."""
 import ast
 import hashlib
 import importlib.util
@@ -57,7 +57,9 @@ def test_hop_helpers_keep_selection_prompts_scoring_and_token_slices(old_hops):
                 assert _hop_baseline.build_messages(example, condition, system) == old_hops.build_messages(example, condition, system)
         for text in (example['answer'], example['answer'] + '.', 'red or blue', ''):
             args = (text, example['answer'], example['allowed_answers'], True)
-            assert _hop_baseline.score_reply(*args) == old_hops.score_reply(*args)
+            before, after = old_hops.score_reply(*args), _hop_baseline.score_reply(*args)
+            assert {key: after[key] for key in before} == before
+            assert after['final_answer_correct'] == before['strict_normalized_exact']
     for ids, width, eos in (([0, 0, 2, 7, 99, 0], 3, 99), ([2, 7, 8], 1, 99), ([2, 99, 0], 1, 99)):
         assert _hop_baseline.extract_reply(ids, width, eos) == old_hops.extract_reply(ids, width, eos)
 
@@ -72,9 +74,16 @@ def test_mixed_helpers_keep_typed_answer_and_evidence_metrics(old_mixed):
         for condition in ('full_context', 'query_only'):
             assert _mixed_baseline.build_messages(example, condition) == old_mixed.build_messages(example, condition)
         for text in (example['target'], example['target'] + '\nAnswer: wrong', 'Answer: ' + example['answer'] + '.', ''):
-            assert _mixed_baseline.score_reply(text, example, True) == old_mixed.score_reply(text, example, True)
+            before = old_mixed.score_reply(text, example, True)
+            after = _mixed_baseline.score_reply(text, example, True)
+            # Canonical parsing returns the normalized value; old artifacts
+            # retained its raw case. Correctness and copy diagnostics remain.
+            if before['parsed_final_answer'] is not None:
+                before['parsed_final_answer'] = _mixed_baseline.normalize_value(before['parsed_final_answer'])
+            assert {key: after[key] for key in before} == before
         rows.append({**example, 'condition': 'full_context', 'scores': _mixed_baseline.score_reply(example['target'], example, True)})
-    assert _mixed_baseline.aggregate(rows) == old_mixed.aggregate(rows)
+    before, after = old_mixed.aggregate(rows), _mixed_baseline.aggregate(rows)
+    assert [{key: new[key] for key in old} for old, new in zip(before, after)] == before
 
 
 def test_legacy_full_context_preserves_generate_arguments_and_metrics():

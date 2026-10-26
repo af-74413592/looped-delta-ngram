@@ -33,17 +33,23 @@ def evaluate(pilot, samples, evidence_mode='correct', no_d3=False, no_d2=False,
             records.append({'episode': sample['id'], 'split': sample.get('split', 'unspecified'),
                             'teacher_forced_predictions': tf, 'predictions': free,
                             'teacher_forced_ce': float(loss), 'ce_by_turn_type': breakdown,
+                            **({'loss_aggregation': sample['loss_aggregation']}
+                               if 'loss_aggregation' in sample else {}),
                             'teacher_forced_memory': tf_state.metadata(), 'memory': state.metadata(),
                             'teacher_forced_condition_audit': tf_audit,
                             'condition_audit': pilot.last_condition_audit})
     finally:
         pilot.no_d2, pilot.no_d3 = previous
         pilot.last_trace = []
+    from looped_delta_ngram.train.checkpoint import retrieval_protocol
     if 'legacy_color' in formats:
-        return _legacy_summary(pilot, records, intervention.name)
-    return _generic_summary(pilot, records, intervention.name,
+        result = _legacy_summary(pilot, records, intervention.name)
+    else:
+        result = _generic_summary(pilot, records, intervention.name,
                             no_d2 or intervention.name == 'no_d2',
                             no_d3 or intervention.name == 'no_d3')
+    result.update(retrieval_protocol(pilot), memory_reset='each_episode; teacher_forced_and_free_states_independent')
+    return result
 
 
 def evaluate_hops(pilot, samples, condition='correct', *, no_d2=False, no_d3=False, max_tokens=32):
@@ -54,7 +60,7 @@ def evaluate_hops(pilot, samples, condition='correct', *, no_d2=False, no_d3=Fal
 
 def run_evaluation(config):
     from looped_delta_ngram.model import Pilot, REVISION
-    from looped_delta_ngram.train.checkpoint import load_checkpoint, load_addons_strict, sha256
+    from looped_delta_ngram.train.checkpoint import load_checkpoint, load_addons_strict, retrieval_protocol, sha256
     from looped_delta_ngram.utils.io import dump, resolve_saved_asset
     if config.get('baseline'):
         from .baselines import run_baseline
@@ -63,7 +69,7 @@ def run_evaluation(config):
                                       compatibility=config.get('compatibility', 'auto'))
     settings = dict(receipt['effective_args'])
     for key in ('model', 'writer_bundle', 'device', 'input_mode', 'seed', 'score_mode',
-                'temperature', 'gate_policy', 'diagnostics'):
+                'temperature', 'gate_policy', 'diagnostics', 'retrieval_space'):
         if key in config:
             settings[key] = config[key]
     for key in ('model', 'writer_bundle'):
@@ -79,15 +85,19 @@ def run_evaluation(config):
     torch.backends.cuda.matmul.allow_tf32 = True
     pilot = Pilot(settings['model'], settings.get('device', 'cuda:0'), settings['input_mode'],
                   settings['seed'], settings.get('writer_bundle'), settings['score_mode'],
-                  settings['temperature'], settings['gate_policy'], settings.get('diagnostics', True))
+                  settings['temperature'], settings['gate_policy'], settings.get('diagnostics', True),
+                  retrieval_space=settings['retrieval_space'])
     load_addons_strict(pilot, payload['addons'])
     pilot.requires_grad_(False).eval()
     pilot.gate_warmup = False
     manifest = {**config, 'model_revision': REVISION, 'checkpoint_receipt': receipt,
+                **retrieval_protocol(pilot),
                 'effective_model_settings': settings, 'data_sha256': sha256(data_path),
                 'selected_episode_ids': [s['id'] for s in samples],
                 'checkpoint_gate_policy': receipt['effective_args']['gate_policy'],
-                'gate_policy_override': settings['gate_policy'] != receipt['effective_args']['gate_policy']}
+                'gate_policy_override': settings['gate_policy'] != receipt['effective_args']['gate_policy'],
+                'checkpoint_retrieval_space': receipt['effective_args']['retrieval_space'],
+                'retrieval_space_override': settings['retrieval_space'] != receipt['effective_args']['retrieval_space']}
     dump(out/'config.json', manifest)
     dump(out/'selected_episodes.json', samples)
     started = time.time()

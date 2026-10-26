@@ -23,6 +23,9 @@ class ReadResult:
     null_weight: Tensor
     temperature: float = 1.0
     score_mode: str = "scaled_dot"
+    retrieval_space: str = "registered"
+    physical_slot_count: int | None = None
+    stored_row_count: int | None = None
 
     def summary(self) -> dict:
         """Explicit, JSON-safe diagnostic synchronization; never called by read.
@@ -33,6 +36,10 @@ class ReadResult:
         """
         result = {"candidate_count": len(self.candidates), "selected_count": len(self.rows),
                   "temperature": float(self.temperature), "score_mode": self.score_mode}
+        if self.retrieval_space == "full_table":
+            result.update(retrieval_space=self.retrieval_space,
+                          physical_slot_count=self.physical_slot_count,
+                          stored_row_count=self.stored_row_count)
         if not self.scores.numel():
             return {**result, "max_weight": 0.0, "entropy_nats": 0.0,
                     "effective_rows": 0.0, "null_weight": 0.0,
@@ -57,6 +64,23 @@ class ReadResult:
 
 class RetrievalMixin:
     def total_rows(self, state: MemoryState) -> tuple[list[Row], Tensor]:
+        if self.config.retrieval_space == "full_table":
+            # The candidate domain depends only on the physical table shape.
+            # Sparse storage is expanded numerically; it never masks candidates.
+            candidates = [(head, row) for head in range(self.config.num_heads)
+                          for row in range(self.config.buckets)]
+            total = self._zero_row.expand(len(candidates), -1)
+            if state.delta:
+                stored = sorted(state.delta)
+                for row in stored:
+                    self._validate_row(row)
+                indices = torch.tensor([head * self.config.buckets + row for head, row in stored],
+                                       device=total.device, dtype=torch.long)
+                values = torch.stack([state.delta[row] for row in stored])
+                # Keep the graph even for explicitly stored zero values, notably
+                # a forward-zero D2 update whose gate must still receive gradients.
+                total = total.index_copy(0, indices, values)
+            return candidates, total
         candidates = sorted(state.delta)
         if not candidates:
             return candidates, self.base_table.new_empty((0, self.config.row_dim))
@@ -68,7 +92,10 @@ class RetrievalMixin:
         alpha: float = 1.0, temperature: float = 1.0, null_key: bool = False,
         score_mode: str | None = None,
     ) -> ReadResult:
-        """Read all persistent candidates using dense, mixed, or hard Top-8.
+        """Read the configured candidate domain using dense, mixed, or hard Top-8.
+
+        full_table includes every physical slot, including never-written and
+        zero-valued slots. registered is explicit historical compatibility.
 
         The optional fixed-logit zero-value null key participates only in the
         selected distribution's denominator. It is not a registered row and
@@ -95,6 +122,9 @@ class RetrievalMixin:
                 indices=torch.empty(0, device=self.base_table.device, dtype=torch.long),
                 null_weight=self.base_table.new_zeros(()),
                 temperature=float(temperature), score_mode=selected_score_mode,
+                retrieval_space=self.config.retrieval_space,
+                physical_slot_count=self.config.num_heads * self.config.buckets,
+                stored_row_count=len(state.delta),
             )
         heads = torch.tensor([row[0] for row in candidates], device=total.device, dtype=torch.long)
         query = self.query_net(h1_last.to(self.query_net.weight.dtype))
@@ -129,12 +159,22 @@ class RetrievalMixin:
             dense = (scores / temperature).softmax(0)
             all_weights = (1.0 - alpha) * dense + alpha * sparse
             null_weight = alpha * sparse_null
-        slots = total.new_zeros(self.config.num_heads, self.config.row_dim)
-        slots = slots.index_add(0, heads, all_weights.unsqueeze(-1) * total)
+        if self.config.retrieval_space == "full_table":
+            # This dense product includes every physical row. Head-major layout
+            # avoids materializing another full-table weighted-value tensor.
+            slots = torch.bmm(all_weights.reshape(self.config.num_heads, 1, self.config.buckets),
+                              total.reshape(self.config.num_heads, self.config.buckets,
+                                            self.config.row_dim)).squeeze(1)
+        else:
+            slots = total.new_zeros(self.config.num_heads, self.config.row_dim)
+            slots = slots.index_add(0, heads, all_weights.unsqueeze(-1) * total)
         rows = [candidates[index] for index in indices.detach().cpu().tolist()]
         return ReadResult(
             value=slots.reshape(-1), rows=rows, weights=all_weights[indices],
             scores=scores, all_weights=all_weights, candidates=candidates,
             indices=indices, null_weight=null_weight,
             temperature=float(temperature), score_mode=selected_score_mode,
+            retrieval_space=self.config.retrieval_space,
+            physical_slot_count=self.config.num_heads * self.config.buckets,
+            stored_row_count=len(state.delta),
         )

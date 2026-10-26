@@ -27,6 +27,7 @@ class Question(TypedDict, total=False):
     metadata: dict[str, Any]
     audit: dict[str, Any]
     source_example: dict[str, Any]
+    scoring_profile: str
 
 
 class Episode(TypedDict, total=False):
@@ -38,7 +39,9 @@ class Episode(TypedDict, total=False):
     split: str
     episode_format: str
     facts: list[str]
+    fact_targets: list[str]
     questions: list[Question]
+    loss_aggregation: str
     schema_version: str
     entity_sources: dict[str, str]
     metadata: dict[str, Any]
@@ -152,6 +155,13 @@ def normalize_episode(sample: dict[str, Any], *, split: str | None = None,
     facts, questions = result.get('facts'), result.get('questions')
     if not isinstance(facts, list) or not all(isinstance(fact, str) for fact in facts):
         raise ValueError('episode facts must be a list of strings')
+    if 'fact_targets' in result:
+        targets = result['fact_targets']
+        if (not isinstance(targets, list) or len(targets) != len(facts)
+                or not all(isinstance(target, str) and target.strip() for target in targets)):
+            raise ValueError('fact_targets must match facts with one nonempty string per fact')
+    if result.get('loss_aggregation', 'per_turn_mean') not in ('per_turn_mean', 'balanced_turn_types'):
+        raise ValueError('loss_aggregation must be per_turn_mean or balanced_turn_types')
     if not isinstance(questions, list) or not all(isinstance(question, dict) for question in questions):
         raise ValueError('episode questions must be a list of dictionaries')
     owner = result.get('episode_id', result.get('id'))

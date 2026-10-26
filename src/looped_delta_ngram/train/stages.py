@@ -18,6 +18,7 @@ class StagePlan:
 
 DEFAULTS = {'stage': 'fresh', 'device': 'cuda:0', 'input_mode': 'recompose', 'seed': 17,
             'score_mode': 'scaled_dot', 'temperature': 1.0, 'gate_policy': 'learned',
+            'retrieval_space': 'full_table',
             'dataset': 'random', 'diagnostics': False, 'steps': 80, 'retrieval': 'anneal',
             'lr': .001, 'writer_lr': .0003, 'eval_size': 0, 'skip_evaluation': False,
             'num_threads': 4, 'eval_episodes_per_family': 4}
@@ -49,6 +50,9 @@ def make_stage_plan(config, payload=None, receipt=None):
     if initialization == 'm1' and (payload is not None or receipt is not None):
         raise ValueError('m1 initialization starts without parent checkpoint state')
     inherited = dict(receipt['effective_args'] if receipt else {})
+    if receipt:
+        # Historical checkpoints predate this field and used registered rows.
+        inherited.setdefault('retrieval_space', 'registered')
     # Execution controls belong to the current invocation, not the previous CLI.
     for key in ('stage', 'initialization', 'checkpoint', 'data', 'out', 'updates', 'stage_seed', 'eval_interval',
                 'skip_evaluation', 'conditions'):
@@ -66,21 +70,24 @@ def make_stage_plan(config, payload=None, receipt=None):
     if stage == 'fresh':
         end = settings['steps']
         origin, seed = 0, settings['seed']
-        schedule_origin, schedule_updates, warmup = 0, end, True
+        schedule_origin, schedule_updates = 0, end
+        warmup = explicit.get('gate_warmup', True)
         settings.setdefault('eval_interval', 0)
     elif stage == 'continue':
         end = explicit.get('steps', 400)
         # A continuation retains model/data/optimization semantics. New tasks use
         # an explicit curriculum or mixed boundary instead.
         for key in ('input_mode', 'seed', 'gate_policy', 'score_mode', 'temperature',
-                    'dataset', 'retrieval', 'lr', 'writer_lr'):
-            if key in explicit and explicit[key] != receipt['effective_args'].get(key, DEFAULTS.get(key)):
+                    'dataset', 'retrieval', 'retrieval_space', 'lr', 'writer_lr'):
+            if key in explicit and explicit[key] != inherited.get(key, DEFAULTS.get(key)):
                 raise ValueError('continue cannot change inherited protocol: '+key)
         origin = payload.get('sampler_origin_global_step', 0)
         seed = payload.get('sampler_seed', payload.get('lineage', {}).get('stage_seed', settings['seed']))
         schedule_origin = payload.get('schedule_origin_global_step', 0)
         schedule_updates = payload.get('schedule_total_updates', payload['args']['steps'])
-        warmup = payload.get('gate_warmup_enabled', origin == 0)
+        warmup = payload.get('gate_warmup_enabled', payload['args'].get('gate_warmup', origin == 0))
+        if 'gate_warmup' in explicit and explicit['gate_warmup'] != warmup:
+            raise ValueError('continue cannot change inherited protocol: gate_warmup')
         settings.setdefault('eval_interval', 128)
     else:
         updates = explicit.get('updates', 128 if stage == 'curriculum' else 160)
@@ -91,16 +98,17 @@ def make_stage_plan(config, payload=None, receipt=None):
         origin = start
         seed = explicit.get('stage_seed', 17 if stage == 'curriculum' else 271828)
         settings['stage_seed'] = seed
-        settings['retrieval'] = 'hard'
-        schedule_origin, schedule_updates, warmup = start, updates, False
+        settings['retrieval'] = explicit.get('retrieval', 'anneal' if initialization == 'm1' else 'hard')
+        schedule_origin, schedule_updates = start, updates
+        warmup = explicit.get('gate_warmup', initialization == 'm1')
         settings.setdefault('eval_interval', 0 if stage == 'curriculum' else 80)
         if stage == 'mixed':
             settings['gate_policy'] = explicit.get('gate_policy', 'learned')
             settings['dataset'] = explicit.get('dataset', 'mixed_reasoning_v2')
             settings['max_tokens'] = explicit.get('max_tokens', 160)
             settings['diagnostics'] = explicit.get('diagnostics', True)
-            if settings['input_mode'] != 'recompose' or settings['gate_policy'] not in ('learned', 'question_only'):
-                raise ValueError('mixed stage requires recompose and a supported gate policy')
+            if settings['input_mode'] not in ('recompose', 'hidden_feedback') or settings['gate_policy'] not in ('learned', 'question_only'):
+                raise ValueError('mixed stage requires a supported input mode and gate policy')
         else:
             settings['dataset'] = explicit.get('dataset', 'expanded')
             if (settings['input_mode'], settings['score_mode'], settings['temperature'], settings['gate_policy']) != ('recompose', 'cosine', .2, 'question_only'):
@@ -113,7 +121,14 @@ def make_stage_plan(config, payload=None, receipt=None):
         raise ValueError('eval_size must be a nonnegative integer')
     if settings.get('max_tokens') is not None and settings['max_tokens'] < 1:
         raise ValueError('max_tokens must be positive')
+    if settings['retrieval'] not in ('anneal', 'hard'):
+        raise ValueError('retrieval must be anneal or hard')
+    if settings['retrieval_space'] not in ('full_table', 'registered'):
+        raise ValueError('retrieval_space must be full_table or registered')
+    if type(warmup) is not bool or ('gate_warmup' in explicit and type(explicit['gate_warmup']) is not bool):
+        raise ValueError('gate_warmup must be boolean')
     settings['steps'] = end
+    settings['gate_warmup'] = warmup
     return StagePlan(settings, stage, start, end, stage != 'continue', origin, seed,
                      schedule_origin, schedule_updates, warmup)
 

@@ -12,7 +12,7 @@ import torch
 
 from .checkpoint import (FORMAT_VERSION, REVISION, add_on_state, checkpoint_payload,
                          load_addons_strict, load_checkpoint, migrate_optimizer_for_unfrozen_gate,
-                         optimizer_for, package_source_hashes, restore_optimizer, sha256)
+                         optimizer_for, package_source_hashes, restore_optimizer, retrieval_protocol, sha256)
 from .schedule import schedule, gate_warmup
 from .stages import initialization_policy, make_stage_plan, validate_curriculum
 from ..utils.rng import preserved_rng, restore_rng, restore_sampler, sample_index
@@ -113,7 +113,10 @@ def m1_initialization_receipt(pilot, optimizer, group_names, plan):
     frozen = all(not parameter.requires_grad for parameter in pilot.base.parameters())
     if not frozen:
         raise RuntimeError('M1 initialization requires a frozen backbone')
+    if retrieval_protocol(pilot)['retrieval_space'] != plan.settings['retrieval_space']:
+        raise RuntimeError('M1 model retrieval_space differs from stage plan')
     return {'initialization': 'm1', 'parent_checkpoint': None, 'parent_checkpoint_sha256': None,
+            **retrieval_protocol(pilot),
             'parent_addons_loaded': False, 'parent_optimizer_loaded': False,
             'initial_global_step': plan.start, 'initialization_seed': plan.settings['seed'],
             'writer_initialization': writer, 'frozen_backbone': frozen,
@@ -129,7 +132,10 @@ def m1_initialization_receipt(pilot, optimizer, group_names, plan):
             'gate_parameters_trainable': all(p.requires_grad for p in pilot.mem.memory_gate.parameters()),
             'gate_warmup_before_first_update': bool(pilot.gate_warmup),
             'gate_warmup_enabled': plan.warmup_enabled,
-            'first_update_retrieval': schedule(plan.settings['retrieval'], 0, plan.schedule_updates)[0],
+            'first_update_gate_warmup': gate_warmup(plan.settings['gate_policy'],
+                plan.start-plan.schedule_origin, plan.schedule_updates, plan.warmup_enabled),
+            'first_update_retrieval': schedule(plan.settings['retrieval'],
+                plan.start-plan.schedule_origin, plan.schedule_updates)[0],
             'sampler_seed': plan.sampler_seed, 'sampler_origin_global_step': plan.sampler_origin}
 
 
@@ -162,8 +168,15 @@ def train(config):
     samples = splits['train']
     if not samples:
         raise ValueError('a nonempty training split is required')
-    if plan.stage == 'mixed' and any(len(sample['questions']) < 2 for sample in samples):
-        raise ValueError('mixed training requires at least two related questions per episode')
+    if any(not sample['questions'] for sample in samples):
+        raise ValueError('training requires at least one question per episode')
+    loss_policies = {sample.get('loss_aggregation', 'per_turn_mean') for sample in all_samples}
+    if len(loss_policies) != 1:
+        raise ValueError('all dataset splits must use the same episode loss aggregation')
+    loss_policy = next(iter(loss_policies))
+    loss_description = ('mean_of_turn_type_means_of_target_token_CE_including_EOS'
+                        if loss_policy == 'balanced_turn_types' else
+                        'mean_of_per_turn_mean_target_token_CE_including_EOS')
     generic = all(sample['episode_format'] == 'generic' for sample in samples)
     if len({sample['episode_format'] for sample in samples}) != 1:
         raise ValueError('one training stage must have one episode format')
@@ -196,6 +209,7 @@ def train(config):
     (out / 'data.json').write_bytes(data_bytes)
     lineage = {'initialization': initialization,
                'data_sha256': hashlib.sha256(data_bytes).hexdigest(),
+               'loss_aggregation': loss_policy,
                'sampler_origin_global_step': plan.sampler_origin,
                'training_episodes': len(samples)}
     if receipt:
@@ -225,7 +239,7 @@ def train(config):
                   'schedule_origin_global_step': plan.schedule_origin,
                   'schedule_total_updates': plan.schedule_updates,
                   'gate_warmup_enabled': plan.warmup_enabled,
-                  'loss': 'mean_of_per_turn_mean_target_token_CE_including_EOS',
+                  'loss': loss_description, 'loss_aggregation': loss_policy,
                   'memory_reset': 'each_episode; differentiable_memory_within_episode',
                   'test_evaluation': 'not_run' if plan.stage == 'mixed' else 'final_only'}
     dump(out / 'config.json', run_config)
@@ -234,7 +248,15 @@ def train(config):
     pilot = Pilot(settings['model'], settings['device'], settings['input_mode'], settings['seed'],
                   settings['writer_bundle'], score_mode=settings['score_mode'],
                   temperature=settings['temperature'], gate_policy=settings['gate_policy'],
-                  diagnostics=settings['diagnostics'])
+                  diagnostics=settings['diagnostics'], retrieval_space=settings['retrieval_space'])
+    protocol = retrieval_protocol(pilot)
+    if protocol['retrieval_space'] != settings['retrieval_space']:
+        raise RuntimeError('constructed model retrieval_space differs from training settings')
+    run_config.update(protocol)
+    lineage.update(protocol)
+    if receipt:
+        lineage['parent_retrieval_space'] = receipt['effective_args']['retrieval_space']
+        lineage['retrieval_space_changed_at_stage_boundary'] = settings['retrieval_space'] != receipt['effective_args']['retrieval_space']
     if payload:
         load_addons_strict(pilot, payload['addons'])
     optimizer, trainable, group_names = optimizer_for(pilot, settings)
@@ -259,11 +281,17 @@ def train(config):
             restore_rng(payload, rng)
         lineage['optimizer_restore'] = migration
         dump(out / 'resume_receipt.json', {**receipt, 'optimizer_restore': migration,
+                                           'effective_retrieval_protocol': protocol,
+                                           'retrieval_space_changed_at_stage_boundary': lineage['retrieval_space_changed_at_stage_boundary'],
                                            'sampler': sampler_receipt, 'initial_addons_bit_exact': True,
                                            'effective_model_settings': {key: settings[key] for key in
                                                ('model', 'writer_bundle', 'device', 'input_mode', 'seed',
-                                                'score_mode', 'temperature', 'gate_policy')},
+                                                'score_mode', 'temperature', 'gate_policy', 'retrieval_space')},
                                            'first_global_update': plan.start+1, 'last_global_update': plan.end,
+                                           'first_update_gate_warmup': gate_warmup(settings['gate_policy'],
+                                               plan.start-plan.schedule_origin, plan.schedule_updates, plan.warmup_enabled),
+                                           'first_update_retrieval': schedule(settings['retrieval'],
+                                               plan.start-plan.schedule_origin, plan.schedule_updates)[0],
                                            'optimizer_parameter_names': group_names})
     else:
         rng = random.Random(plan.sampler_seed)
@@ -361,9 +389,11 @@ def train(config):
         optimizer.step()
         record = {'step': completed, 'local_step': local_completed, 'sampler_step': sampler_step+1,
                   'sample_id': sample['id'], 'loss': float(loss.detach()), 'mode': mode, 'alpha': alpha,
+                  'loss_aggregation': loss_policy,
                   'gate_warmup': pilot.gate_warmup, 'ce_by_turn_type': dict(pilot.last_loss_breakdown),
                   'token_metrics': pilot.last_token_metrics, 'retrieval': pilot.last_retrieval_diagnostics,
                   'rows': len(state.delta), 'grad_norm': norm, 'module_grads': audit['module_grad_norms'],
+                  **protocol,
                   'elapsed_seconds': time.time()-start_time,
                   'peak_cuda_gb': torch.cuda.max_memory_allocated(pilot.device)/1e9 if pilot.device.type == 'cuda' else 0.}
         if trace:
@@ -390,6 +420,7 @@ def train(config):
     pilot.gate_warmup = False
     save_checkpoint(out / 'final_addons.pt', plan.end)
     summary = {'stage': plan.stage, 'parent_global_step': plan.start, 'global_step': plan.end,
+               **protocol,
                'updates': plan.end-plan.start, 'training_and_periodic_eval_seconds': time.time()-start_time,
                'periodic_evaluation': progress, 'evaluation_skipped': skipped}
     if not skipped:

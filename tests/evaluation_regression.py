@@ -33,7 +33,7 @@ def worker(args):
         from looped_delta_ngram.cli import main
         config={'checkpoint':args.checkpoint, 'model':args.model, 'writer_bundle':args.writer_bundle,
                 'out':str(out/'new'), 'device':args.device, 'splits':['validation'],
-                'eval_size':args.episodes, 'conditions':list(CONDITIONS)}
+                'eval_size':args.episodes, 'conditions':list(CONDITIONS), 'retrieval_space':'registered'}
         path=out/'evaluation.yaml'
         path.write_text(json.dumps(config), encoding='utf-8')
         main(['eval', '--config', str(path)])

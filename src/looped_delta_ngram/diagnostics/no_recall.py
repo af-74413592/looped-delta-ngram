@@ -158,7 +158,8 @@ def main(argv=None):
     pilot = Pilot(str(resolve_saved_asset(args.model or settings['model'], checkpoint, args.root)),
                   args.device or settings['device'], settings['input_mode'],
                   settings['seed'], str(resolve_saved_asset(args.writer_bundle or settings['writer_bundle'], checkpoint, args.root)), score_mode=settings['score_mode'],
-                  temperature=settings['temperature'], gate_policy=settings['gate_policy'], diagnostics=True)
+                  temperature=settings['temperature'], gate_policy=settings['gate_policy'], diagnostics=True,
+                  retrieval_space=settings['retrieval_space'])
     load_addons_strict(pilot, payload['addons'])
     pilot.requires_grad_(False).eval()
     pilot.gate_warmup = False

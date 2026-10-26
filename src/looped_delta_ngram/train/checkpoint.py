@@ -33,6 +33,15 @@ def add_on_state(pilot):
     return {k: v.detach().cpu() for k, v in pilot.state_dict().items() if not k.startswith('base.')}
 
 
+def retrieval_protocol(pilot):
+    """Report the physical domain separately from sparse storage occupancy."""
+    config = pilot.mem.config
+    return {'retrieval_space': config.retrieval_space,
+            'physical_candidate_count': config.num_heads * config.buckets,
+            'candidate_count_policy': ('all_physical_rows' if config.retrieval_space == 'full_table'
+                                       else 'registered_rows_only')}
+
+
 def _validate_addons(addons, expected):
     if set(addons) != set(expected):
         raise ValueError(f'addon keys differ; missing={sorted(set(expected)-set(addons))}; '
@@ -138,8 +147,13 @@ def _validate_optimizer_layout(saved, names, addons):
 
 def checkpoint_payload(pilot, optimizer, rng, order, step, args, group_names, lineage,
                        *, sampler_step=None, sampler_origin_global_step=None, sampler_seed=None):
+    protocol = retrieval_protocol(pilot)
+    if args.get('retrieval_space', protocol['retrieval_space']) != protocol['retrieval_space']:
+        raise ValueError('checkpoint args disagree with actual model retrieval_space')
+    args = {**args, 'retrieval_space': protocol['retrieval_space']}
     result = {'format_version': FORMAT_VERSION, 'model_revision': REVISION,
               'package_source_sha256': package_source_hashes(),
+              **protocol,
               'addons': add_on_state(pilot), 'args': dict(args), 'step': step,
               'optimizer': optimizer.state_dict(), **capture_rng(rng),
               'sampler_order': list(order), 'optimizer_parameter_names': group_names,
@@ -211,9 +225,12 @@ def load_checkpoint(path, *, model=None, expected_revision=REVISION, purpose='we
     args = dict(payload['args'])
     defaults = {'dataset': 'random', 'score_mode': 'scaled_dot', 'temperature': 1.0,
                 'gate_policy': 'learned', 'diagnostics': False} if profile == 'p1_v1' else {}
+    # Both historical and earlier package checkpoints used registered rows. A
+    # missing field must never inherit the new model constructor's full domain.
+    defaults['retrieval_space'] = 'registered'
     applied = {key: value for key, value in defaults.items() if key not in args}
     args = {**defaults, **args}
-    for key in ('input_mode', 'seed', 'gate_policy', 'score_mode', 'temperature', 'dataset'):
+    for key in ('input_mode', 'seed', 'gate_policy', 'score_mode', 'temperature', 'dataset', 'retrieval_space'):
         if key in config and key in args and config[key] != args[key]:
             raise ValueError('checkpoint args disagree with run config: '+key)
     if args.get('input_mode') not in ('recompose', 'hidden_feedback'):
@@ -222,7 +239,27 @@ def load_checkpoint(path, *, model=None, expected_revision=REVISION, purpose='we
         raise ValueError('unsupported gate_policy')
     if args.get('score_mode') not in ('scaled_dot', 'cosine') or args.get('temperature', 0) <= 0:
         raise ValueError('unsupported retrieval score metadata')
-    receipt.update(effective_args=args, historical_defaults_applied=applied)
+    if args['retrieval_space'] not in ('full_table', 'registered'):
+        raise ValueError('unsupported retrieval_space')
+    if profile != 'package_v2' and args['retrieval_space'] != 'registered':
+        raise ValueError('historical source supports registered retrieval_space only')
+    if payload.get('retrieval_space', args['retrieval_space']) != args['retrieval_space']:
+        raise ValueError('checkpoint retrieval_space disagrees with args')
+    physical_count = payload.get('physical_candidate_count', 32768)
+    if type(physical_count) is not int or physical_count < 1:
+        raise ValueError('invalid physical_candidate_count')
+    if config.get('physical_candidate_count', physical_count) != physical_count:
+        raise ValueError('checkpoint physical_candidate_count disagrees with config')
+    if model is not None and hasattr(getattr(model, 'mem', None), 'config'):
+        actual_protocol = retrieval_protocol(model)
+        if actual_protocol['retrieval_space'] != args['retrieval_space']:
+            raise ValueError('model retrieval_space differs from checkpoint; reconstruct the saved protocol')
+        if 'physical_candidate_count' in payload and actual_protocol['physical_candidate_count'] != physical_count:
+            raise ValueError('model physical_candidate_count differs from checkpoint')
+    receipt.update(effective_args=args, historical_defaults_applied=applied,
+                   retrieval_space=args['retrieval_space'],
+                   retrieval_space_origin='historical_registered_default' if 'retrieval_space' in applied else 'checkpoint_args',
+                   physical_candidate_count=physical_count)
     expected = ({k: v for k, v in model.state_dict().items() if not k.startswith('base.')}
                 if model is not None else legacy_addon_shapes())
     _validate_addons(payload['addons'], expected)

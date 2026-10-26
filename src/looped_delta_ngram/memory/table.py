@@ -87,7 +87,8 @@ class LoopedMemory(M1LoaderMixin, RetrievalMixin, nn.Module):
             raise ValueError("one batch must have distinct rows; collisions must be sequential")
         for row in rows:
             self._validate_row(row)
-        if not active and any(row not in state.delta for row in rows):
+        if (not active and self.config.retrieval_space == "registered"
+                and any(row not in state.delta for row in rows)):
             raise ValueError("an inactive gated write cannot register new rows")
         device = self.base_table.device
         heads = torch.tensor([row[0] for row in rows], device=device, dtype=torch.long)
@@ -124,7 +125,8 @@ class LoopedMemory(M1LoaderMixin, RetrievalMixin, nn.Module):
             return
         event_rows = [(head, row) for _, head, row in events]
         touched = sorted(set(event_rows))
-        if not active and any(row not in state.delta for row in touched):
+        if (not active and self.config.retrieval_space == "registered"
+                and any(row not in state.delta for row in touched)):
             raise ValueError("an inactive gated write cannot register new rows")
         device = self._zero_row.device
         positions = torch.tensor([position for position, _, _ in events], device=device)
