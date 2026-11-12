@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
+import hashlib
+import json
 from types import MappingProxyType
 
 import torch
@@ -19,6 +21,7 @@ from torch.nn import functional as F
 from .adjoint import MultiTensorAdjointBridge
 from .native_bridge import NativeSourceEncoder, NativeSourceObservation, build_native_read_batch
 from .online import OnlineMemory, OnlinePolicy
+from .priors import SparsePriorMapping
 from .schedule import QueryResult, _tokens
 from .writer import TwoBankWriter
 
@@ -41,6 +44,18 @@ class SourceFraming:
     def contract(self):
         return {**asdict(self), "template_addressing": "excluded", "template_writes": "excluded",
                 "history": "previous source tokens only, bounded suffix"}
+
+    @property
+    def sha256(self):
+        return hashlib.sha256(json.dumps(self.contract(), sort_keys=True, separators=(",", ":"),
+                                         ensure_ascii=True).encode("ascii")).hexdigest()
+
+    @property
+    def write_mask_sha256(self):
+        contract = {"schema": "qwen38_new_source_write_mask_v1", "framing_sha256": self.sha256,
+                    "write_block_max_tokens": 128, "selection": "new tokens only; no template or history"}
+        return hashlib.sha256(json.dumps(contract, sort_keys=True, separators=(",", ":"),
+                                         ensure_ascii=True).encode("ascii")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -140,7 +155,27 @@ class NativeTrainingBackend:
         self.adapter, self.writer, self.feature_producer = adapter, writer, feature_producer
         self.encoder = NativeSourceEncoder(adapter, output_layer)
         self.policy, self.framing, self.bridge = policy, framing, bridge
-        self.priors = MappingProxyType(dict(prior_probabilities))
+        if isinstance(prior_probabilities, SparsePriorMapping):
+            # This namespace can contain hundreds of millions of rows. Its
+            # validated immutable lookup includes unseen rows without enumeration.
+            contract = prior_probabilities.artifact.contract
+            layout = adapter.layout
+            if prior_probabilities.artifact_sha256 != prior_contract_sha256:
+                raise ValueError("online frequency identity must bind the complete prior artifact")
+            if (contract.native_capacity != layout.row_capacity
+                    or contract.head_offsets != layout.head_offsets
+                    or contract.head_vocab_sizes != layout.head_vocab_sizes
+                    or contract.vocab_size != writer.vocab_size):
+                raise ValueError("prior artifact layout/vocabulary differs from the bound runtime")
+            if (contract.framing_sha256 != framing.sha256
+                    or contract.write_mask_sha256 != framing.write_mask_sha256
+                    or contract.block_size != 128):
+                raise ValueError("prior artifact source framing/write-block contract differs")
+            if contract.tail_policy == "drop":
+                raise ValueError("this backend counts every written block; tail_policy=drop is unsupported")
+            self.priors = prior_probabilities
+        else:
+            self.priors = MappingProxyType(dict(prior_probabilities))
         self.prior_contract_sha256 = prior_contract_sha256
         self.source_forward, self.query_forward = source_forward, query_forward
         self.fusion_identity, self.caps_provider = fusion_identity, caps_provider
@@ -165,6 +200,9 @@ class NativeTrainingBackend:
 
     def _source_frame(self, state, tokens):
         f = self.framing
+        if (isinstance(self.priors, SparsePriorMapping) and len(tokens) < 128
+                and self.priors.artifact.contract.tail_policy == "reject"):
+            raise ValueError("prior artifact rejects partial source blocks")
         history = state.source_history
         all_tokens = f.prefix_ids + history + tokens + f.suffix_ids
         ids = torch.tensor([all_tokens], dtype=torch.long, device=self.device)

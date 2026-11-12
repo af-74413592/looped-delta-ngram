@@ -1,0 +1,88 @@
+{
+  "schema": "qwen38_native_fusion_retention_review_v1",
+  "date": "2026-11-12",
+  "base_commit": "28c2a818120d49e9522b8d273f11e6fb8239808c",
+  "validation": {
+    "command": "HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python -m pytest -q -ra --junitxml=tmp/qwen38_native_fusion_retention_regression.xml",
+    "passed": 1566,
+    "skipped": 1,
+    "failed": 0,
+    "errors": 0,
+    "seconds": 99.524,
+    "junit_sha256": "c444715aae51d51fe6ce2c924089f22618e8058fb2a2b9dbfde44b33ce35b3eb",
+    "skip_reason": "Optional historical local Qwen tokenizer unavailable."
+  },
+  "implemented": [
+    "Explicit candidate unigram branch after second-layer native PLE convolution and before the outer four-stream residual addition/attention HC. Broadcast or bias-free linear projection, per-stream gates and accumulation precision are required choices.",
+    "Qwen38ModelBinding resolves the actual second-layer PLE and head of an already-loaded frozen eval mcore model and supplies source/query callbacks following the reference native signature, causal-mask convention and already-shifted token CE.",
+    "Sparse native physical-bucket/unigram document-frequency artifacts with explicit corpus/layout/framing/tail/dummy/smoothing contracts and lazy full-namespace lookup. Backend validates complete artifact identity and compatible source semantics.",
+    "Explicit within-update multi-task retention plans, old-task queries, reference-boundary alignment, frozen curriculum streams and completed-update TrainingSession continuation."
+  ],
+  "evidence": [
+    "Zero unigram identity, unchanged native output arithmetic before the added branch, broadcast/linear gradients, native/FP32 accumulation, masked values, hook order/context isolation, cleanup and FP32 initialization boundaries.",
+    "Actual optional reference adapter with mcore-shaped frozen CPU fixture validates source pre-head stopping, query CE/labels, native and unigram gradients, and rejection of unsupported topology/recomputation.",
+    "Offline bucket collisions count a union once per block/head; observed and unseen priors are available without namespace enumeration; actual backend preserves the immutable mapping and rejects mismatched identities/layouts/framing/tail rules.",
+    "Long plans query old tasks after later writes, preserve the earliest writer gradient and match Direct/Streaming optimizer execution in CPU fixtures. A 1028-block plan/ledger check validates clocks without resetting.",
+    "Complete tiny native stack joins model callbacks, fusion, artifact priors, both writer banks, retention stream and checkpoint resume: writer target/score, feature pool and fusion gates update, frozen model tensors do not, and resumed next-update parameters/Adam/RNG/statistics match exactly."
+  ],
+  "reference_sources": {
+    "reference_checkout_head": "eb4c947d05df05e462e79b7487857e890334d527",
+    "files": [
+      {
+        "source": "delta-ngram",
+        "path": "src/delta_ngram/qwen38_adapter.py",
+        "sha256": "ebef7c6353da1b5cc2e9cfd0c8874242f11af821cc39cc5c49352cf2fefb00a6"
+      },
+      {
+        "source": "delta-ngram",
+        "path": "src/delta_ngram/qwen38_native.py",
+        "sha256": "c98eabd958f49ff1143743b6cfab75c134c790abd4b0f7f34dcbaf8acfd0d33a"
+      },
+      {
+        "source": "delta-ngram",
+        "path": "scripts/native_qwen38/qwen38_native_runtime_preflight.py",
+        "sha256": "9e47920b432e4c7b7659bd0069b385227c3c3c50e319398407b37430856254c2"
+      },
+      {
+        "source": "delta-ngram",
+        "path": "scripts/native_qwen38/qwen38_native_staged_schedule.py",
+        "sha256": "a67a38dbb7196391b896331cbfe406bc2bb7c70d51895dd1d9151892e8696a9d"
+      },
+      {
+        "source": "cached_h200_mcore_source",
+        "path": "mcore_bridge/model/gpt_model.py",
+        "sha256": "5b7a0185822c553ab65db3e344ec06b0895472ea9f7647689b2cde639986d4f1"
+      },
+      {
+        "source": "cached_h200_mcore_source",
+        "path": "mcore_bridge/model/gpts/qwen4_exp.py",
+        "sha256": "9f5c059368caffc1ed781089e8b5220db73a737ba44c8711a932bd05f107a399"
+      }
+    ]
+  },
+  "reference_use": "Reuses the separately installed native adapter; mirrors audited public forward and label conventions. Does not import executable preflight trainers or migrate their old patch-target writer/lazy decay into the complete-row EMA and kappa design.",
+  "frozen_v75_source_files_checked": 84,
+  "frozen_v75_source_differences": 0,
+  "gpu_runs_started": false,
+  "limitations": [
+    "No full-model weights, native GPU kernels, H200 or distributed run; no quality, throughput or full-model numerical acceptance claim.",
+    "Fusion is an explicit candidate independent branch bypassing the original PLE convolution. No formal fusion recipe, gate/projection initialization, cap, writer dimensions or budget allocation is selected.",
+    "Actual corpus processing, native prior artifact, tokenizer/data splits, long-task curriculum, drift probes/reference snapshots and numerical thresholds remain to be supplied and validated.",
+    "Model binding requires an already-loaded frozen eval model and supports TP1/PP1/CP1/EP1 without SP, packing, recomputation, MTP or CUDA graphs. Weight loading and multi-rank scheduling remain unfinished.",
+    "Long tasks share one owner and complete writer history within one update; updates reset online memory. No mid-trajectory or across-update memory/autograd restoration.",
+    "Generation/cache integration, expert-code reads, full-model drift/evaluation executor and CUDA continuation remain unfinished."
+  ],
+  "source_sha256": {
+    "src/looped_delta_ngram/train/qwen38/backend.py": "ff0004b16119e709d0c70783e88b761a17ec2c3c549ea75c93f7145f10d7e652",
+    "src/looped_delta_ngram/train/qwen38/runner.py": "0f462879bce7fdea03dbe3dc4b086f061b0643d893445f6866b4823822d6e124",
+    "src/looped_delta_ngram/train/qwen38/fusion.py": "9932176cb9b88bbf371b8c71d611a74edf33220cc49d59fecb9d8f6abab62ae1",
+    "src/looped_delta_ngram/train/qwen38/model_binding.py": "5e1d93e86e29551bd23c956d1244fe822662d5772ee4d685997cb57f64bf7865",
+    "src/looped_delta_ngram/train/qwen38/priors.py": "bc201d4ad189ad7ada100bf611aade4337f32891c7e5e14cca1351586da5144c",
+    "src/looped_delta_ngram/train/qwen38/retention.py": "893a675eec3bb8b4619bb03b67ad6059c556416a6f44cd29d73e2eb1e2de3f68",
+    "tests/test_qwen38_fusion.py": "f279adebacab93a86eefc8c98d284fe6640c2994c3a5aa04229a1e79d3ec6cc2",
+    "tests/test_qwen38_model_binding.py": "dda9ee75e41612f64421d74ade021ea414c8459c00c12be264a5343ad1e89970",
+    "tests/test_qwen38_priors.py": "28f85643bd4bcc8c11282c41e506ad6be7d44db516fb8dfd9687ce355c1af26a",
+    "tests/test_qwen38_retention.py": "02cbc8e366fda94be5bf015eb0bf88274922c94fdf186541b0d5239a26fd175a",
+    "tests/test_qwen38_native_training_stack.py": "d47102bd331f75b0f3ea0838969625e7d5bb597378b306f55572eca3fcb08d91"
+  }
+}

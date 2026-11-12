@@ -15,6 +15,7 @@ from torch import Tensor, nn
 from .adjoint import AdjointBackward, DirectBackward, MultiTensorAdjointBridge, StreamingAdjointBackward
 from .checkpoint import CheckpointBoundary, restore_checkpoint, save_checkpoint
 from .data import TokenizedUpdateStream
+from .retention import RetentionUpdateStream
 from .schedule import run_optimizer_update
 
 
@@ -52,11 +53,11 @@ class TrainingSession:
     advance Adam. No graph-bearing states are included in returned summaries
     or checkpoints. CUDA RNG capture is opt-in and bound into the manifest.
     """
-    def __init__(self, module: nn.Module, optimizer, stream: TokenizedUpdateStream, *,
+    def __init__(self, module: nn.Module, optimizer, stream: TokenizedUpdateStream | RetentionUpdateStream, *,
                  backend_factory, manifest: dict, backward_mode: str,
                  query_batch_size: int, clip_norm: float, include_cuda_rng: bool):
-        if not isinstance(module, nn.Module) or not isinstance(stream, TokenizedUpdateStream):
-            raise TypeError("session needs an nn.Module and a frozen tokenized stream")
+        if not isinstance(module, nn.Module) or type(stream) not in (TokenizedUpdateStream, RetentionUpdateStream):
+            raise TypeError("session needs an nn.Module and a frozen tokenized or retention stream")
         if not callable(backend_factory):
             raise TypeError("backend_factory must be callable")
         if backward_mode not in ("direct", "adjoint", "streaming"):
@@ -152,7 +153,7 @@ class TrainingSession:
         candidates = []
 
         def validate_cursor(cursor):
-            candidates.append(TokenizedUpdateStream.from_state_dict(self.stream.data, self.stream.recipe, cursor))
+            candidates.append(type(self.stream).from_state_dict(self.stream.data, self.stream.recipe, cursor))
 
         result = restore_checkpoint(path, self.module, self.optimizer, expected_manifest=self._manifest,
             validate_cursor=validate_cursor, restore_cuda_rng=self.include_cuda_rng)
