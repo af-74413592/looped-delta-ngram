@@ -10,7 +10,7 @@ The P1 implementation supports historical checkpoints and a full-table associati
 | --- | --- |
 | **Qwen3-8B V7.5** | [Training and data guide](docs/v75_8b.md), with the explicit `scripts/train_v75.py` entry. Fixed .99 bias-corrected EMA, first-input-then-output successor features, paired R/X readouts and the slim QA/raw recipe. Separate [post-training kappa inference diagnostic](docs/v75_kappa_diagnostic.md); default inference stays fixed-prior. |
 | **Qwen3-0.6B V7.5 (planned)** | [Reserved adaptation](docs/v75_06b.md). Implementation and training follow completion of the current 8B V7.5 run; no 0.6B V7.5 run is launched. |
-| **Qwen3.8 (partial components)** | [Training components](docs/qwen38_training.md): configurable two-bank writer, integrated scores/EMA/budgets/masks, native source/read bridge, streaming reader backward and drift-gated evaluation. Full-model recipe/data/resume, unigram fusion, distributed runtime, generation and actual drift probes remain open; see the [remaining checklist](docs/qwen38_training.md#remaining-full-model-integration). |
+| **Qwen3.8 (partial components)** | [Training components](docs/qwen38_training.md): two-bank writer and budgets, explicit single-process native callback backend, streaming reader backward, deterministic tokenized QA/raw stream, completed-update checkpoint/resume and drift-gated evaluation. Full-model callbacks/fusion, frozen data and calibration, distributed runtime, long-stream retention curriculum, generation and actual drift probes remain open; see the [remaining checklist](docs/qwen38_training.md#remaining-full-model-integration). |
 
 The `ldn` commands and P1 configurations below retain the historical 0.6B P1 workflow;
 the planned 0.6B V7.5 adaptation has not been implemented or validated yet.
@@ -57,7 +57,7 @@ In PowerShell, set `$env:LDN_EXPERIMENT_ROOT = 'C:\path\to\experiment-artifacts'
 
 See [the capacity and cost analysis](docs/writer_design/README.md) for the historical native writer baseline, token-embedding compatibility constraints, and the CPU-only cost calculator.
 
-The [Qwen3.8 training implementation](docs/qwen38_training.md) now connects two-bank writer events, EMA state, differentiable budgets and native read boundaries. It also provides causal update batching, streaming query backward and drift-gated evaluation handoff. These components have CPU training checks; full native model integration and H200 validation remain pending.
+The [Qwen3.8 training implementation](docs/qwen38_training.md) connects two-bank writer events, EMA state, differentiable budgets and native reads through required model callbacks. Its single-process backend executes lanes serially with separate attention, memory-read, write and feature masks. A frozen tokenized stream supplies four QA updates (four independent owners each) followed by one single-article raw update. `TrainingSession` creates a fresh backend per update and saves module/optimizer/RNG/cursor/manifest state only at completed-update boundaries; a failed session requires restore. These components have CPU checks. They do not load or launch the full model, retain memory across updates, implement EP/TP/PP/SP, or restore schedulers, AMP scalers or custom native caches. CUDA RNG is opt-in and untested; the real tokenizer/data/framing/probe/calibration contracts and H200 validation remain pending.
 
 ## Layout
 
@@ -109,7 +109,9 @@ At V7.5 publication, the local CPU suite passed **869 tests**, with one optional
 
 The subsequent Qwen3.8 optimizer/queue review passed **900 CPU tests, 1 skipped**. The optimizer now requires an explicit direct or managed-adjoint backward recipe; numerical evaluation repeats are retained without replacing the first checkpoint-selection result. See the [review receipt](docs/validation/qwen38_training_review.json) and [training guide](docs/qwen38_training.md) for scope, shared-prefix reuse conditions and the pending H200 profiling.
 
-The later writer/online, native-bridge, streaming-backward and drift-gate integration passed **1211 CPU tests, 1 skipped**. Direct, retained-graph adjoint and streaming updates agree through losses, gradients, clipping, Adam state and RNG. All 84 frozen V7.5 source hashes still match. See the [training-path receipt](docs/validation/qwen38_training_path_review.json); no full-model or GPU result is claimed.
+The later writer/online, native-bridge, streaming-backward and drift-gate integration passed **1211 CPU tests, 1 skipped**. In matched CPU fixtures, direct, retained-graph adjoint and streaming updates agree through losses, gradients, clipping, Adam state and RNG. All 84 frozen V7.5 source hashes still match. See the [training-path receipt](docs/validation/qwen38_training_path_review.json); no full-model or GPU result is claimed.
+
+The native callback backend, deterministic data stream and completed-update resume then passed **1359 CPU tests, 1 skipped**. The tiny native-adapter fixture resumes from the fourth QA update into raw and QA with exact module, Adam, cursor and CPU-RNG agreement. All 84 frozen V7.5 source hashes still match. See the [backend/resume receipt](docs/validation/qwen38_backend_resume_review.json); full-model fusion, distributed execution and CUDA continuation remain unvalidated.
 
 Historical coverage also includes full-table candidate and gradient contracts, memory parity, canonical and Hotpot answer scoring, checkpoint loading, optimizer migration, sampler restoration, conditions, and diagnostic boundaries. The frozen legacy code exists only as a hashed test fixture; it is excluded from the installed package.
 

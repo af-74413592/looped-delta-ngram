@@ -12,10 +12,12 @@ It contains executable training components with CPU forward/backward and
 optimizer comparisons. It is **not yet a complete Qwen3.8 training launcher**.
 No full-model training, H200 benchmark, quality result or speedup is claimed.
 The [remaining implementation checklist](#remaining-full-model-integration)
-covers the remaining recipe choices, unigram fusion, native/distributed runtime,
-data/resume, generation, expert codes and full-model evaluation. Writer, online
-budget integration, bounded reader backward and drift-gated selection now have
-executable components; their CPU evidence is not full-model acceptance.
+covers the remaining recipe choices, unigram fusion, full-model callbacks and
+distributed runtime, frozen data and long-stream curriculum, generation,
+expert codes and full-model evaluation. Writer/budget integration, bounded
+reader backward, a concrete local callback backend, deterministic tokenized
+updates, completed-update resume and drift-gated selection have executable
+components; their CPU evidence is not full-model acceptance.
 
 | Component | Implemented behavior |
 | --- | --- |
@@ -27,6 +29,10 @@ executable components; their CPU evidence is not full-model acceptance.
 | [Multi-tensor adjoint](../src/looped_delta_ngram/train/qwen38/adjoint.py) | Direct, retained-graph adjoint and bounded-query streaming recipes; query leaves/cotangents for all supplied fields; one final writer-history backward with direct reader gradients retained |
 | [Native base-row capture](../src/looped_delta_ngram/train/qwen38/native_capture.py) | Scoped observation at the native lookup boundary for complete effective T0 rows; explicit source write mask; unchanged delegated overlay result |
 | [Native source/read bridge](../src/looped_delta_ngram/train/qwen38/native_bridge.py) | Genuine reference `BatchMemoryState` snapshots of native m*delta, explicit owner translation and detached source capture at the pre-LM-head boundary; no unigram model fusion |
+| [Native training backend](../src/looped_delta_ngram/train/qwen38/backend.py) | Single-process, serial-lane source/write/query execution; explicit framing and separate masks; new-token writes and read-only source history; required source/query callbacks supply actual model execution and unigram fusion |
+| [Frozen tokenized stream](../src/looped_delta_ngram/train/qwen38/data.py) | Content/order and recipe identities; four QA updates with four independent owners each, then one single-article raw update; deterministic order/shuffle, stop/cycle and peek/commit cursor |
+| [Local training session](../src/looped_delta_ngram/train/qwen38/runner.py) | Fresh backend and owner memory per update, explicit backward mode, detached step summaries, cursor commit after success and restore required after failure |
+| [Completed-update checkpoints](../src/looped_delta_ngram/train/qwen38/checkpoint.py) | Immutable atomic module/optimizer/RNG/cursor/manifest bundles; validate before restore and roll back application failure; no active trajectory graphs, scheduler, AMP scaler or custom native cache state |
 | [Block budget controller](../src/looped_delta_ngram/train/qwen38/controller.py) | Independent exposure history, kappa-corrected frequencies and differentiable per-block masks; verified warm active-set solve with cold fallback; one shared train/inference API |
 | [Representation drift](../src/looped_delta_ngram/train/qwen38/drift.py) | Explicit layer/head hooks, last non-padding prompt position, fixed cohort references, pooled relative RMS and preregistered complete hard-bound checks |
 | [Evaluation handoff](../src/looped_delta_ngram/train/qwen38/evaluation.py) | Immutable checkpoint/results and numerical repeat records; persistent required-drift mode validates evidence before result publication and again before selection; concrete native evaluation data/executor still pending |
@@ -34,13 +40,15 @@ executable components; their CPU evidence is not full-model acceptance.
 CPU tests compare serial versus wave execution, full autograd versus the
 multi-tensor adjoint, and continuation versus checkpoint restoration of a
 small interface model. These tests validate the training components; they do
-not validate the distributed Qwen3.8 forward or the new unigram read path.
+not validate the distributed Qwen3.8 forward or full-model unigram fusion.
 The original adjoint tests use toy masks, codes and occurrence tensors. The
 integrated writer/state tests now produce scores and differentiable masks and
 carry their gradients through queries. Native bridge tests use the optional
 reference adapter/state classes. MoE expert-code extraction and native slot
-retrieval remain absent. The continuation tests do not restore the native
-data sampler, per-rank runtime or a full training checkpoint.
+retrieval remain absent. Local continuation now covers the frozen tokenized
+cursor and complete module/optimizer/CPU-RNG boundary through the actual
+writer/EMA/budget components. It does not establish full-model or per-rank
+native runtime continuation, concrete data preparation, or CUDA RNG parity.
 
 Initial verification on 2026-11-12, before the 8B V7.5 publication:
 `python -m pytest -q` passed **496 tests**,
@@ -72,6 +80,15 @@ All 84 frozen V7.5 imported source hashes still match. The
 the exact source hashes, checks and remaining limitations. The historical
 receipts above describe their original revisions. No GPU training or
 evaluation run was launched.
+
+The later local native backend, tokenized stream and checkpoint/session work
+passed **1359 tests, 1 skipped** in the combined offline CPU suite. In the
+tiny reference-adapter fixture, saving after four four-owner QA updates and
+restoring into the next raw/QA updates reproduces the continuous run exactly
+through summaries, module parameters, Adam state, cursor and CPU RNG. All 84
+frozen V7.5 imported source hashes still match. See the
+[backend/resume receipt](validation/qwen38_backend_resume_review.json) for
+source identities and limits; full-model and CUDA continuation remain untested.
 
 ## Training semantics that must remain explicit
 
@@ -306,6 +323,166 @@ branches and the learned pool. The source LM-head body is not executed. This
 connects the component interfaces; the fixture is not the full Qwen3.8 model,
 and its separate unigram read does not implement model-side fusion.
 
+### Concrete single-process native backend
+
+[`NativeTrainingBackend`](../src/looped_delta_ngram/train/qwen38/backend.py)
+connects the adapter, source capture, feature producer, two-bank writer,
+online budgets and query loss to the scheduler. It requires
+`execution_topology="single_process"` and executes each source/query lane
+serially. Ready waves describe independent work; this backend does not provide
+native batched kernels, EP/TP/PP/SP collectives or distributed loss reduction.
+
+`SourceFraming` explicitly supplies template prefix/suffix tokens, a bounded
+history length and whether features may use history. A source frame is
+`prefix + previous source history + new tokens + suffix`. Its masks have
+different jobs:
+
+| Frame field | Source behavior |
+| --- | --- |
+| `attention_mask` | All positions in the unpadded lane, including templates, are visible to the model under its causal attention rules. |
+| `address_mask` | Memory reads address history and new source tokens; templates are excluded from both native and unigram addressing. |
+| `write_mask` | Only new source tokens produce write events and exposures. History and templates are never rewritten. |
+| `feature_mask` | New tokens only, or history plus new tokens when `features_include_history=True`; templates remain excluded. This does not enlarge the write mask. |
+
+`attention_mask` uses token validity (`True` means present). The callback must
+translate this to the native model's causal or blocked-mask convention; it
+must not assume that a native boolean attention mask uses the same meaning.
+
+History contains only already-arrived source tokens from that owner, with the
+declared bounded suffix retained after a write. Query prompts and targets do
+not enter source history. Source encoding reads both pre-write banks under
+`no_grad` and stops at the bound LM-head input. Feature production and writer
+updates then run with gradients, preserving earlier writer history. Template
+tokens, history and the raw query prefix are separate protocol choices; these
+interfaces do not select their real token IDs or lengths.
+
+The required callbacks are `source_forward(frame, unigram_read)` and
+`query_forward(frame, unigram_read)`. They run inside the native adapter and
+must not recursively call it. The source callback must reach the bound output
+layer so the encoder can capture its input without executing the head body.
+Both receive a token-addressed, masked, zero-base unigram contribution of
+shape `[1,T,2560]`; the binding must consume it at an explicitly chosen fusion
+point, identified by `fusion_identity`. The backend does not implement that
+model fusion, select a query gate or load model weights. Callbacks must honor
+the frame masks and cannot mutate inputs, write memory, backward, normalize
+by the update or retain reader graphs/caches for later calls.
+
+Queries are read-only. The backend calls `QueryBlock.pre_shifted()` once and
+passes aligned prediction inputs and target labels to the query callback.
+The callback returns finite, unreduced `[1,T]` token cross-entropies with no
+further shift. The backend sums unmasked targets; the optimizer helper divides
+once by the complete update target count. `pre_shifted_token_losses` provides
+this CE conversion for full-vocabulary logits with an explicit batch/sequence
+layout. Vocabulary-sharded logits require a native CE callback; the helper
+does not implement tensor-parallel loss accounting.
+
+### Frozen tokenized stream and completed-update resume
+
+[`FrozenTokenizedData`](../src/looped_delta_ngram/train/qwen38/data.py) copies
+QA records and raw articles into immutable token tuples. Its SHA256 binds
+record contents, identities and order. It neither tokenizes text nor chooses
+framing, splits or a corpus. `StreamRecipe` separately binds the seed, order,
+exhaustion policy and raw query prefix. The actual tokenizer revision, dataset
+artifacts, framing, priors, probes and calibration still need to be frozen in
+the run contract.
+
+`TokenizedUpdateStream` emits four QA optimizer updates, each with four
+independent owners, followed by one raw update from one article. Repeated
+world IDs and repeated records never share owners or online memory. Source
+block and article boundaries are preserved. `order="fixed"` preserves input
+order; `order="shuffle_each_epoch"` uses a dataset/seed/pool/epoch-bound SHA256
+permutation, without consuming Python, NumPy or Torch global RNG. QA and raw
+have independent epoch clocks. `exhaustion="stop"` stops before the first
+prescribed update lacking a complete batch; it does not emit a partial QA
+batch or skip to the other kind. `exhaustion="cycle"` wraps each pool, including
+within a QA batch, while assigning fresh owners to repeated records.
+
+Repeated `peek()` returns the same pending immutable plan without advancing
+the cursor. `commit()` consumes exactly that plan after successful execution.
+`state_dict()` records the committed `completed_updates` boundary, dataset and
+recipe identities, and both pool cursors. Restoring validates these identities
+and cursor consistency; an uncommitted peek is recreated as the same next
+plan. A successful zero-gradient update advances the stream even though Adam
+does not step.
+
+[`TrainingSession`](../src/looped_delta_ngram/train/qwen38/runner.py) combines
+the stream and optimizer helper. It calls `backend_factory(bridge)` for a fresh
+backend on every update; direct mode supplies `None`, while adjoint/streaming
+modes supply their one registered bridge. All trainable parameters must belong
+to the supplied module and appear exactly once in its optimizer. The module
+must include every trainable writer, feature and reader/fusion component.
+The caller also supplies a nonempty model/runtime/recipe manifest; the session
+adds dataset, stream, backward, clipping, topology and CUDA-RNG identities.
+Construction requires a fresh stream; resume uses the complete checkpoint.
+
+The following composition assumes the caller has already bound the model,
+optimizer, immutable token records and every required native callback. It is
+an API sketch, not a model-loading entrypoint or a selected training recipe:
+
+```python
+from looped_delta_ngram.train.qwen38.backend import NativeTrainingBackend
+from looped_delta_ngram.train.qwen38.data import FrozenTokenizedData, TokenizedUpdateStream
+from looped_delta_ngram.train.qwen38.runner import TrainingSession
+
+data = FrozenTokenizedData(qa=qa_records, raw=raw_articles)
+stream = TokenizedUpdateStream(data, frozen_stream_recipe)
+session = TrainingSession(
+    module, optimizer, stream,
+    backend_factory=lambda bridge: NativeTrainingBackend(
+        **native_bindings, execution_topology="single_process", bridge=bridge),
+    manifest=run_manifest,
+    backward_mode="streaming", query_batch_size=1,
+    clip_norm=declared_clip_norm, include_cuda_rng=False,
+)
+summary = session.step()
+session.save("checkpoints/update-1.pt")  # The destination must be new.
+# A new session with matching bindings starts with a fresh stream, then:
+# resumed_session.restore("checkpoints/update-1.pt")
+```
+
+Here `native_bindings` supplies the adapter/output layer, writer, feature
+producer, online policy, prior probabilities and identity, `SourceFraming`,
+both forward callbacks, fusion identity and any required caps provider.
+Keep their declared identities in `run_manifest`; a matching hash does not
+create or validate the actual model/data/calibration artifacts.
+
+[`save_checkpoint` and `restore_checkpoint`](../src/looped_delta_ngram/train/qwen38/checkpoint.py)
+operate only at idle, successful completed-update boundaries. The immutable,
+atomically published bundle stores module parameters/persistent buffers,
+optimizer state, each submodule's train/eval flag, Python/NumPy/Torch CPU RNG,
+committed data cursor, manifest and structural identities. Loading uses
+`weights_only=True` and validates module topology, optimizer membership/order/
+options structure and cursor before applying state. Adam/AdamW slots and SGD
+momentum receive shape, dtype, finite-value and applicable step validation;
+other optimizers have structural checks without slot-semantic validation.
+Canonical metadata and tensor-byte SHA256 detects accidental content damage;
+it is not an authenticated signature. A failed application rolls back module,
+optimizer, gradients, train/eval modes and RNG; successful restore clears
+gradients. Existing checkpoint paths are never overwritten. Callers must
+serialize save/restore against other module/optimizer access, and any custom
+cursor validator must be pure.
+
+Step summaries and checkpoints contain no active trajectory, reader ticket,
+writer graph or pending operation. Each update starts with empty owner memory;
+there is no mid-trajectory resume. CUDA RNG capture/restore is explicit opt-in
+and has not been validated on CUDA. Scheduler state, AMP scalers and custom
+native/runtime caches are unsupported; restoring an optimizer's saved learning
+rate does not restore a scheduler. Bindings must use stateless forwards with
+respect to such external caches.
+
+A failed update leaves the session unusable for another step or save until a
+successful checkpoint restore. It may already have consumed RNG or partially
+changed optimizer/runtime state, so leaving the data cursor uncommitted alone
+does not make a retry equivalent. Data exhaustion before execution leaves a
+clean boundary. CPU continuation checks cover the supported module/Adam/RNG/
+cursor contract, not full-model execution or arbitrary external state.
+
+The current stream is episodic: online memory resets every optimizer update.
+A long multi-task write stream with old-task retention queries, and any
+checkpoint rule for memory persisting across updates, remain to be designed
+and integrated. The new cursor and local resume support do not close that
+curriculum requirement.
+
 ### Gradient and distributed accounting
 
 The local `run_optimizer_update` requires an explicit backward recipe from
@@ -520,9 +697,11 @@ Controller checkpoints preserve the ledger, contract identity, kappa, budget
 and detached q. Restore verifies expected identities. CPU tests compare cold
 and warm masks/gradients, independent owners, pruning/rebirth, and continuation
 of a synthetic 2053-block stream across JSON and tensor checkpoints. These are
-component checks, not a completed native checkpoint or a long-stream benefit
-experiment. The native adapter must also preserve active values, scores, masks,
-codes/slots and pending operations when saving within a trajectory.
+component checks, not a long-stream benefit experiment. The local session now
+saves module/optimizer/RNG/cursor state at completed-update boundaries, where
+owner memory is reset. Saving within a native trajectory would additionally
+need active values, scores, masks, codes/slots and pending operations; that mode
+is not implemented.
 
 Training must include long write streams spanning and exceeding kappa, with
 queries about older tasks interleaved after later writes. This is needed to
@@ -683,18 +862,21 @@ complete model/data launcher and formal evaluation are still unfinished.
 | 1. Qwen3.8 writer | Two-bank complete-target/score writer, explicit widths/initialization/cap choices, optional source-context features and connected native-boundary CPU gradients | Freeze the actual feature recipe, hidden widths, initialization and calibrated caps; bind real model/data inputs and validate the full training path. An old patch-target checkpoint remains incompatible by assumption. |
 | 2. Training budget m and caps | Writer scores through EMA, exposure correction, differentiable budgets, masks and aligned pruning; explicit population partition and target-cap policies | Build/verify the native prior and corpus/block artifact; select B, bank allocation and cap values/policy; verify feasibility and behavior on the full-model stream. |
 | 3. Unigram readout and fusion | Token-ID addressed zero-base 2560-dimensional bank, differentiable masks and separate algebraic query reads | Choose and implement the native fusion point, gate and any slot selection; verify empty-memory identity, precision and learning in the actual model. No embedding-before-HC injection is selected or implemented. |
-| 4. Real native forward and multiple GPUs | Actual reference-state packing, owner translation, native T0/source-head capture and native query boundary tests; bounded reader backward | Bind the full model callbacks and new unigram branch; validate framing, dummy collectives, global denominator, gradient SUM and precision on the actual topology. Measure full-update H200 memory/throughput. |
-| 5. Data stream and checkpoint/resume | QA/raw trajectory constructors, writer/state components, toy save/restore and exposure/controller continuation tests | Bind real tokenization, framing, splits, sampling/cursor and four-QA/one-raw updates, including long streams with old-task queries. Serialize the complete native runtime/optimizer/RNG state and prove continuation parity. |
+| 4. Real native forward and multiple GPUs | Concrete single-process `NativeTrainingBackend` with serial lanes, separate framing masks, new-only writes, read-only history, one query-label shift and token CE; actual reference-state packing/capture and bounded reader backward | Bind the actual full-model source/query callbacks and unigram fusion; freeze framing and precision, implement EP/TP/PP/SP collective schedules, dummy lanes, global denominator and gradient SUM. Validate on the real topology and measure full-update H200 memory/throughput. |
+| 5. Data stream and checkpoint/resume | Frozen tokenized content/recipe identities, deterministic shuffle and stop/cycle, four-QA/one-raw peek/commit stream; fresh-backend `TrainingSession`; module/optimizer/CPU-RNG/cursor/manifest resume with integrity checks and CPU continuation parity | Freeze actual tokenizer/data/splits/framing and calibration. Integrate long multi-task write streams and old-task retention queries; the present stream resets memory each update. Prove full-model continuation and CUDA RNG parity; add any required per-rank state, scheduler, AMP scaler or cache contract before using them. |
 | 6. Inference-time m | Same integrated per-block score/budget/state chain; native bridge applies differentiable masks with T0 retained | Complete model-side unigram, generation and cache integration; bind actual priors and evaluate the frozen native inference protocol. |
 | 7. Qwen3.8 expert codes | Generic tensor-gradient support; no enabled expert-code read path | Define model-specific code capture/construction, layers/width, live candidate scope, fallback and matching threshold; freeze identities and compare retrieval benefit, false acceptance and cost against explicit baselines. |
 | 8. Concrete evaluation suite | Immutable handoff, repeat records and persistent required-drift selection with protocol/report revalidation | Freeze real data/condition/metric/decoding manifests and implement the full native executor, including retention, natural-text behavior, expert-code controls and noise repeats. Formal 3.8 queues must enable require_drift; validate the complete measurement-to-selection path. |
 | 9. Drift detection | Explicit 49-location capture, fixed references, pooled relative RMS, immutable bound manifests and fail-closed benefit/selection gate | Bind actual native hook sites and frozen probes/tokenization/reference/threshold artifacts; run all registered measurements and repeats. Define any separately selected runtime response. KL/argmax/NLL remain supplementary. |
 
-For item 5, the checkpoint boundary must itself be explicit. Saving inside a
-trajectory additionally needs its active rows, counts, masks, codes/slots and
-pending operations; saving only at completed update/episode boundaries can
-avoid that requirement if the runtime enforces those boundaries. A queue's
-copy of checkpoint bytes does not implement native serialization or restore.
+For item 5, `TrainingSession` enforces an idle successful completed-update
+boundary, discards active trajectory graphs and recreates empty owner memory
+for the next update. Its checkpoint restores the supported module/optimizer/
+RNG/cursor/manifest contract, and a failed session must restore before reuse.
+Saving inside a trajectory or retaining memory across updates would also need
+active rows, counts, masks, codes/slots and pending operations; these modes are
+not implemented. A queue's copy of checkpoint bytes does not extend this local
+resume contract to a full native or distributed runtime.
 
 Shared-prefix reuse remains optional performance work. Bounded reader backward
 is implemented, with native numerical and full-update resource measurements
