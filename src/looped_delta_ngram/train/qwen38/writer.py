@@ -9,14 +9,19 @@ constructor arguments. No old patch-target checkpoint is migrated implicitly.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import hashlib
+import json
 import math
 
 import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from ...memory.next_token import zero_projection
+from ...memory.v4 import smooth_target_cap
 from .memory import NATIVE_ROW_WIDTH, UNIGRAM_ROW_WIDTH, Qwen38TrainingMemory
 from .native_capture import NativeBaseObservation
+from .successor import SuccessorConfig, SourceSuccessorObservation, event_successor_features
 
 
 def _positive_int(name, value):
@@ -50,6 +55,7 @@ class BankWriterConfig:
     score_output_std: float
     score_output_bias: float
     cap_mode: str
+    cap_shape: str = "hypot"
 
     def __post_init__(self):
         _positive_int("hidden_dim", self.hidden_dim)
@@ -59,6 +65,8 @@ class BankWriterConfig:
         _finite("score_output_bias", self.score_output_bias)
         if self.cap_mode not in ("none", "complete_target", "residual_target"):
             raise ValueError("cap_mode must be none, complete_target or residual_target")
+        if self.cap_shape not in ("hypot", "tanh"):
+            raise ValueError("cap_shape must explicitly be hypot or tanh")
 
 
 @dataclass(frozen=True)
@@ -185,13 +193,35 @@ class _BankHead(nn.Module):
         nn.init.zeros_(self.target[-1].bias)
         nn.init.normal_(self.score[-1].weight, std=config.score_output_std)
         nn.init.constant_(self.score[-1].bias, config.score_output_bias)
+        self.successor_projection = None
+        self.successor_path = "none"
 
-    def forward(self, features, batch, token, head_features, base, old_delta, counts, caps):
+    def configure_successor(self, path, embedding_width):
+        if path not in ("hidden", "wide_residual") or self.successor_projection is not None:
+            raise ValueError("successor projection must be configured exactly once")
+        width = self.config.hidden_dim if path == "hidden" else self.width
+        # Reuse V7.5's zero-projection helper, including its preservation of the
+        # caller's RNG and the existing writer function at attachment.
+        self.successor_projection = zero_projection(embedding_width, width,
+            device=self.target[0].weight.device, dtype=torch.float32)
+        self.successor_path = path
+
+    def forward(self, features, batch, token, head_features, base, old_delta, counts, caps,
+                successor_features=None):
         f = self.feature_dim
         first = self.target[0]
         shared = F.linear(features, first.weight[:, :f], first.bias)
         h = shared[batch, token] + F.linear(head_features, first.weight[:, f:])
+        if self.successor_projection is None:
+            if successor_features is not None:
+                raise ValueError("successor features require an explicitly enabled projection")
+        elif successor_features is None:
+            raise ValueError("enabled successor projection requires source observations")
+        elif self.successor_path == "hidden":
+            h = h + self.successor_projection(successor_features)
         target = self.target[2](self.target[1](h)).float()
+        if self.successor_path == "wide_residual":
+            target = target + self.successor_projection(successor_features)
         mode = self.config.cap_mode
         if mode == "none":
             if caps is not None:
@@ -202,8 +232,9 @@ class _BankHead(nn.Module):
             _tensor("caps", caps, (len(batch),), base.device, torch.float32)
             if bool((caps <= 0).any()) or caps.requires_grad:
                 raise ValueError("caps must be fixed positive finite values")
-            target = (_smooth_cap(target, caps) if mode == "complete_target"
-                      else base + _smooth_cap(target - base, caps))
+            cap = smooth_target_cap if self.config.cap_shape == "tanh" else _smooth_cap
+            target = (cap(target, caps) if mode == "complete_target"
+                      else base + cap(target - base, caps))
         old = (base + old_delta).detach()
         state = torch.cat((old, target - old, counts.float().log1p()[:, None]), -1)
         first = self.score[0]
@@ -224,7 +255,8 @@ class TwoBankWriter(nn.Module):
     Supplied features may carry gradients to their own learned source pool.
     """
     def __init__(self, *, feature_dim: int, native_head_dim: int, vocab_size: int,
-                 native: BankWriterConfig, unigram: BankWriterConfig):
+                 native: BankWriterConfig, unigram: BankWriterConfig,
+                 successor: SuccessorConfig | None = None, unigram_head_dim: int = 0):
         super().__init__()
         for name, value in (("feature_dim", feature_dim), ("native_head_dim", native_head_dim), ("vocab_size", vocab_size)):
             _positive_int(name, value)
@@ -232,24 +264,79 @@ class TwoBankWriter(nn.Module):
             raise ValueError("both banks require explicit writer configurations")
         if unigram.cap_mode == "residual_target":
             raise ValueError("select complete_target or none for the zero-base unigram bank")
+        if type(unigram_head_dim) is not int or unigram_head_dim < 0:
+            raise ValueError("unigram_head_dim must be a nonnegative integer")
+        if successor is None:
+            successor = SuccessorConfig()
+        if not isinstance(successor, SuccessorConfig):
+            raise TypeError("successor must be an explicit SuccessorConfig")
         self.feature_dim, self.vocab_size = feature_dim, vocab_size
+        self.successor_config = successor
         self.head_embedding = nn.Embedding(16, native_head_dim, dtype=torch.float32)
         nn.init.normal_(self.head_embedding.weight, std=.02)
         self.native = _BankHead(feature_dim, native_head_dim, NATIVE_ROW_WIDTH, native)
-        self.unigram = _BankHead(feature_dim, 0, UNIGRAM_ROW_WIDTH, unigram)
+        self.unigram = _BankHead(feature_dim, unigram_head_dim, UNIGRAM_ROW_WIDTH, unigram)
+        self.unigram_head_embedding = None
+        if unigram_head_dim:
+            self.unigram_head_embedding = nn.Embedding(1, unigram_head_dim, dtype=torch.float32)
+            nn.init.normal_(self.unigram_head_embedding.weight, std=.02)
+        if successor.mode != "none":
+            self.native.configure_successor("hidden", successor.embedding_width)
+            self.unigram.configure_successor("hidden" if successor.mode == "v75_hidden" else "wide_residual",
+                                             successor.embedding_width)
 
     def contract(self):
         return {"schema": "qwen38_two_bank_complete_target_writer_v1", "feature_dim": self.feature_dim,
                 "native_head_dim": self.head_embedding.embedding_dim, "vocab_size": self.vocab_size,
+                "unigram_head_dim": self.unigram.head_dim,
+                "head_namespaces": "sixteen native order-major heads; one explicitly configured unigram head",
                 "native": asdict(self.native.config), "unigram": asdict(self.unigram.config),
+                "successor": self.successor_config.contract(),
                 "native_rows": "observed physical IDs; native global ID plus one; no rehash",
                 "unigram_rows": "token IDs including zero; no embedding prior",
                 "score_state": "detached old complete row, target-old, log1p write count",
                 "head_embedding_init_std": .02, "ema_output": False}
 
+    @property
+    def contract_sha256(self):
+        return hashlib.sha256(json.dumps(self.contract(), sort_keys=True, separators=(",", ":"),
+                                         allow_nan=False).encode("utf-8")).hexdigest()
+
+    def _feature_indices(self, features, observation, *, headed):
+        if not isinstance(features, WriterFeatures) or not isinstance(observation, NativeBaseObservation):
+            raise ValueError("event features require source features and a native observation")
+        shape, device = observation.write_mask.shape, observation.write_mask.device
+        if len(shape) != 2:
+            raise ValueError("source write mask must be [B,T]")
+        _tensor("features", features.values, (*shape, self.feature_dim), device, torch.float32)
+        _tensor("context_mask", features.context_mask, shape, device, torch.bool)
+        _tensor("write_mask", observation.write_mask, shape, device, torch.bool)
+        _tensor("valid_mask", observation.valid_mask, shape, device, torch.bool)
+        if (bool((observation.write_mask & ~features.context_mask).any())
+                or bool((features.context_mask & ~observation.valid_mask).any())):
+            raise ValueError("event features must use the declared readable source context")
+        mask = observation.write_mask
+        return (mask[..., None].expand(*shape, 16) if headed else mask).nonzero().unbind(1)
+
+    def native_event_features(self, features: WriterFeatures, observation: NativeBaseObservation) -> Tensor:
+        """Differentiable [events,F+head_dim] in native BankWriteEvents order."""
+        b, t, h = self._feature_indices(features, observation, headed=True)
+        return torch.cat((features.values[b, t], self.head_embedding(h)), -1)
+
+    def unigram_event_features(self, features: WriterFeatures, observation: NativeBaseObservation) -> Tensor:
+        """Differentiable [events,F+unigram_head_dim] in unigram event order."""
+        b, t = self._feature_indices(features, observation, headed=False)
+        head = self._unigram_heads(b, features.values)
+        return torch.cat((features.values[b, t], head), -1)
+
+    def _unigram_heads(self, batch: Tensor, reference: Tensor) -> Tensor:
+        return (reference.new_empty((len(batch), 0)) if self.unigram_head_embedding is None else
+                self.unigram_head_embedding(torch.zeros_like(batch)))
+
     def forward(self, features: WriterFeatures, observation: NativeBaseObservation,
                 input_ids: Tensor, memory: Qwen38TrainingMemory, *, owner_ids: Tensor,
-                native_caps: Tensor | None = None, unigram_caps: Tensor | None = None) -> TwoBankWriteEvents:
+                native_caps: Tensor | None = None, unigram_caps: Tensor | None = None,
+                successor: SourceSuccessorObservation | None = None) -> TwoBankWriteEvents:
         if not isinstance(features, WriterFeatures) or not isinstance(observation, NativeBaseObservation):
             raise ValueError("writer requires explicit source features and native T0 observation")
         shape, device = observation.write_mask.shape, observation.write_mask.device
@@ -281,20 +368,29 @@ class TwoBankWriter(nn.Module):
             raise ValueError("written native rows must be positive observed physical IDs")
         if observation.base_rows.requires_grad:
             raise ValueError("native T0 observations must be detached")
+        if self.successor_config.mode == "none":
+            if successor is not None:
+                raise ValueError("source successor observations require an enabled successor mode")
+        elif (not isinstance(successor, SourceSuccessorObservation)
+              or successor.source_mask.device != device or successor.source_mask.shape != shape
+              or not torch.equal(successor.source_mask, observation.write_mask)):
+            raise ValueError("successor source_mask must equal this block's new-token write_mask")
         indices = observation.write_mask[:, :, None].expand(*shape, 16).nonzero()
         b, t, h = indices.unbind(1)
         native_rows, native_owners = observation.physical_rows[b, t, h], owner_ids[b]
         base = observation.base_rows[b, t, h]
         old = memory.native.lookup(native_owners, native_rows)
+        extra = None if successor is None else event_successor_features(successor, b, t, old.counts)
         targets, scores = self.native(features.values, b, t, self.head_embedding(h), base,
-                                      old.delta, old.counts, native_caps)
+                                      old.delta, old.counts, native_caps, extra)
         native_events = BankWriteEvents("native", native_owners, native_rows, targets, scores, base)
         indices = observation.write_mask.nonzero()
         b, t = indices.unbind(1)
         rows, owners = input_ids[b, t], owner_ids[b]
         old = memory.unigram.lookup(owners, rows)
         base = features.values.new_zeros((len(b), UNIGRAM_ROW_WIDTH))
-        targets, scores = self.unigram(features.values, b, t, features.values.new_empty((len(b), 0)),
-                                       base, old.delta, old.counts, unigram_caps)
+        extra = None if successor is None else event_successor_features(successor, b, t, old.counts)
+        targets, scores = self.unigram(features.values, b, t, self._unigram_heads(b, features.values),
+                                       base, old.delta, old.counts, unigram_caps, extra)
         return TwoBankWriteEvents(owner_ids, native_events,
             BankWriteEvents("unigram", owners, rows, targets, scores, base))

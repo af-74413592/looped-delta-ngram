@@ -8,13 +8,13 @@ slot selection, precision, and distributed execution.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 
 import torch
 from torch import Tensor
 
-from .state import ActiveRowBank, COMPLETE_ROW_EMA, ZERO_BASE_BIAS_CORRECTED_EMA
+from .state import ActiveRowBank, COMPLETE_ROW_EMA, ZERO_BASE_BIAS_CORRECTED_EMA, StateCapPolicy
 
 
 NATIVE_ROW_WIDTH = 160
@@ -26,6 +26,7 @@ class Qwen38TrainingMemory:
     native: ActiveRowBank
     unigram: ActiveRowBank
     alpha: float = .99
+    state_caps: StateCapPolicy = field(default_factory=StateCapPolicy)
 
     def __post_init__(self):
         if self.native.width != NATIVE_ROW_WIDTH or self.unigram.width != UNIGRAM_ROW_WIDTH:
@@ -37,18 +38,22 @@ class Qwen38TrainingMemory:
             raise ValueError("alpha must be finite and in [0, 1)")
         if bool(torch.count_nonzero(self.unigram.base_rows)):
             raise ValueError("the new second-layer unigram table has no pretrained base")
+        if not isinstance(self.state_caps, StateCapPolicy):
+            raise ValueError("state_caps must be an immutable StateCapPolicy")
 
     @classmethod
-    def empty(cls, *, device="cpu", alpha: float = .99) -> Qwen38TrainingMemory:
+    def empty(cls, *, device="cpu", alpha: float = .99,
+              state_caps: StateCapPolicy | None = None) -> Qwen38TrainingMemory:
         return cls(ActiveRowBank.empty(NATIVE_ROW_WIDTH, device),
-                   ActiveRowBank.empty(UNIGRAM_ROW_WIDTH, device), alpha)
+                   ActiveRowBank.empty(UNIGRAM_ROW_WIDTH, device), alpha,
+                   StateCapPolicy() if state_caps is None else state_caps)
 
     def write_native(self, owner_ids: Tensor, row_ids: Tensor,
                      complete_targets: Tensor, effective_base_rows: Tensor) -> Qwen38TrainingMemory:
         """Native T0 stays external and frozen; store one ordinary-EMA patch."""
         native = self.native.upsert_block(owner_ids, row_ids, complete_targets,
-            effective_base_rows, mode=COMPLETE_ROW_EMA, alpha=self.alpha)
-        return Qwen38TrainingMemory(native, self.unigram, self.alpha)
+            effective_base_rows, mode=COMPLETE_ROW_EMA, alpha=self.alpha, state_cap=self.state_caps.native)
+        return Qwen38TrainingMemory(native, self.unigram, self.alpha, self.state_caps)
 
     def write_unigram(self, owner_ids: Tensor, row_ids: Tensor,
                       targets: Tensor) -> Qwen38TrainingMemory:
@@ -60,8 +65,8 @@ class Qwen38TrainingMemory:
         """
         base = torch.zeros_like(targets, requires_grad=False)
         unigram = self.unigram.upsert_block(owner_ids, row_ids, targets, base,
-            mode=ZERO_BASE_BIAS_CORRECTED_EMA, alpha=self.alpha)
-        return Qwen38TrainingMemory(self.native, unigram, self.alpha)
+            mode=ZERO_BASE_BIAS_CORRECTED_EMA, alpha=self.alpha, state_cap=self.state_caps.unigram)
+        return Qwen38TrainingMemory(self.native, unigram, self.alpha, self.state_caps)
 
     def read_native(self, owner_ids: Tensor, row_ids: Tensor,
                     effective_base_rows: Tensor, *, mask=None, gamma=None) -> Tensor:

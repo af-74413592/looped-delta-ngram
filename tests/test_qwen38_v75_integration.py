@@ -1,0 +1,572 @@
+"""Complete V7.5 counterpart through the real optional native adapter on CPU.
+
+The tiny frozen backbone has mcore call/PLE/QK shapes, not Qwen3.8 weights or
+native GPU kernels. Baseline, tokenizer, priors and caps are explicit test
+fixtures. The production addon dimensions and every bound method are real.
+"""
+from contextlib import contextmanager
+import copy
+from dataclasses import replace
+import json
+import random
+
+import numpy as np
+import pytest
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from looped_delta_ngram.train.qwen38.adjoint import (
+    DirectBackward, MultiTensorAdjointBridge, StreamingAdjointBackward,
+)
+from looped_delta_ngram.train.qwen38.checkpoint import (
+    CheckpointBoundary, restore_checkpoint, save_checkpoint,
+)
+from looped_delta_ngram.train.qwen38.long_stream import (
+    FrozenLongStreamPlan, LongStreamTrainingSession, trajectory_state_dict,
+)
+from looped_delta_ngram.train.qwen38.online import BudgetPopulation, OnlineMemory, OnlinePolicy
+from looped_delta_ngram.train.qwen38.schedule import (
+    QueryBlock, QueryInput, SourceInput, Trajectory, UpdatePlan, WriteBlock, run_optimizer_update,
+)
+from looped_delta_ngram.train.qwen38.source_features import (
+    NativeAttentionContract, NativeAttentionSite, NativeAttentionSumCapture, V75SourceFeatures,
+)
+from looped_delta_ngram.train.qwen38.v75 import SOURCE_PREFIX, V75Qwen38Addons, make_v75_backend
+from test_qwen38_model_binding import TinyFourStreamPLE, TinyMcore, TinyOutputLayer
+from test_qwen38_native_bridge import adapter_context
+
+
+CAPTURE_ID, CALIBRATION_ID, FREQUENCY_ID = "a" * 64, "b" * 64, "c" * 64
+
+
+@pytest.fixture(scope="module", autouse=True)
+def one_cpu_thread():
+    previous = torch.get_num_threads()
+    torch.set_num_threads(1)
+    yield
+    torch.set_num_threads(previous)
+
+
+class FixtureTokenizer:
+    def encode(self, text, *, add_special_tokens):
+        assert text == SOURCE_PREFIX and add_special_tokens is False
+        return [3]
+
+
+class FixtureTokenEmbedding(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.word_embeddings = nn.Embedding(4, 2560)
+
+    def forward(self, input_ids):
+        return self.word_embeddings(input_ids)
+
+
+class FixtureOutput(TinyOutputLayer):
+    @property
+    def weight(self):
+        return self.projection.weight
+
+
+class FixtureCoreAttention(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.config, self.softmax_scale = config, config.softmax_scale
+        self.qkv_format, self.attn_mask_type = "sbhd", "causal"
+
+    def forward(self, query, key, value, attention_mask, attn_mask_type,
+                attention_bias=None, packed_seq_params=None):
+        assert attention_bias is None and packed_seq_params is None
+        q = query.permute(1, 2, 0, 3)
+        k = key.permute(1, 2, 0, 3).repeat_interleave(2, dim=1)
+        v = value.permute(1, 2, 0, 3).repeat_interleave(2, dim=1)
+        probabilities = (q @ k.transpose(-1, -2) * self.softmax_scale).masked_fill(
+            attention_mask, -torch.inf).softmax(-1)
+        return (probabilities @ v).permute(2, 0, 1, 3).flatten(2)
+
+
+class FixtureSelfAttention(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.config = config
+        self.q = nn.Linear(2560, 16, bias=False)
+        self.k = nn.Linear(2560, 8, bias=False)
+        self.v = nn.Linear(2560, 8, bias=False)
+        self.output = nn.Linear(16, 2560, bias=False)
+        self.core_attention = FixtureCoreAttention(config)
+
+    def forward(self, hidden_states, *, attention_mask):
+        time, batch, _ = hidden_states.shape
+        q = F.layer_norm(self.q(hidden_states).reshape(time, batch, 4, 4), (4,))
+        k = F.layer_norm(self.k(hidden_states).reshape(time, batch, 2, 4), (4,))
+        # Actual fixture-normalized Q/K then deterministic fixture RoPE. Capture
+        # hooks receive these outputs and never see/recompute the projections.
+        angles = torch.arange(time, device=q.device, dtype=q.dtype)[:, None, None, None] * .13
+        rotate = lambda x: torch.cat((-x[..., 2:], x[..., :2]), -1)
+        q = q * angles.cos() + rotate(q) * angles.sin()
+        k = k * angles.cos() + rotate(k) * angles.sin()
+        value = self.v(hidden_states).reshape(time, batch, 2, 4)
+        return self.output(self.core_attention(q, k, value, attention_mask,
+            attn_mask_type="causal", attention_bias=None, packed_seq_params=None))
+
+
+class GatedDeltaNet(nn.Module):
+    """Only a named hybrid-layer fixture; not a claimed GDN kernel."""
+    def forward(self, hidden_states, *, attention_mask):
+        return hidden_states.tanh() * .01
+
+
+class FixtureLayer(nn.Module):
+    def __init__(self, number, config, *, host=False):
+        super().__init__()
+        self.layer_number = number
+        self.ple = TinyFourStreamPLE(host) if number == 2 else None
+        self.self_attention = GatedDeltaNet() if number == 1 else FixtureSelfAttention(config)
+
+    def forward(self, hidden_states, **kwargs):
+        if self.ple is not None:
+            hidden_states = hidden_states + self.ple(hidden_states, kwargs["input_ids"])
+        reduced = hidden_states.reshape(*hidden_states.shape[:2], 4, 2560).mean(2)
+        attention = self.self_attention(reduced, attention_mask=kwargs["attention_mask"])
+        return hidden_states + .05 * attention.repeat(1, 1, 4), None
+
+
+class FixtureMcore(TinyMcore):
+    def __init__(self, *, host=False):
+        super().__init__(host)
+        self.config.num_attention_heads, self.config.num_query_groups = 4, 2
+        self.config.kv_channels, self.config.softmax_scale = 4, .5
+        self.config.softmax_type = "vanilla"
+        self.embedding = FixtureTokenEmbedding()
+        self.decoder.layers = nn.ModuleList([FixtureLayer(i, self.config, host=host) for i in (1, 2, 3)])
+        self.output_layer = FixtureOutput()
+        self.requires_grad_(False).eval()
+
+
+def capture_contract():
+    return NativeAttentionContract(tuple(NativeAttentionSite(
+        f"decoder.layers.{i}.self_attention", 4, 2, 4, .5) for i in (1, 2)),
+        ("decoder.layers.0.self_attention",), CAPTURE_ID)
+
+
+def new_addons():
+    features = V75SourceFeatures(torch.zeros(16, 16), .2, .3,
+        calibration_identity_sha256=CALIBRATION_ID, capture_identity_sha256=CAPTURE_ID)
+    return V75Qwen38Addons(features, vocab_size=4, native_cap_mode="complete_target", accumulation="float32")
+
+
+def fixture_caps(source):
+    # Explicit fixture radii, not a proposed Qwen3.8 calibration.
+    count = int(source.frame.write_mask.sum())
+    return {"native_caps": torch.full((16 * count,), 3., dtype=torch.float32),
+            "unigram_caps": torch.full((count,), 3., dtype=torch.float32)}
+
+
+@contextmanager
+def bound_stack(*, addons=None, model=None, bridge=None, host=False, policy=None):
+    native = pytest.importorskip("delta_ngram.qwen38_native")
+    layout = native.Qwen38PLELayout(tuple(4 * i for i in range(16)), (4,) * 16)
+    if model is None:
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(817)
+            model = FixtureMcore(host=host)
+    addons = new_addons() if addons is None else addons
+    capture = NativeAttentionSumCapture(model, capture_contract())
+    policy = policy or OnlinePolicy(FREQUENCY_ID,
+        (BudgetPopulation("shared", ("native", "unigram"), .3),), readout="v75_slots")
+    priors = {**{("native", row): .01 for row in range(1, 65)},
+              **{("unigram", row): .01 for row in range(4)}}
+    ple = model.decoder.layers[1].ple
+    try:
+        with adapter_context(ple, layout) as adapter:
+            backend = make_v75_backend(addons, model, adapter, attention_capture=capture,
+                tokenizer=FixtureTokenizer(), policy=policy, prior_probabilities=priors,
+                prior_contract_sha256=FREQUENCY_ID, caps_provider=fixture_caps, bridge=bridge)
+            yield model, addons, adapter, backend, capture
+            assert backend.read_scope._bound.get() is None and not backend.read_scope._running
+            assert adapter._read.get() is None and not model.output_layer._forward_pre_hooks
+    finally:
+        capture.close()
+    assert not ple._forward_hooks and not ple._forward_pre_hooks
+    assert not model._forward_pre_hooks
+
+
+def source(backend, state, tokens):
+    item = SourceInput(state.owner_name, state, WriteBlock(tuple(tokens)))
+    with torch.no_grad():
+        encoded = backend.source_batch((item,))
+    return item, encoded
+
+
+def write(backend, state, tokens):
+    item, encoded = source(backend, state, tokens)
+    return backend.write_batch((item,), encoded)[0], encoded[0]
+
+
+def query(backend, state):
+    block = QueryBlock((0, 1, 2, 0), (-100, -100, 2, 0))
+    return backend.query_batch((QueryInput(state.owner_name, state, block),))[0]
+
+
+def assert_tensors_equal(left, right):
+    assert left.keys() == right.keys()
+    for name in left:
+        assert torch.equal(left[name], right[name]), name
+
+
+@pytest.mark.parametrize("host", [False, True])
+def test_builder_source_features_successor_head_score_and_raw_slots_are_connected(host):
+    with bound_stack(host=host) as (model, addons, adapter, backend, capture):
+        frozen = copy.deepcopy(model.state_dict())
+        assert backend.framing.prefix_ids == (3,) and backend.framing.suffix_ids == ()
+        assert backend.framing.history_tokens == 0 and not backend.framing.features_include_history
+        method = json.loads(json.dumps(addons.contract()))
+        assert method["source_features"]["features"] == ["H", "R4", "p_forward", "p_backward"]
+        assert method["writer"]["native_head_dim"] == method["writer"]["unigram_head_dim"] == 32
+        assert method["native_readout"]["code_dim"] == method["unigram_readout"]["code_dim"] == 64
+        extras, features, event_sets, code_inputs = {"native": [], "unigram": []}, [], [], {"native": [], "unigram": []}
+        handles = [addons.features.register_forward_hook(lambda module, args, out: features.append(out)),
+                   addons.writer.register_forward_hook(lambda module, args, out: event_sets.append(out))]
+        for name in ("native", "unigram"):
+            handles.append(getattr(addons.writer, name).successor_projection.register_forward_pre_hook(
+                lambda module, args, name=name: extras[name].append(args[0].detach().clone())))
+            handles.append(getattr(addons, name + "_readout").code_projection.register_forward_pre_hook(
+                lambda module, args, name=name: code_inputs[name].append(args[0].detach().clone())))
+        state = backend.create_state("same-owner")
+        try:
+            for block_index, tokens in enumerate(((0, 1, 2), (0, 2, 1))):
+                old = state
+                state, encoded = write(backend, state, tokens)
+                assert encoded.frame.input_ids.tolist() == [[3, *tokens]]
+                assert encoded.frame.write_mask.tolist() == [[False, True, True, True]]
+                assert model.output_layer.calls == 0
+                assert encoded.v75_observation.summed_attention.shape == (1, 4, 4)
+                assert not encoded.observation.hidden.requires_grad
+                torch.testing.assert_close(encoded.v75_observation.summed_attention.sum(-1), torch.full((1, 4), 8.))
+                current, events = features[-1], event_sets[-1]
+                assert current.values.shape == (1, 4, 10240)
+                assert current.values[0, 0].count_nonzero() == 0
+                assert torch.equal(current.values[0, 1:, :2560], encoded.observation.hidden[0, 1:].float())
+                assert current.values[0, 1:, 5120:].abs().sum() > 0
+                base_observation = encoded.observation.writer_base()
+                for name in ("native", "unigram"):
+                    event = getattr(events, name)
+                    bank = getattr(addons.writer, name)
+                    rows = getattr(old.memory, name).rows
+                    previous = rows.lookup(event.owner_ids, event.row_ids)
+                    dense = (addons.writer.native_event_features(current, base_observation) if name == "native"
+                             else addons.writer.unigram_event_features(current, base_observation))
+                    assert torch.equal(code_inputs[name][-1], dense.detach())
+                    assert dense.shape == (len(tokens) * (16 if name == "native" else 1), 10272)
+                    head = (addons.writer.head_embedding(torch.arange(16).repeat(len(tokens))) if name == "native"
+                            else addons.writer.unigram_head_embedding(torch.zeros(len(tokens), dtype=torch.long)))
+                    assert torch.equal(dense[:, -32:], head)
+                    expected = torch.zeros(len(tokens), 2561)
+                    table = (model.embedding.word_embeddings.weight if block_index == 0 else model.output_layer.weight)
+                    expected[:-1, :2560] = table[torch.tensor(tokens[1:])]
+                    expected[:-1, -1] = 1. if block_index == 0 else 0.
+                    if name == "native":
+                        expected = expected.repeat_interleave(16, dim=0)
+                    assert torch.equal(extras[name][-1], expected)
+                    assert torch.equal(previous.counts, torch.full_like(previous.counts, block_index))
+                    old_complete = (event.base_rows + previous.delta).detach()
+                    score_input = torch.cat((dense, old_complete, event.targets - old_complete,
+                                             previous.counts.float().log1p()[:, None]), -1)
+                    expected_scores = bank.score(score_input).squeeze(-1)
+                    torch.testing.assert_close(event.scores, expected_scores, rtol=2e-6, atol=3e-7)
+                    target_gradient = torch.autograd.grad(event.scores.sum(), event.targets, retain_graph=True)[0]
+                    assert target_gradient.abs().sum() > 0
+                    retrieval = getattr(state.memory, name + "_retrieval")
+                    at = retrieval._positions(torch.stack((event.owner_ids, event.row_ids), 1))
+                    raw = event.targets - event.base_rows
+                    torch.testing.assert_close(retrieval.occurrence_values[at, block_index], raw)
+                    assert retrieval.occurrence_codes.shape[-1] == 64
+                    assert torch.equal(retrieval.occurrence_block_ids[at, block_index], torch.full_like(at, block_index))
+                    assert ((getattr(state.memory, name).masks > 0) & (getattr(state.memory, name).masks < 1)).all()
+                assert state.source_history == ()
+            snapshot = {name: tensor.detach().clone() for name, tensor in state.memory.reader_payload().items()}
+            result = query(backend, state)
+            assert result.target_count == 2 and result.loss_sum.requires_grad
+            assert model.output_layer.calls == 1
+            assert_tensors_equal(snapshot, state.memory.reader_payload())
+            assert not capture._active
+            assert_tensors_equal(frozen, model.state_dict())
+        finally:
+            for handle in handles:
+                handle.remove()
+
+
+def test_source_reads_old_mixed_memory_ignores_slots_gamma_and_does_not_write():
+    with bound_stack() as (model, addons, adapter, backend, capture):
+        empty = backend.create_state("owner")
+        state, _ = write(backend, empty, (0, 1, 2))
+        state, _ = write(backend, state, (0, 2, 1))
+        snapshot = {name: value.detach().clone() for name, value in state.memory.reader_payload().items()}
+        _, blank = source(backend, empty, (0, 1, 2))
+        _, remembered = source(backend, state, (0, 1, 2))
+        assert not torch.equal(blank[0].observation.hidden, remembered[0].observation.hidden)
+        assert not torch.equal(blank[0].v75_observation.summed_attention,
+                               remembered[0].v75_observation.summed_attention)
+        # Poison only occurrence state; source still sees the exact same mixed
+        # values. Query routing/gamma flags must also have no source effect.
+        memory = state.memory
+        poisoned = replace(memory, **{name + "_retrieval": replace(getattr(memory, name + "_retrieval"),
+            occurrence_values=getattr(memory, name + "_retrieval").occurrence_values * 100.)
+            for name in ("native", "unigram")})
+        altered = replace(state, memory=poisoned)
+        for gate in (addons.native_readout, addons.unigram_readout):
+            gate.force_open, gate.force_mixed = True, True
+        _, same = source(backend, altered, (0, 1, 2))
+        assert torch.equal(same[0].observation.hidden, remembered[0].observation.hidden)
+        assert torch.equal(same[0].v75_observation.summed_attention,
+                           remembered[0].v75_observation.summed_attention)
+        assert_tensors_equal(snapshot, state.memory.reader_payload())
+        assert memory.controllers[(state.owner_id, "shared")].ledger.block_count == 2
+        assert model.output_layer.calls == 0
+
+
+def test_query_actual_slot_routing_current_mask_and_gamma_apply_once_at_native_boundary():
+    with bound_stack() as (model, addons, adapter, backend, capture):
+        state = backend.create_state("owner")
+        state, _ = write(backend, state, (0, 1, 2))
+        state, _ = write(backend, state, (0, 2, 1))
+        calls = {"native": [], "unigram": []}
+        handles = []
+        for name in calls:
+            gate = getattr(addons, name + "_readout")
+            with torch.no_grad():
+                gate.bias_mixed.fill_(-4.)
+                gate.bias_occurrence.fill_(4.)
+                gate.tau.fill_(0.)  # Keep gamma visibly inside (0,1).
+            handles.append(gate.register_forward_hook(
+                lambda module, args, out, name=name: calls[name].append((args, out))))
+        try:
+            result = query(backend, state)
+            assert result.loss_sum.requires_grad
+            for name in calls:
+                assert len(calls[name]) == 1
+                args, actual = calls[name][0]
+                values, codes, hidden, hits, available = args
+                gate = getattr(addons, name + "_readout")
+                weights, chosen, _ = gate.route(codes, hidden, available)
+                gamma, _ = gate.openings(codes[:, 0], hidden)
+                assert bool((chosen > 0).all()) and bool(((gamma > 0) & (gamma < 1)).all())
+                assert available.all() and hits.all()
+                torch.testing.assert_close(actual, gamma[:, None] * (weights[..., None] * values).sum(1))
+                raw = getattr(state.memory, name + "_retrieval")
+                bank = getattr(state.memory, name)
+                token_rows = torch.tensor((0, 1, 2))
+                row_ids = (token_rows[:, None] + torch.arange(16)[None] * 4 + 1).flatten() if name == "native" else token_rows
+                owners = torch.full_like(row_ids, state.owner_id)
+                pos = raw._positions(torch.stack((owners, row_ids), 1))
+                mask = bank.read_mask(owners, row_ids)
+                torch.testing.assert_close(values[:, 1:], raw.occurrence_values[pos] * mask[:, None, None])
+                assert not torch.allclose(values[:, 1:], raw.occurrence_values[pos] * mask.square()[:, None, None])
+                assert hidden.shape == (len(row_ids), 2560)
+            # With both routes forced open/mixed, the query changes through the
+            # bound readout, proving these modules are on the actual CE path.
+            for gate in (addons.native_readout, addons.unigram_readout):
+                gate.force_open, gate.force_mixed = True, True
+            other = query(backend, state)
+            assert not torch.equal(other.loss_sum, result.loss_sum)
+        finally:
+            for handle in handles:
+                handle.remove()
+
+
+def training_plan():
+    return UpdatePlan("qa", (Trajectory("retained-owner", (
+        WriteBlock((0, 1, 2)), QueryBlock((0, 1, 2, 0), (-100, -100, 2, 0)),
+        WriteBlock((0, 2, 1)), QueryBlock((0, 2, 1, 0), (-100, -100, 1, 0)),
+        QueryBlock((0, 1, 2, 0), (-100, -100, 2, 0))), "shared-world"),))
+
+
+def test_full_v75_direct_streaming_gradients_and_frozen_backbone_match(tmp_path):
+    modules = {"direct": new_addons()}
+    modules["streaming"] = copy.deepcopy(modules["direct"])
+    reports, optimizers = {}, {}
+    for mode, addons in modules.items():
+        bridge = None if mode == "direct" else MultiTensorAdjointBridge()
+        backward = DirectBackward() if bridge is None else StreamingAdjointBackward(bridge, query_batch_size=1)
+        optimizer = torch.optim.SGD(addons.parameters(), lr=.002)
+        optimizers[mode] = optimizer
+        with bound_stack(addons=addons, bridge=bridge) as (model, _, adapter, backend, capture):
+            frozen = copy.deepcopy(model.state_dict())
+            result = run_optimizer_update(training_plan(), backend, optimizer, backward=backward, clip_norm=10.)
+            reports[mode] = result
+            assert result.optimizer_step_applied and result.gradient_norm > 0
+            assert result.execution.target_count == 6
+            assert result.execution.write_blocks == 2 and result.execution.query_blocks == 3
+            state = dict(result.execution.final_states)["retained-owner"]
+            for name in ("native", "unigram"):
+                assert (getattr(state.memory, name + "_retrieval").counts == 2).all()
+            for name in ("features.pool.rho_forward", "features.pool.rho_backward",
+                         "writer.head_embedding.weight", "writer.unigram_head_embedding.weight",
+                         "writer.native.target.2.weight", "writer.unigram.target.2.weight",
+                         "writer.native.score.2.weight", "writer.unigram.score.2.weight",
+                         "writer.native.successor_projection.weight", "writer.unigram.successor_projection.weight",
+                         "native_readout.code_projection.weight", "unigram_readout.code_projection.weight",
+                         "native_readout.query_projection.weight", "unigram_readout.query_projection.weight",
+                         "native_readout.rho_a", "unigram_readout.rho_a",
+                         "native_readout.tau", "unigram_readout.tau",
+                         "native_readout.bias_mixed", "unigram_readout.bias_mixed"):
+                gradient = dict(addons.named_parameters())[name].grad
+                assert gradient is not None and torch.isfinite(gradient).all() and gradient.abs().sum() > 0, name
+            assert all(p.grad is None and not p.requires_grad for p in model.parameters())
+            assert_tensors_equal(frozen, model.state_dict())
+            if bridge is not None:
+                assert result.backward_report["query_backward_calls"] == 3
+                assert result.backward_report["history_backward_calls"] == 1
+                assert not bridge._tickets and bridge._flushed
+        if mode == "streaming":
+            assert result.gradient_norm == pytest.approx(reports["direct"].gradient_norm, rel=3e-5)
+            torch.testing.assert_close(result.execution.loss_sum, reports["direct"].execution.loss_sum, rtol=1e-6, atol=1e-6)
+            for name, parameter in addons.named_parameters():
+                other = dict(modules["direct"].named_parameters())[name]
+                if parameter.grad is None:
+                    assert other.grad is None, name
+                else:
+                    torch.testing.assert_close(parameter.grad, other.grad, rtol=3e-4, atol=3e-7, msg=name)
+                torch.testing.assert_close(parameter, other, rtol=1e-6, atol=1e-7, msg=name)
+    # The actual tensor-only checkpoint accepts the complete builder, including
+    # calibration bytes, and restores all addon state without frozen E/U tables.
+    addons = modules["streaming"]
+    manifest = {"fixture": "native-v75-cpu", "method": addons.contract()}
+    path = save_checkpoint(tmp_path / "v75-boundary.pt", addons, optimizers["streaming"],
+        boundary=CheckpointBoundary(1), manifest=manifest, data_cursor={"completed_updates": 1})
+    payload = torch.load(path, map_location="cpu", weights_only=True)
+    assert set(payload["module"]) == set(addons.state_dict())
+    assert all(isinstance(value, torch.Tensor) for value in payload["module"].values())
+    restored = new_addons()
+    restored_optimizer = torch.optim.SGD(restored.parameters(), lr=.002)
+    restore_checkpoint(path, restored, restored_optimizer, expected_manifest=manifest, restore_cuda_rng=False)
+    assert_tensors_equal(restored.state_dict(), addons.state_dict())
+
+
+def assert_tree_exact(left, right):
+    if isinstance(left, torch.Tensor):
+        assert torch.equal(left, right)
+    elif isinstance(left, dict):
+        assert left.keys() == right.keys()
+        for name in left:
+            assert_tree_exact(left[name], right[name])
+    elif isinstance(left, (tuple, list)):
+        assert type(left) is type(right) and len(left) == len(right)
+        for a, b in zip(left, right):
+            assert_tree_exact(a, b)
+    else:
+        assert left == right
+
+
+def test_complete_v75_long_stream_resume_across_qa_raw_cycle_keeps_detached_memory(tmp_path):
+    """Cross the actual V7.5 builder with persistent TBPTT, not a mixed toy backend."""
+    windows = []
+    for index in range(10):
+        kind = "raw" if index % 5 == 4 else "qa"
+        owners = ("raw",) if kind == "raw" else ("qa0", "qa1", "qa2", "qa3")
+        lanes = []
+        for lane, owner in enumerate(owners):
+            tokens = (0, 1, 2) if (index + lane) % 2 else (0, 2, 1)
+            prompt = (*tokens, 0)
+            lanes.append(Trajectory(owner, (WriteBlock(tokens),
+                QueryBlock(prompt, (-100, -100, prompt[2], 0))), owner + "-world"))
+        windows.append(UpdatePlan(kind, tuple(lanes)))
+    plan = FrozenLongStreamPlan(tuple(windows), max_write_blocks_per_owner=1)
+    with bound_stack() as (model, addons, adapter, template_backend, capture):
+        frozen = copy.deepcopy(model.state_dict())
+        traces = []
+
+        def session(current):
+            def factory(bridge):
+                backend = make_v75_backend(current, model, adapter, attention_capture=capture,
+                    tokenizer=FixtureTokenizer(), policy=template_backend.policy,
+                    prior_probabilities=template_backend.priors, prior_contract_sha256=FREQUENCY_ID,
+                    caps_provider=fixture_caps, bridge=bridge)
+                original_source_batch = backend.source_batch
+
+                def observed_source_batch(inputs):
+                    encoded = original_source_batch(inputs)
+                    for item, observed in zip(inputs, encoded):
+                        state = item.state
+                        controller = state.memory.controllers.get((state.owner_id, "shared"))
+                        count = 0 if controller is None else controller.ledger.block_count
+                        assert all(not value.requires_grad and value.grad_fn is None
+                                   for value in state.memory.reader_payload().values())
+                        assert not state.memory.native.scores.requires_grad
+                        assert not state.memory.unigram.scores.requires_grad
+                        if state.owner_name == "qa0" and count:
+                            # Same bound model, source IDs, owner and frame;
+                            # erase only its old numerical memory for comparison.
+                            blank = replace(state, memory=OnlineMemory.empty(state.memory.policy))
+                            no_memory = original_source_batch((replace(item, state=blank),))[0]
+                            traces.append((count, not torch.equal(observed.observation.hidden,
+                                                                no_memory.observation.hidden)))
+                    return encoded
+
+                backend.source_batch = observed_source_batch
+                return backend
+
+            return LongStreamTrainingSession(current,
+                torch.optim.AdamW(current.parameters(), lr=.001, foreach=False), plan,
+                policy=template_backend.policy, history_tokens=0, backend_factory=factory,
+                manifest={"fixture": "v75-native-adapter-long-stream", "method": current.contract()},
+                backward_mode="streaming", query_batch_size=1, clip_norm=.1, include_cuda_rng=False)
+
+        random.seed(733)
+        np.random.seed(733)
+        torch.manual_seed(733)
+        run = session(addons)
+        summaries = [run.step() for _ in range(5)]
+        assert [summary.kind for summary in summaries] == ["qa", "qa", "qa", "qa", "raw"]
+        assert [summary.write_blocks for summary in summaries] == [4, 4, 4, 4, 1]
+        assert all(summary.optimizer_step_applied for summary in summaries)
+        assert {name: state.owner_id for name, state in run.states.items()} == {
+            "qa0": 0, "qa1": 1, "qa2": 2, "qa3": 3, "raw": 4}
+        path = run.save(tmp_path / "v75-long-stream-after-raw.pt")
+        saved = torch.load(path, map_location="cpu", weights_only=True)
+        assert saved["boundary_state"]["completed_updates"] == 5
+        assert len(saved["boundary_state"]["states"]) == 5
+        expected_summary = run.step()
+        expected_module = copy.deepcopy(addons.state_dict())
+        expected_optimizer = copy.deepcopy(run.optimizer.state_dict())
+        expected_states = {name: trajectory_state_dict(state) for name, state in run.states.items()}
+        expected_rng = (random.random(), float(np.random.random()), torch.rand(4))
+        assert traces and all(read_old for _, read_old in traces)
+        assert any(count == 4 for count, _ in traces)
+
+        for name, state in run.states.items():
+            count = 1 if name == "raw" else 5
+            assert state.source_history == ()
+            for bank_name in ("native", "unigram"):
+                bank = getattr(state.memory, bank_name)
+                retrieval = getattr(state.memory, bank_name + "_retrieval")
+                assert torch.equal(bank.rows.counts, torch.full_like(bank.rows.counts, count))
+                assert retrieval.code_dim == 64 and retrieval.occurrence_values.shape[1] == 2
+                assert ((bank.masks > 0) & (bank.masks <= 1)).all()
+                assert not bank.scores.requires_grad and bank.scores.grad_fn is None
+            controller = state.memory.controllers[(state.owner_id, "shared")]
+            masks = torch.cat((state.memory.native.masks, state.memory.unigram.masks))
+            assert ((masks > 0) & (masks < 1)).any()
+            assert controller.ledger.block_count == count and controller.ledger.kappa == 1024.
+            assert controller.last_q is not None and controller.last_q > 0
+            assert all(exposures == count for exposures in controller.ledger.counts.values())
+            assert all(not value.requires_grad and value.grad_fn is None
+                       for value in state.memory.reader_payload().values())
+
+        restored = session(new_addons())
+        random.random()
+        np.random.random()
+        torch.rand(7)
+        restored.restore(path)
+        assert restored.completed_updates == 5
+        assert restored.step() == expected_summary
+        assert_tree_exact(restored.module.state_dict(), expected_module)
+        assert_tree_exact(restored.optimizer.state_dict(), expected_optimizer)
+        assert_tree_exact({name: trajectory_state_dict(state) for name, state in restored.states.items()}, expected_states)
+        assert random.random() == expected_rng[0]
+        assert float(np.random.random()) == expected_rng[1]
+        assert torch.equal(torch.rand(4), expected_rng[2])
+        assert_tensors_equal(model.state_dict(), frozen)
+        assert all(not p.requires_grad and p.grad is None for p in model.parameters())
+        assert not capture._active and not adapter._read.get()

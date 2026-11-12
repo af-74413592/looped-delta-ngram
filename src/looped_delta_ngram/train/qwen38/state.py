@@ -5,16 +5,18 @@ codes, learned ranking scores, write-budget solving and expert-code lookup
 belong to their callers. One bank has one row width. Native PLE rows and an
 embedding-width branch must use separate banks rather than padded rows.
 
-All stored deltas and target reductions use FP32. Updates retain the complete
+All stored deltas use FP32. Updates retain the complete
 autograd history, change touched (owner, row) pairs only, and never apply a
-global clock or lazy decay. There is no implicit target or state cap. The
-caller must explicitly define any cap and apply it to the appropriate vector
-before supplying complete_targets; this module does not choose a migration
-cap policy.
+global clock or lazy decay. State clipping is an explicit opt-in after event
+averaging and EMA, separate from any target cap applied by the writer. The
+default uncapped path retains its original FP32 arithmetic. Opted-in state
+clipping computes the mean/EMA/norm in FP64 to avoid intermediate overflow,
+then stores the hard radial projection in FP32. No cap or migration policy is
+selected implicitly.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 
 import torch
@@ -24,6 +26,97 @@ from torch import Tensor
 COMPLETE_ROW_EMA = "complete_row_ema"
 ZERO_BASE_BIAS_CORRECTED_EMA = "zero_base_bias_corrected_ema"
 UPDATE_MODES = (COMPLETE_ROW_EMA, ZERO_BASE_BIAS_CORRECTED_EMA)
+
+
+@dataclass(frozen=True)
+class StateCapConfig:
+    """Optional raw-state bound, independent of writer target/output caps.
+
+    native_relative uses radius ``limit * ||effective frozen T0||_2``;
+    absolute uses radius ``limit``. A zero radius intentionally gives zero
+    state and zero derivative, including at the origin. Limits are constants,
+    never learned tensors. The default none mode does not change arithmetic.
+    """
+
+    mode: str = "none"
+    limit: float | None = None
+
+    def __post_init__(self):
+        if type(self.mode) is not str or self.mode not in ("none", "native_relative", "absolute"):
+            raise ValueError("state cap mode must be none, native_relative or absolute")
+        if self.mode == "none":
+            if self.limit is not None:
+                raise ValueError("none state cap must not supply a limit")
+            return
+        if type(self.limit) not in (int, float):
+            raise ValueError("state cap limit must be an explicit finite nonnegative scalar")
+        try:
+            limit = float(self.limit)
+        except OverflowError as error:
+            raise ValueError("state cap limit must be finite") from error
+        if not math.isfinite(limit) or limit < 0:
+            raise ValueError("state cap limit must be finite and nonnegative")
+        object.__setattr__(self, "limit", limit)
+
+
+@dataclass(frozen=True)
+class StateCapPolicy:
+    """Immutable per-bank options; no relative cap on the zero-base unigram.
+
+    Native line-B clipping is relative to its actual frozen effective base.
+    Unigram capacity, when capped, must instead be an explicit absolute norm.
+    These optional state caps are not the default V7.5 target-cap recipe.
+    """
+
+    native: StateCapConfig = field(default_factory=StateCapConfig)
+    unigram: StateCapConfig = field(default_factory=StateCapConfig)
+
+    def __post_init__(self):
+        if not isinstance(self.native, StateCapConfig) or not isinstance(self.unigram, StateCapConfig):
+            raise ValueError("both bank state caps must be StateCapConfig objects")
+        if self.native.mode not in ("none", "native_relative"):
+            raise ValueError("native state cap must be none or native_relative")
+        if self.unigram.mode not in ("none", "absolute"):
+            raise ValueError("zero-base unigram state cap must be none or an explicit absolute limit")
+
+
+def _clip_state_delta(updated: Tensor, bases: Tensor, cap: StateCapConfig) -> Tensor:
+    """Project touched post-EMA deltas, with the ordinary radial derivative.
+
+    Only binding rows are projected; below-cap rows receive no repeated norm
+    factor. Base rows are frozen. A one-ULP inward correction is used only if
+    FP32 rounding would cross the bound; it preserves the analytic projection
+    derivative rather than detaching the radial scale. Finite values whose
+    uncapped result cannot fit FP32 still fail instead of silently saturating.
+    """
+    if not bool(torch.isfinite(updated.detach()).all()):
+        raise ValueError("post-EMA state must be finite before state clipping")
+    norms = torch.linalg.vector_norm(updated, dim=1)
+    if cap.mode == "native_relative":
+        radii = torch.linalg.vector_norm(bases.detach().double(), dim=1) * cap.limit
+    else:
+        radii = updated.new_full((len(updated),), cap.limit)
+    zero = (radii == 0).nonzero().flatten()
+    outside = ((norms > radii) & (radii > 0)).nonzero().flatten()
+    values = updated
+    if len(zero):
+        values = values.index_copy(0, zero, updated[zero] * 0.)
+    if len(outside):
+        projected = updated[outside] * (radii[outside] / norms[outside])[:, None]
+        values = values.index_copy(0, outside, projected)
+    stored = values.float()
+    if not bool(torch.isfinite(stored.detach()).all()):
+        raise ValueError("post-EMA state cannot be represented as finite FP32")
+    # A nearest FP32 rounding may land just outside the mathematical sphere,
+    # especially at subnormal radii. Moving each rounded component one ULP
+    # toward zero puts it no farther out than the FP64 projected component.
+    with torch.no_grad():
+        overshoot = (torch.linalg.vector_norm(stored.double(), dim=1) > radii).nonzero().flatten()
+        inward = torch.nextafter(stored[overshoot], torch.zeros_like(stored[overshoot]))
+    if len(overshoot):
+        rounded = stored[overshoot]
+        stored = stored.index_copy(0, overshoot, rounded + (inward - rounded.detach()))
+    return stored
 
 
 def _ids(name: str, value: Tensor, *, device=None, length=None) -> None:
@@ -196,7 +289,8 @@ class ActiveRowBank:
             raise ValueError("base_rows changed for an active (owner_id, row_id)")
 
     def upsert_block(self, owner_ids: Tensor, row_ids: Tensor, complete_targets: Tensor,
-                     base_rows: Tensor, *, mode: str, alpha: float = .99) -> ActiveRowBank:
+                     base_rows: Tensor, *, mode: str, alpha: float = .99,
+                     state_cap: StateCapConfig | None = None) -> ActiveRowBank:
         """Average each address's events and apply exactly one row-local EMA.
 
         All events belong to one arrived block per owner. Targets must already
@@ -204,6 +298,10 @@ class ActiveRowBank:
         is delta' = alpha*delta + (1-alpha)*(mean(target)-T0).
         Zero-base mode requires T0=0 and uses w_n=(1-alpha)/(1-alpha**n),
         delta'=(1-w_n)*delta+w_n*mean(target), where n counts touched blocks.
+        An explicit state_cap projects that resulting raw delta once, after
+        the mean and EMA, before the caller applies read masks or pruning.
+        Untouched rows are copied unchanged. Keep the cap policy immutable for
+        the lifetime of a bank; none is the backward-compatible default.
 
         Frozen base snapshots are detached; targets and old deltas are not.
         Same-address bases must agree exactly within this call and with every
@@ -213,6 +311,11 @@ class ActiveRowBank:
         """
         if mode not in UPDATE_MODES:
             raise ValueError(f"mode must be one of {UPDATE_MODES}")
+        cap = StateCapConfig() if state_cap is None else state_cap
+        if not isinstance(cap, StateCapConfig):
+            raise ValueError("state_cap must be a StateCapConfig")
+        if cap.mode == "native_relative" and mode != COMPLETE_ROW_EMA:
+            raise ValueError("native_relative state cap cannot define a zero-base unigram capacity")
         alpha = _alpha(alpha)
         keys = self._queries(owner_ids, row_ids)
         _matrix("complete_targets", complete_targets, rows=len(keys), width=self.width, device=self.device)
@@ -226,20 +329,25 @@ class ActiveRowBank:
         old = self.lookup(touched[:, 0], touched[:, 1])
         if bool((old.counts == torch.iinfo(torch.int64).max).any()):
             raise OverflowError("write-block count would overflow int64")
-        multiplicity = torch.bincount(inverse, minlength=len(touched)).to(torch.float32)
-        means = complete_targets.new_zeros((len(touched), self.width)).index_add(
-            0, inverse, complete_targets) / multiplicity[:, None]
+        work = complete_targets if cap.mode == "none" else complete_targets.double()
+        previous = old.delta if cap.mode == "none" else old.delta.double()
+        frozen = bases if cap.mode == "none" else bases.double()
+        multiplicity = torch.bincount(inverse, minlength=len(touched)).to(work.dtype)
+        means = work.new_zeros((len(touched), self.width)).index_add(
+            0, inverse, work) / multiplicity[:, None]
         counts = old.counts + 1
         if mode == COMPLETE_ROW_EMA:
-            updated = alpha * old.delta + (1. - alpha) * (means - bases)
+            updated = alpha * previous + (1. - alpha) * (means - frozen)
         else:
             if alpha == 0:
                 weight = torch.ones_like(counts, dtype=torch.float64)
             else:
                 weight = (1. - alpha) / -torch.expm1(counts.double() * math.log(alpha))
                 weight = torch.where(counts == 1, torch.ones_like(weight), weight)
-            weight = weight.float()[:, None]
-            updated = (1. - weight) * old.delta + weight * means
+            weight = weight.to(work.dtype)[:, None]
+            updated = (1. - weight) * previous + weight * means
+        if cap.mode != "none":
+            updated = _clip_state_delta(updated, bases, cap)
         union, placement = torch.unique(torch.cat((self._keys(), touched)), dim=0,
                                         sorted=True, return_inverse=True)
         old_at, new_at = placement[:len(self)], placement[len(self):]

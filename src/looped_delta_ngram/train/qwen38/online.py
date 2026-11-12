@@ -8,7 +8,7 @@ an identity and mapping here does not build or verify that corpus artifact.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 from types import MappingProxyType
 
@@ -18,7 +18,8 @@ from torch import Tensor
 from .controller import BudgetApplication, BudgetController
 from .frequency import Address, ExposureLedger
 from .memory import Qwen38TrainingMemory
-from .state import ActiveRowBank
+from .state import ActiveRowBank, StateCapPolicy, COMPLETE_ROW_EMA, ZERO_BASE_BIAS_CORRECTED_EMA
+from .retrieval import RetrievalState
 from .writer import BankWriteEvents, TwoBankWriteEvents
 
 
@@ -52,8 +53,14 @@ class OnlinePolicy:
     frequency_contract_sha256: str
     populations: tuple[BudgetPopulation, ...]
     kappa: float = 1024.
+    state_caps: StateCapPolicy = field(default_factory=StateCapPolicy)
+    readout: str = "mixed"
 
     def __post_init__(self):
+        if self.readout not in ("mixed", "v75_slots"):
+            raise ValueError("readout must explicitly select mixed or v75_slots")
+        if not isinstance(self.state_caps, StateCapPolicy):
+            raise ValueError("state_caps must be an immutable StateCapPolicy")
         ExposureLedger.empty(self.frequency_contract_sha256, self.kappa)
         object.__setattr__(self, "populations", tuple(self.populations))
         if any(not isinstance(p, BudgetPopulation) for p in self.populations):
@@ -116,11 +123,32 @@ class OnlineReadView:
     unigram_rows: ActiveRowBank
     native_masks: Tensor
     unigram_masks: Tensor
+    native_retrieval: RetrievalState | None = None
+    unigram_retrieval: RetrievalState | None = None
 
     def __post_init__(self):
         Qwen38TrainingMemory(self.native_rows, self.unigram_rows)
         for rows, masks in ((self.native_rows, self.native_masks), (self.unigram_rows, self.unigram_masks)):
             ScoredBank(rows, masks.new_zeros(len(rows)), masks)
+        if (self.native_retrieval is None) != (self.unigram_retrieval is None):
+            raise ValueError("both banks must share the readout mode")
+        for name in ("native", "unigram"):
+            retrieval, rows = getattr(self, name + "_retrieval"), getattr(self, name + "_rows")
+            if retrieval is not None:
+                _check_retrieval(retrieval, rows, name)
+
+    def contextual_read(self, bank, owners, row_ids, hidden, gate):
+        if bank not in ("native", "unigram"):
+            raise ValueError("unknown contextual bank")
+        retrieval = getattr(self, bank + "_retrieval")
+        if retrieval is None:
+            raise ValueError("contextual reads require occurrence/code state")
+        rows = getattr(self, bank + "_rows")
+        masks = getattr(self, bank + "_masks")
+        mixed = rows.lookup(owners, row_ids).delta
+        candidates = retrieval.candidates(owners, row_ids, mixed,
+            mask=_read_mask(rows, masks, owners, row_ids))
+        return gate(candidates.values, candidates.codes, hidden, candidates.hits, candidates.available)
 
     def read_native(self, owners, rows, base, *, gamma=None):
         return self.native_rows.read(owners, rows, base,
@@ -138,11 +166,13 @@ class OnlineMemory:
     native: ScoredBank
     unigram: ScoredBank
     controllers: Mapping[tuple[int, str], BudgetController]
+    native_retrieval: RetrievalState | None = None
+    unigram_retrieval: RetrievalState | None = None
 
     def __post_init__(self):
         if not isinstance(self.policy, OnlinePolicy):
             raise ValueError("policy must be an OnlinePolicy")
-        Qwen38TrainingMemory(self.native.rows, self.unigram.rows)
+        Qwen38TrainingMemory(self.native.rows, self.unigram.rows, state_caps=self.policy.state_caps)
         populations = {p.name: p for p in self.policy.populations}
         controllers = dict(self.controllers)
         owner_blocks = {}
@@ -163,18 +193,29 @@ class OnlineMemory:
         for bank in (self.native, self.unigram):
             if any(owner not in owner_blocks for owner in bank.rows.owner_ids.tolist()):
                 raise ValueError("active owner has no exposure/controller history")
+        for name in ("native", "unigram"):
+            retrieval = getattr(self, name + "_retrieval")
+            if self.policy.readout == "v75_slots":
+                _check_retrieval(retrieval, getattr(self, name).rows, name)
+            elif retrieval is not None:
+                raise ValueError("mixed-only policy must not carry hidden occurrence state")
         object.__setattr__(self, "controllers", MappingProxyType(controllers))
 
     @classmethod
     def empty(cls, policy: OnlinePolicy, *, device="cpu") -> OnlineMemory:
-        memory = Qwen38TrainingMemory.empty(device=device)
+        if not isinstance(policy, OnlinePolicy):
+            raise ValueError("policy must be an OnlinePolicy")
+        memory = Qwen38TrainingMemory.empty(device=device, state_caps=policy.state_caps)
         def scored(rows):
             return ScoredBank(rows, rows.delta.new_empty(0), rows.delta.new_empty(0))
-        return cls(policy, scored(memory.native), scored(memory.unigram), {})
+        retrieval = ([RetrievalState.empty(name, rows.width, device=device)
+                      for name, rows in (("native", memory.native), ("unigram", memory.unigram))]
+                     if policy.readout == "v75_slots" else [None, None])
+        return cls(policy, scored(memory.native), scored(memory.unigram), {}, *retrieval)
 
     @property
     def memory(self):
-        return Qwen38TrainingMemory(self.native.rows, self.unigram.rows)
+        return Qwen38TrainingMemory(self.native.rows, self.unigram.rows, state_caps=self.policy.state_caps)
 
     def read_native(self, owners, rows, base, *, gamma=None):
         return self.native.rows.read(owners, rows, base,
@@ -191,8 +232,14 @@ class OnlineMemory:
         separate reader input. Future code/slot paths must extend this payload
         when those paths are implemented; this view does not claim to supply them.
         """
-        return {"native_delta": self.native.rows.delta, "native_mask": self.native.masks,
-                "unigram_delta": self.unigram.rows.delta, "unigram_mask": self.unigram.masks}
+        result = {"native_delta": self.native.rows.delta, "native_mask": self.native.masks,
+                  "unigram_delta": self.unigram.rows.delta, "unigram_mask": self.unigram.masks}
+        for name in ("native", "unigram"):
+            retrieval = getattr(self, name + "_retrieval")
+            if retrieval is not None:
+                result.update({name + "_retrieval_" + key: value
+                               for key, value in retrieval.reader_payload().items()})
+        return result
 
     def reader_view(self, payload: Mapping[str, Tensor] | None = None) -> OnlineReadView:
         """Bind direct tensors or a query ticket's replacement leaves, without mutation."""
@@ -204,21 +251,33 @@ class OnlineMemory:
             rows = getattr(self, name).rows
             return ActiveRowBank(rows.owner_ids, rows.row_ids, payload[name + "_delta"],
                                  rows.counts, rows.base_rows)
+        retrieval = []
+        for name in ("native", "unigram"):
+            original = getattr(self, name + "_retrieval")
+            retrieval.append(None if original is None else original.reader_view({
+                key: payload[name + "_retrieval_" + key] for key in original.reader_payload()}))
         return OnlineReadView(rebound("native"), rebound("unigram"),
-                              payload["native_mask"], payload["unigram_mask"])
+                              payload["native_mask"], payload["unigram_mask"], *retrieval)
 
     def apply_block(self, events: TwoBankWriteEvents, *, block_indices: Mapping[int, int],
                     prior_probabilities: Mapping[Address, float],
-                    prior_contract_sha256: str) -> OnlineWriteResult:
+                    prior_contract_sha256: str, event_codes: Mapping[str, Tensor] | None = None) -> OnlineWriteResult:
         """Apply one source block per listed owner, transactionally by value.
 
         Same-block duplicate targets and scores use the same event means.
+        Optional raw-state radial caps apply after EMA, before masks/pruning;
+        they do not replace the writer's separate target cap or the budget.
         Every event address is exposed before zero-mask rows are removed.
         Old source states and the original writer graph remain unchanged.
         Queries must use read methods and never call this function implicitly.
         """
         if not isinstance(events, TwoBankWriteEvents):
             raise ValueError("apply_block requires validated two-bank events")
+        if self.policy.readout == "v75_slots":
+            if not isinstance(event_codes, Mapping) or set(event_codes) != {"native", "unigram"}:
+                raise ValueError("V7.5 updates require source routing codes for both banks")
+        elif event_codes is not None:
+            raise ValueError("mixed-only updates cannot accept unused routing codes")
         owners = tuple(events.owner_ids.tolist())
         if (not isinstance(block_indices, Mapping) or set(block_indices) != set(owners)
                 or any(type(owner) is not int for owner in block_indices)):
@@ -241,6 +300,15 @@ class OnlineMemory:
         memory = self.memory.write_native(events.native.owner_ids, events.native.row_ids,
             events.native.targets, events.native.base_rows)
         memory = memory.write_unigram(events.unigram.owner_ids, events.unigram.row_ids, events.unigram.targets)
+        retrieval = {}
+        if self.policy.readout == "v75_slots":
+            for name, mode in (("native", COMPLETE_ROW_EMA), ("unigram", ZERO_BASE_BIAS_CORRECTED_EMA)):
+                current = getattr(events, name)
+                kwargs = {"base_rows": current.base_rows} if name == "native" else {}
+                retrieval[name] = getattr(self, name + "_retrieval").write_block(
+                    current.owner_ids, current.row_ids, current.targets, event_codes[name],
+                    block_indices=block_indices, mode=mode, alpha=memory.alpha,
+                    state_cap=getattr(self.policy.state_caps, name), **kwargs)
         banks = {"native": _merge_metadata(self.native, memory.native, events.native),
                  "unigram": _merge_metadata(self.unigram, memory.unigram, events.unigram)}
         all_events = {"native": events.native, "unigram": events.unigram}
@@ -277,5 +345,17 @@ class OnlineMemory:
         # Physical pruning keeps delta/EMA counts/score/m aligned. The independent
         # ledgers above intentionally keep even the removed addresses.
         banks = {name: bank.prune(bank.masks.detach() > 0) for name, bank in banks.items()}
-        state = OnlineMemory(self.policy, banks["native"], banks["unigram"], controllers)
+        slots = [retrieval[name].prune_to(banks[name].rows.owner_ids, banks[name].rows.row_ids)
+                 if name in retrieval else None for name in ("native", "unigram")]
+        state = OnlineMemory(self.policy, banks["native"], banks["unigram"], controllers, *slots)
         return OnlineWriteResult(state, MappingProxyType(applications))
+
+
+def _check_retrieval(retrieval, rows, name):
+    if (not isinstance(retrieval, RetrievalState) or retrieval.bank != name
+            or retrieval.width != rows.width or retrieval.code_dim != 64
+            or retrieval.device != rows.device
+            or not torch.equal(retrieval.owner_ids, rows.owner_ids)
+            or not torch.equal(retrieval.row_ids, rows.row_ids)
+            or not torch.equal(retrieval.counts, rows.counts)):
+        raise ValueError("occurrence/code state must exactly match the active bank and write counts")

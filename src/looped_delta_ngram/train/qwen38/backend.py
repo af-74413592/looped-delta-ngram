@@ -9,7 +9,8 @@ Runtime lanes are executed serially; the scheduler still owns update boundaries.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass
+from contextlib import nullcontext
+from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 from types import MappingProxyType
@@ -24,6 +25,7 @@ from .online import OnlineMemory, OnlinePolicy
 from .priors import SparsePriorMapping
 from .schedule import QueryResult, _tokens
 from .writer import TwoBankWriter
+from .source_observer import V75SourceObservation, V75SourceObserver
 
 
 @dataclass(frozen=True)
@@ -93,6 +95,7 @@ class EncodedSource:
     block_tokens: tuple[int, ...]
     frame: NativeForwardFrame
     observation: NativeSourceObservation
+    v75_observation: V75SourceObservation | None = None
 
 
 def pre_shifted_token_losses(logits: Tensor, frame: NativeForwardFrame, *, sequence_major: bool) -> Tensor:
@@ -125,15 +128,17 @@ class NativeTrainingBackend:
     cache query graphs, or change the passed inputs. Native callbacks execute
     inside adapter.run_native; they must not call that adapter recursively.
 
-    Each instance is for exactly one optimizer update. No trajectory survives
-    into the next update. Fresh owner states also apply to repeated world IDs.
+    Each instance is for exactly one optimizer update. Ordinary sessions start
+    fresh owners; explicit long-stream sessions can bind detached states with
+    set_initial_states at an update boundary. Graphs never cross that boundary.
     """
     def __init__(self, *, adapter, output_layer, writer: TwoBankWriter,
                  feature_producer: Callable, policy: OnlinePolicy,
                  prior_probabilities: Mapping, prior_contract_sha256: str,
                  framing: SourceFraming, source_forward: Callable, query_forward: Callable,
                  fusion_identity: str, execution_topology: str,
-                 bridge: MultiTensorAdjointBridge | None = None, caps_provider: Callable | None = None):
+                 bridge: MultiTensorAdjointBridge | None = None, caps_provider: Callable | None = None,
+                 source_observer: V75SourceObserver | None = None, read_scope=None):
         if execution_topology != "single_process":
             raise ValueError("this backend has no distributed collective implementation")
         if not isinstance(fusion_identity, str) or not fusion_identity.strip():
@@ -148,6 +153,20 @@ class NativeTrainingBackend:
             raise TypeError("caps_provider must be callable when supplied")
         if bridge is not None and not isinstance(bridge, MultiTensorAdjointBridge):
             raise TypeError("bridge must be the scheduler's registered adjoint bridge")
+        if source_observer is not None and not isinstance(source_observer, V75SourceObserver):
+            raise TypeError("source_observer must bind actual attention and frozen E/U observations")
+        if (writer.successor_config.mode != "none") != (source_observer is not None):
+            raise ValueError("enabled successor features require their source-only observation path")
+        if (policy.readout == "v75_slots") != (read_scope is not None):
+            raise ValueError("V7.5 slot state and contextual read scope must be enabled together")
+        if read_scope is not None:
+            if (getattr(read_scope, "adapter", None) is not adapter
+                    or not callable(getattr(read_scope, "bind", None))):
+                raise ValueError("contextual readout must bind this native adapter")
+            for callback in (source_forward, query_forward):
+                binding = getattr(callback, "__self__", None)
+                if getattr(binding, "fusion_scope", None) is not read_scope:
+                    raise ValueError("both native callbacks must use the declared contextual read scope")
         if prior_contract_sha256 != policy.frequency_contract_sha256:
             raise ValueError("prior contract differs from the online policy")
         if not isinstance(prior_probabilities, Mapping):
@@ -179,14 +198,60 @@ class NativeTrainingBackend:
         self.prior_contract_sha256 = prior_contract_sha256
         self.source_forward, self.query_forward = source_forward, query_forward
         self.fusion_identity, self.caps_provider = fusion_identity, caps_provider
+        self.source_observer, self.read_scope = source_observer, read_scope
         self.device = next(writer.parameters()).device
         self._owners: dict[str, int] = {}
+        self._initial_states: dict[str, NativeTrajectoryState] = {}
+        self._initial_states_set = False
+        self._next_owner = 0
         self._binding = object()
+
+    def set_initial_states(self, states: Mapping[str, NativeTrajectoryState]):
+        """Explicit TBPTT boundary: rebind detached persistent states once.
+
+        Pass paused owners as well to reserve their numeric address namespace.
+        Merely binding a state does not execute it or advance any block clock.
+        Ordinary fresh-update sessions never call this method.
+        """
+        if self._owners or self._initial_states_set:
+            raise RuntimeError("initial continuation states require a fresh unused backend")
+        if not isinstance(states, Mapping):
+            raise TypeError("initial states must be an owner-name mapping")
+        rebound, seen = {}, set()
+        for name, state in states.items():
+            if (not isinstance(state, NativeTrajectoryState) or type(name) is not str
+                    or not name.strip() or state.owner_name != name
+                    or type(state.owner_id) is not int or state.owner_id < 0 or state.owner_id in seen
+                    or state.memory.policy != self.policy or state.memory.native.rows.device != self.device
+                    or type(state.source_history) is not tuple
+                    or len(state.source_history) > self.framing.history_tokens
+                    or any(type(token) is not int or token < 0 for token in state.source_history)):
+                raise ValueError("continuation owner, policy, device or source history differs")
+            for bank in (state.memory.native, state.memory.unigram):
+                if bool((bank.rows.owner_ids != state.owner_id).any()):
+                    raise ValueError("continuation memory contains a different owner's rows")
+            if any(owner != state.owner_id for owner, _ in state.memory.controllers):
+                raise ValueError("continuation controller belongs to a different owner")
+            tensors = [*state.memory.reader_payload().values(), state.memory.native.scores,
+                       state.memory.unigram.scores, state.memory.native.rows.base_rows,
+                       state.memory.unigram.rows.base_rows]
+            if any(value.requires_grad or value.grad_fn is not None for value in tensors):
+                raise ValueError("continuation states must be detached at an optimizer-update boundary")
+            seen.add(state.owner_id)
+            rebound[name] = replace(state, _binding=self._binding)
+        self._initial_states = rebound
+        self._initial_states_set = True
+        self._next_owner = max(seen, default=-1) + 1
 
     def create_state(self, owner_id):
         if not isinstance(owner_id, str) or not owner_id.strip() or owner_id in self._owners:
             raise ValueError("each backend needs a fresh, unique trajectory owner")
-        owner = len(self._owners)
+        if owner_id in self._initial_states:
+            state = self._initial_states[owner_id]
+            self._owners[owner_id] = state.owner_id
+            return state
+        owner = self._next_owner
+        self._next_owner += 1
         self._owners[owner_id] = owner
         return NativeTrajectoryState(owner_id, owner, OnlineMemory.empty(self.policy, device=self.device), (), self._binding)
 
@@ -216,6 +281,11 @@ class NativeTrainingBackend:
 
     def _unigram_read(self, frame, memory_or_view):
         ids = frame.input_ids
+        if self.read_scope is not None:
+            # Contextual reads need the actual pre-PLE hidden state. Their
+            # snapshot is bound around the forward, and the scope computes the
+            # contribution at that native boundary instead of reading early.
+            return torch.zeros((*ids.shape, 2560), device=ids.device, dtype=torch.float32)
         owners = torch.full_like(ids, frame.owner_id).flatten()
         values = memory_or_view.read_unigram(owners, ids.flatten()).reshape(*ids.shape, 2560)
         return torch.where(frame.address_mask[..., None], values, torch.zeros_like(values))
@@ -228,11 +298,17 @@ class NativeTrainingBackend:
             state = self._state(item)
             frame = self._source_frame(state, item.block.token_ids)
             unigram = self._unigram_read(frame, state.memory)
-            observation = self.encoder.encode(lambda: self.source_forward(frame, unigram),
-                input_ids=frame.input_ids, valid_mask=frame.address_mask, write_mask=frame.write_mask,
-                owner_ids=torch.tensor([state.owner_id], device=self.device),
-                bank=state.memory.native.rows, masks=state.memory.native.masks)
-            outputs.append(EncodedSource(state, item.block.token_ids, frame, observation))
+            scope = (self.read_scope.bind(frame, state.memory.reader_view())
+                     if self.read_scope is not None else nullcontext())
+            capture = (self.source_observer.observe(frame)
+                       if self.source_observer is not None else nullcontext(None))
+            with scope, capture as auxiliary:
+                observation = self.encoder.encode(lambda: self.source_forward(frame, unigram),
+                    input_ids=frame.input_ids, valid_mask=frame.address_mask, write_mask=frame.write_mask,
+                    owner_ids=torch.tensor([state.owner_id], device=self.device),
+                    bank=state.memory.native.rows, masks=state.memory.native.masks)
+            outputs.append(EncodedSource(state, item.block.token_ids, frame, observation,
+                                         None if auxiliary is None else auxiliary.result))
         return tuple(outputs)
 
     def write_batch(self, inputs, encoded):
@@ -247,18 +323,27 @@ class NativeTrainingBackend:
                     or source.block_tokens != item.block.token_ids):
                 raise ValueError("source encoding is stale or belongs to another write")
             observation = source.observation
-            features = self.feature_producer(observation.hidden, source.frame.feature_mask)
+            feature_kwargs = ({} if source.v75_observation is None else
+                              {"summed_attention": source.v75_observation.summed_attention})
+            features = self.feature_producer(observation.hidden, source.frame.feature_mask, **feature_kwargs)
             caps = {"native_caps": None, "unigram_caps": None}
             if self.caps_provider is not None:
                 caps = self.caps_provider(source)
                 if not isinstance(caps, Mapping) or set(caps) != {"native_caps", "unigram_caps"}:
                     raise ValueError("caps provider must specify both bank cap tensors")
-            events = self.writer(features, observation.writer_base(), observation.input_ids,
-                state.memory.memory, owner_ids=observation.owner_ids, **caps)
+            base = observation.writer_base()
+            successor = None if source.v75_observation is None else source.v75_observation.successor
+            events = self.writer(features, base, observation.input_ids,
+                state.memory.memory, owner_ids=observation.owner_ids, successor=successor, **caps)
+            codes = None
+            if self.read_scope is not None:
+                codes = {"native": self.read_scope.native_gate.encode(self.writer.native_event_features(features, base)),
+                         "unigram": self.read_scope.unigram_gate.encode(self.writer.unigram_event_features(features, base))}
             controller = state.memory.controllers.get((state.owner_id, self.policy.populations[0].name))
             index = controller.ledger.block_count if controller is not None else 0
             memory = state.memory.apply_block(events, block_indices={state.owner_id: index},
-                prior_probabilities=self.priors, prior_contract_sha256=self.prior_contract_sha256).state
+                prior_probabilities=self.priors, prior_contract_sha256=self.prior_contract_sha256,
+                event_codes=codes).state
             history = state.source_history + item.block.token_ids
             history = history[-self.framing.history_tokens:] if self.framing.history_tokens else ()
             outputs.append(NativeTrajectoryState(state.owner_name, state.owner_id, memory, history, self._binding))
@@ -285,9 +370,11 @@ class NativeTrainingBackend:
             binding = build_native_read_batch(view.native_rows, view.native_masks,
                 torch.tensor([state.owner_id], device=self.device), self.adapter.layout, detach=False)
             unigram = self._unigram_read(frame, view)
-            losses, _ = self.adapter.run_native(lambda: self.query_forward(frame, unigram),
-                input_ids=ids, valid_mask=valid, owner_ids=binding.local_owner_ids,
-                mode="query", state=binding.state)
+            scope = self.read_scope.bind(frame, view) if self.read_scope is not None else nullcontext()
+            with scope:
+                losses, _ = self.adapter.run_native(lambda: self.query_forward(frame, unigram),
+                    input_ids=ids, valid_mask=valid, owner_ids=binding.local_owner_ids,
+                    mode="query", state=binding.state)
             if (not isinstance(losses, Tensor) or losses.shape != labels.shape
                     or losses.device != labels.device or not losses.is_floating_point()
                     or not bool(torch.isfinite(losses).all())):

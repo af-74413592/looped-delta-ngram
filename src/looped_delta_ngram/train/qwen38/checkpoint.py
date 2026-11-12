@@ -1,7 +1,9 @@
 """Transactional checkpoints at completed optimizer-update boundaries.
 
-The caller supplies the parameter-owning module, never an online memory bank
-or an unfinished adjoint graph. Manifest and cursor are JSON-only contracts.
+The caller supplies the parameter-owning module, never an unfinished adjoint
+graph. Manifest and cursor are JSON-only contracts. Ordinary update sessions
+have empty trajectories. Explicit TBPTT sessions may add a detached numerical
+``boundary_state`` under a distinct schema, validated before any restore.
 The cursor must name the same ``completed_updates`` as the boundary. Checkpoint
 files contain only weights-only-loadable data; Python objects are not pickled
 as executable checkpoint classes. CUDA RNG access is explicitly opt-in.
@@ -33,6 +35,7 @@ from torch import Tensor, nn
 
 
 _SCHEMA = "qwen38_optimizer_boundary_v1"
+_STATE_SCHEMA = "qwen38_optimizer_boundary_with_state_v1"
 
 
 @dataclass(frozen=True)
@@ -348,8 +351,13 @@ def _set_rng(state: dict, restore_cuda: bool) -> None:
 
 def save_checkpoint(path: str | Path, module: nn.Module, optimizer: torch.optim.Optimizer,
                     *, boundary: CheckpointBoundary, manifest: dict, data_cursor: dict,
-                    include_cuda_rng: bool = False) -> Path:
-    """Atomically publish a new immutable bundle; existing paths always conflict."""
+                    include_cuda_rng: bool = False, boundary_state: dict | None = None) -> Path:
+    """Atomically publish a new immutable bundle; existing paths always conflict.
+
+    Optional boundary_state is copied into this same hashed bundle, never a
+    separately published sidecar. Its caller owns application-specific state
+    validation and must supply a matching validator when restoring it.
+    """
     if not isinstance(boundary, CheckpointBoundary) or boundary.busy or boundary.failed:
         raise ValueError("checkpoint requires an idle, successful optimizer-update boundary")
     if type(include_cuda_rng) is not bool:
@@ -369,6 +377,11 @@ def save_checkpoint(path: str | Path, module: nn.Module, optimizer: torch.optim.
               "module_modes": _module_modes(module),
               "parameters": _parameters(module), "optimizer_contract": contract,
               "optimizer": optimizer_state, "rng": _rng_state(include_cuda_rng)}
+    if boundary_state is not None:
+        if type(boundary_state) is not dict:
+            raise ValueError("boundary_state must be a weights-only-loadable dictionary")
+        bundle["schema"] = _STATE_SCHEMA
+        bundle["boundary_state"] = _safe_copy(boundary_state, "boundary_state")
     bundle["payload_sha256"] = _content_sha256(bundle)
     destination = Path(path)
     if destination.exists() or destination.is_symlink():
@@ -393,13 +406,17 @@ def save_checkpoint(path: str | Path, module: nn.Module, optimizer: torch.optim.
 def restore_checkpoint(path: str | Path, module: nn.Module, optimizer: torch.optim.Optimizer,
                        *, expected_manifest: dict,
                        validate_cursor: Callable[[dict], object] | None = None,
-                       restore_cuda_rng: bool = False) -> dict:
+                       restore_cuda_rng: bool = False,
+                       validate_boundary_state: Callable[[dict], object] | None = None) -> dict:
     """Validate first, then restore with rollback on any application failure.
 
     ``validate_cursor`` must be a pure validator (raise to reject, or return
     ``False``). It receives an independent JSON copy. The caller swaps its live
     data stream only after this function succeeds. Parameter gradients are not
     serialized and are cleared on success; they are preserved on failure.
+    ``validate_boundary_state`` has the same pure-validator contract. It is
+    required exactly when the bundle includes numerical continuation state;
+    the cursor is validated first. Neither callback publishes live state.
     """
     if type(restore_cuda_rng) is not bool:
         raise ValueError("restore_cuda_rng must be boolean")
@@ -408,7 +425,13 @@ def restore_checkpoint(path: str | Path, module: nn.Module, optimizer: torch.opt
     fields = {"schema", "completed_updates", "manifest", "data_cursor", "module",
               "module_signature", "module_modes", "parameters", "optimizer_contract",
               "optimizer", "rng", "payload_sha256"}
-    if type(bundle) is not dict or set(bundle) != fields or bundle["schema"] != _SCHEMA:
+    with_state = validate_boundary_state is not None
+    if with_state:
+        if not callable(validate_boundary_state):
+            raise ValueError("validate_boundary_state must be callable")
+        fields.add("boundary_state")
+    expected_schema = _STATE_SCHEMA if with_state else _SCHEMA
+    if type(bundle) is not dict or set(bundle) != fields or bundle["schema"] != expected_schema:
         raise ValueError("invalid checkpoint schema")
     boundary = CheckpointBoundary(bundle["completed_updates"])
     manifest = _json_object(bundle["manifest"], "manifest")
@@ -444,6 +467,15 @@ def restore_checkpoint(path: str | Path, module: nn.Module, optimizer: torch.opt
         try:
             if validate_cursor(_json_object(cursor, "data_cursor")) is False:
                 raise ValueError("data cursor rejected by validator")
+        finally:
+            _set_rng(previous_rng, restore_cuda_rng)
+    if with_state:
+        if type(bundle["boundary_state"]) is not dict:
+            raise ValueError("invalid checkpoint boundary state")
+        previous_rng = _rng_state(restore_cuda_rng)
+        try:
+            if validate_boundary_state(_safe_copy(bundle["boundary_state"], "boundary_state")) is False:
+                raise ValueError("boundary state rejected by validator")
         finally:
             _set_rng(previous_rng, restore_cuda_rng)
     previous_state = {name: value.detach().clone() for name, value in state.items()}

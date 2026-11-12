@@ -1,0 +1,135 @@
+{
+  "schema": "qwen38_v75_long_stream_review_v1",
+  "date": "2026-11-12",
+  "base_commit": "e10234ff415140ff708c1376b577562575b4c60e",
+  "validation": {
+    "full_suite": {
+      "command": "HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python -m pytest -q -ra --junitxml=tmp/qwen38_v75_long_stream_regression.xml",
+      "passed": 1761,
+      "skipped": 1,
+      "failed": 0,
+      "errors": 0,
+      "seconds": 216.482,
+      "junit_sha256": "2c80774841c6c25f64e3a906af6dc7cb2e6628b091aa8b7c294e0f447bf9a5bc",
+      "skip_reason": "Historical optional local Qwen tokenizer unavailable in test_v5_curriculum_training.py"
+    },
+    "supplementary_cross_integration": {
+      "command": "python -m pytest tests/test_qwen38_v75_integration.py::test_complete_v75_long_stream_resume_across_qa_raw_cycle_keeps_detached_memory -q -x",
+      "passed": 1,
+      "seconds": 12.34,
+      "exit_code": 0,
+      "new_test_added_after_full_suite": true
+    },
+    "cli_help": "pass",
+    "git_diff_check": "pass",
+    "independent_review": "No remaining actionable findings; stale documentation corrected."
+  },
+  "main_method": [
+    "Native H/R4/p_forward/p_backward and 32-wide head embeddings; actual post-normalization/RoPE Q/K and model-specific calibration identity.",
+    "First active-row write selects E[next], repeats select U[next]; zero projection into 128-wide target hidden; score sees features, head, detached old complete row, target-old and log count.",
+    "K=2 occurrences, 64-wide routing codes, hard-forward/soft-backward selection and mixed-code gamma; source reads masked mixed state, query uses contextual slots and current m once.",
+    "Memory-aware source forwards with fixed native-tokenized prefix; 4QA/1raw stream; complete make_v75_backend factory validates required artifacts.",
+    "Persistent numerical memory across supervised update windows with boundary TBPTT, unchanged kappa=1024, independent exposures and cached q, atomic complete-state resume."
+  ],
+  "optional_extensions": [
+    "Hard post-EMA native delta bound c*norm(T0), optional absolute unigram bound; occurrence residuals share enabled state bounds.",
+    "Wide unigram successor residual bypasses target hidden layer before the target cap; distinct contract from V7.5 correspondence baseline."
+  ],
+  "native_adaptations": [
+    "Native physical bucket addresses and collision means instead of exact-key collision replacement.",
+    "Native160 complete-row EMA around T0; unigram2560 zero-base bias-corrected EMA.",
+    "Mean of four pre-PLE streams for query hidden; unigram broadcast after native PLE convolution; fixed unit fusion gates.",
+    "Native attention sites exclude actual GDN, use explicit native capture/calibration, and reject unsupported execution modes."
+  ],
+  "evidence": [
+    "Actual optional native adapter with mcore-shaped hybrid CPU model validates the whole V7.5 method, source observations, score formula, source/query read distinction, and Direct/Streaming gradient/update parity.",
+    "Actual writes/slots/budgets continue for 1028 blocks across four TBPTT windows without resetting exposure clocks or shrinking kappa.",
+    "Direct/Adjoint/Streaming long-stream checkpoint tests recover numerical memory, parameters, optimizer and RNG exactly; old-write graphs cannot receive later-window gradients.",
+    "Complete V7.5 add-ons plus native adapter and LongStreamTrainingSession execute 4QA+1raw, checkpoint, and reproduce next QA update exactly across five owners; frozen backbone unchanged."
+  ],
+  "eight_b_diagnostic": {
+    "tokenizer_revision": "b968826d9c46dd6066d109eabc6255188de91218",
+    "tokenizer_files": {
+      "tokenizer.json": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+      "tokenizer_config.json": "d5d09f07b48c3086c508b30d1c9114bd1189145b74e982a265350c923acd8101",
+      "vocab.json": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+      "merges.txt": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"
+    },
+    "plan_sha256": "0dbceea630edb723ff6c6f6bd0248825d49fcd28f39e59b9097e22a1f6909fde",
+    "plan_file_sha256": "de2120f6ac695f1830eb6cc7e2af412f89bb9530440f14c6b0b741439f7c45c2",
+    "source_tokens_written": 196608,
+    "write_blocks": 1536,
+    "boundaries": [
+      128,
+      512,
+      1024,
+      1536
+    ],
+    "selected_tasks": 933,
+    "query_counts_by_boundary": {
+      "128": 16,
+      "512": 16,
+      "1024": 16,
+      "1536": 14
+    },
+    "complete_tasks_by_boundary": {
+      "128": 119,
+      "512": 326,
+      "1024": 457,
+      "1536": 932
+    },
+    "source_dataset_is_current_training_dataset": false,
+    "source_overlap_audit": {
+      "distinct_source_sha256": 933,
+      "tasks_with_repeated_exact_source_sha256": 0,
+      "distinct_entities_in_available_metadata": 204,
+      "entities_appearing_in_multiple_selected_tasks": 204,
+      "semantic_independence_certified": false,
+      "interpretation": "Task-local original gold is preserved. Concatenated tasks may reuse entities, relations, dates or contradictory facts; cross-task semantic independence is not certified. QA changes and exact-key survival are interference diagnostics, not a clean forgetting rate or proof of semantic retention. Original slot/retain labels are not revalidated after reblocking and cross-task writes."
+    },
+    "full_plan_retokenization_verified": true,
+    "model_loaded": false,
+    "gpu_used": false,
+    "execution_launched": false
+  },
+  "eight_b_plan_local_relative_path": "results/v75_long_stream_diagnostic_20261112/independent_formal_val_plan_v2.json",
+  "frozen_v75_source_files_checked": 84,
+  "frozen_v75_source_differences": 0,
+  "gpu_runs_started": false,
+  "limitations": [
+    "No actual Qwen3.8 weights loading, real-model native calibration, H200/GPU execution, performance or quality measurements in this change.",
+    "Native corpus priors, cap radii, budget allocation and supervised long-task content remain explicit artifacts to produce and validate.",
+    "Persistent memory is numerical TBPTT state; there is no gradient across optimizer boundaries or live-graph mid-window checkpoint.",
+    "Only supported single-process native execution; distributed scheduling, generation/cache integration, expert-code reads and actual drift acceptance remain open.",
+    "The 8B plan is prepared, not executed. Its separate source has cross-task entity overlap and cannot establish a clean forgetting rate. N/kappa=1.5 is not asymptotically long."
+  ],
+  "source_sha256": {
+    "scripts/v75_long_stream_diagnostic.py": "9cbaa749570a60dced445f1408840b3156f9516adcc22e5543b153afcc20d515",
+    "src/looped_delta_ngram/train/qwen38/backend.py": "33c7c69dda634b41d1aaa55c1567a3c924f684a8671f62213af5ec1cc17810f4",
+    "src/looped_delta_ngram/train/qwen38/checkpoint.py": "0717dd9e56e9d808925435d757b9a30d7558af659aaa01617df0eb7fd949417c",
+    "src/looped_delta_ngram/train/qwen38/long_stream.py": "1ccc05e9c5b7e5287673250590ead1b6ff19ffcdb3a4311ab55b13c85ee24c38",
+    "src/looped_delta_ngram/train/qwen38/memory.py": "1304299fabb881c8bfc341bbf72f29584551b0ca6e9c4105027e364f8459232c",
+    "src/looped_delta_ngram/train/qwen38/online.py": "020b0b6dd5c8d8572f1fbb2a156b05493d3011a14cc6e33dc4ced34ae4e99180",
+    "src/looped_delta_ngram/train/qwen38/readout_binding.py": "0cc95597aa667899439e2d562f6fb75373e586ddb84b6c422d054b86a0a7c38c",
+    "src/looped_delta_ngram/train/qwen38/retrieval.py": "336c85cbbca85a548881deabf8b92520572057db6d42f09a652e70f1788e9185",
+    "src/looped_delta_ngram/train/qwen38/source_features.py": "7c4fcc2d532acead5bdbbd662657bd0e3a02b56e901d6385c73ac4cc369d5e5e",
+    "src/looped_delta_ngram/train/qwen38/source_observer.py": "8495928f0b5b6728861a079d88828351d0c68876fe2fa50a0980240146ceb260",
+    "src/looped_delta_ngram/train/qwen38/state.py": "86c5ff0d76b5ea7dca068b462795eae8a1e9a2b29223c889b5eafd24de5e51c1",
+    "src/looped_delta_ngram/train/qwen38/successor.py": "e379ef7c9205af9d7e1a5a2ce618bb1d4adfbaadc85b687c13a92076fd0408b8",
+    "src/looped_delta_ngram/train/qwen38/v75.py": "fa634b1dcb7feb0be5a1af81885becd0b4dcd0bf805b0e2d47743c14c9bf397f",
+    "src/looped_delta_ngram/train/qwen38/writer.py": "ce13c23d5f24715c4b6074ff57b9e74cb3feccba0d585342505127851e699483",
+    "tests/test_qwen38_long_stream.py": "6158b252a78a83cddf9583ca266ea6abbc92937421203ba2ef082749b5fc3c9d",
+    "tests/test_qwen38_retrieval.py": "fd3d2c33c9d3fbb809951f2d621fab04d712927ba67f00defc86faea0d7fc86f",
+    "tests/test_qwen38_source_features.py": "acc3816ad9b276d9f268362ae2861cd577366ff03ce7603032b9c69325e1f770",
+    "tests/test_qwen38_state_caps.py": "8be72612b174e80f6351c8d34e2b93a1833d147a27a1e873604ff3ff5f228ddb",
+    "tests/test_qwen38_successor_writer.py": "1be6d4e0d3a5c21de8486c77c5d5817af3ea60cc46748c5059f09b2f970801a3",
+    "tests/test_qwen38_v75_integration.py": "fe83c90954b3efe018d0389f5a79137304d4533b35d9038fea769b948ba38ac4",
+    "tests/test_v75_long_stream_diagnostic.py": "62204512c666661dcbdf880bd42075fd8328e6023a3056f6d0bcee5fe439bee2"
+  },
+  "document_sha256": {
+    "README.md": "c09ff06666112e4a5746c140aa73fa3162520d3b761c1d487ba331d6fa78a74b",
+    "docs/qwen38_training.md": "f7bd82f5bfa5287aa8fc1c1d5d48c0ff12c3d7a650bec769874eb49f151bba11",
+    "docs/qwen38_v75_correspondence.md": "67724ba173f206a9dea57ea8b1530a42fa30dbd3d3ec5b96d69634ae7e762d59",
+    "docs/v75_long_stream_diagnostic.md": "e55cc5830533a624d1ed9967cf7387aaa0b3b8564ab135e992aa382910e765e5"
+  }
+}
