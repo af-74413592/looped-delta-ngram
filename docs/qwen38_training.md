@@ -363,27 +363,72 @@ without changing the training objective or enabling unvalidated soft reads.
 
 ### Drift measurement and detection (not implemented)
 
-Neither a bound on row norms nor the evaluation queue is a drift detector.
-The Qwen3.8 implementation has no calibrated detection statistic, reference
-state, observation schedule, threshold artifact or action policy. Measuring
-task retention/forgetting is also distinct from detecting unintended changes
-to the model's behavior on unrelated text.
+The primary metrics follow **Paper 2's Qwen3.8 representation drift** protocol.
+For this implementation they are preregistered **hard upper-bound acceptance
+criteria**, evaluated before benefit assessment. The metric families and
+reference states are fixed below; the native measurement implementation,
+concrete threshold values and
+frozen probe/threshold artifacts are still missing.
 
-The protocol still needs to define paired reference and memory-enabled
-forwards on fixed, separate probe data; the reference must specify exactly
-which online branches/masks are disabled while preserving the native T0 and
-precision path. Candidate behavioral measurements include distribution KL,
-argmax changes and NLL changes. Row norms, budget use, lookup hits and routing
-changes are complementary diagnostics, not interchangeable behavioral bounds.
-Calibrate repeats and thresholds against the actual MoE noise baseline and
-evaluate detection sensitivity and false alarms on held-out cases. Expert-code
-matching thresholds are a separate calibration problem.
+| Primary metric | Fixed probes | Reference state |
+| --- | --- | --- |
+| **big-K** | 128 general math probes and 64 general code probes; report the two domains separately | The same model's empty online-memory state: native T0 retained, native patches empty and new unigram contribution zero, through the same reader/precision path |
+| **small-k_i** | The fixed probe set of each previously written task i | The saved state immediately after task i's own writing finishes; keep this reference fixed while later tasks are written |
 
-If runtime detection is intended to change behavior, explicitly define whether
-it only records an event or also gates reads, prunes state or pauses execution,
-and specify how that state is checkpointed. No such intervention is currently
-enabled. The statistic, thresholds and response remain undecided; this section
-records required work rather than selecting a detector by implication.
+At the **last non-padding prompt token**, capture every one of the **48 layers'**
+representations (the four residual streams concatenated, **10,240 dimensions**)
+and the **LM-head input** (**2,560 dimensions**). Measure relative RMS change
+at each location, pooled over the aligned probes within each domain/task as
+in the paper's measurement implementation:
+
+\[
+D_{\ell,P}(S;S_{\rm ref})
+=\frac{\operatorname{RMS}\!\left(H_{\ell,P}(S)-H_{\ell,P}(S_{\rm ref})\right)}
+       {\operatorname{RMS}\!\left(H_{\ell,P}(S_{\rm ref})\right)}.
+\]
+
+Here P identifies the registered probe set and ell a layer or the head input;
+the numerator and denominator use the same aligned probe positions and
+representation coordinates. Equivalently, this is
+`sqrt(sum((H-H_ref)^2) / sum(H_ref^2))` over that probe tensor, not the mean of
+per-probe relative ratios. Compute math-128, code-64 and each old task's probes
+separately; a combined 192-probe pool is not the paper's two-domain summary.
+A zero reference energy makes the metric invalid, not a zero-drift pass.
+Big-K uses the empty-state reference for both
+domains. Small-k_i uses task i's own post-write reference, not the empty state
+and not a rolling reference updated after each later task. Probe forwards are
+read-only and must not write their prompts into memory. Preserve the native
+base and precision path in every comparison; switching to a different empty
+reader implementation would confound representation drift with numerical
+changes. Layer/head results must remain visible, since a small head-input
+change does not imply small drift inside the network.
+
+Before evaluating candidate benefits, register the exact probe IDs/prompts and
+tokenization, checkpoint/reference identities, layer hooks, aggregation and
+zero-denominator policy, observation points, numerical/repeat handling and the
+upper bound for every required big-K and small-k_i comparison. Each registered
+quantity must satisfy its bound, such as `big-K <= tau_K` and
+`small-k_i <= tau_i`, at its registered layer/head and observation point.
+**First check these limits; only passing candidates are eligible for benefit
+comparison or selection.** A violation cannot be offset by better accuracy or
+NLL, or hidden by averaging other layers, tasks or probe domains. Missing or
+invalid measurements do not establish a pass. Do not choose or loosen bounds
+after seeing the candidate's gains. The evaluator and selection path still
+need to implement this gate; the existing result queue does not enforce it.
+
+**KL, argmax changes and NLL changes are supplementary metrics.** Row norms,
+budget use, lookup hits and routing changes are additional diagnostics; none
+replaces the primary representation-drift criteria. Measure the actual MoE
+repeat/noise baseline and register its treatment in advance, without turning
+the historical 31.6% leaf-cotangent difference into a representation-drift
+allowance. Expert-code matching thresholds remain a separate calibration.
+These hard limits govern acceptance on the registered probes; they are not a
+proof of a global bound over every possible model input.
+
+If a runtime breach additionally triggers read gating, state pruning or a
+pause, define that intervention and its checkpointed state explicitly. Such
+runtime actions are not yet selected or enabled. This does not weaken the
+required rejection of an over-bound candidate before benefit assessment.
 
 ## Remaining full-model integration
 
@@ -400,8 +445,8 @@ checklist, not a claim that architecture choices or launch inputs are frozen.
 | 5. Data stream and checkpoint/resume | QA/raw trajectory constructors and toy save/restore tests | Bind actual 3.8 tokenization, framing, splits, manifests, sampling/cursor and the four-QA/one-raw stream. Implement a native checkpoint containing the relevant writer/reader/optimizer, per-rank RNG, sampler/cursor and method identities, then prove continuation parity. |
 | 6. Inference-time m | Documented T0 + m*delta read algebra | Specify recomputation timing, soft/hard behavior, score/frequency inputs, deletion/rebirth and source/query/generation/cache consistency; implement and evaluate the frozen inference protocol. |
 | 7. Qwen3.8 expert codes | Generic tensor-gradient support; no enabled expert-code read path | Define model-specific code capture/construction, layers/width, live candidate scope, fallback and matching threshold; freeze identities and compare retrieval benefit, false acceptance and cost against explicit baselines. |
-| 8. Concrete evaluation suite | Immutable queue, result provenance and checkpoint selection | Freeze sample/condition/metric/decoding manifests and implement the actual native evaluator, including retention, natural-text behavior, expert-code controls and noise repeats; validate the queue-to-evaluator path. |
-| 9. Drift detection | Mathematical row bounds and historical routing-noise evidence only | Implement the reference/probe/statistic pipeline, calibrate and validate thresholds and false alarms, and define logging plus any explicitly selected runtime response. Budget limits and expert-code thresholds do not supply this detector. |
+| 8. Concrete evaluation suite | Immutable queue, result provenance and checkpoint selection | Freeze sample/condition/metric/decoding manifests and implement the actual native evaluator, including retention, natural-text behavior, expert-code controls and noise repeats; enforce the registered representation-drift gate before benefit comparison/selection and validate the queue-to-evaluator path. |
+| 9. Drift detection | Big-K/small-k_i representation metrics and reference states specified above; mathematical row bounds and historical routing-noise evidence only | Implement all-layer/head relative-RMS measurement, freeze probe/reference and numerical-bound artifacts, and enforce those hard upper bounds before benefit assessment. Validate repeats, logging and any separately selected runtime response; KL/argmax/NLL are supplementary, and budget limits or expert-code thresholds do not replace this detector. |
 
 For item 5, the checkpoint boundary must itself be explicit. Saving inside a
 trajectory additionally needs its active rows, counts, masks, codes/slots and
