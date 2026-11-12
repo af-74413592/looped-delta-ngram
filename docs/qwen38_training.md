@@ -11,20 +11,28 @@ The first training implementation is the package
 It contains executable training components with CPU forward/backward and
 optimizer comparisons. It is **not yet a complete Qwen3.8 training launcher**.
 No full-model training, H200 benchmark, quality result or speedup is claimed.
+The [remaining implementation checklist](#remaining-full-model-integration)
+covers the model writer, budget/caps, unigram fusion, native/distributed runtime,
+data/resume, inference masks, expert codes, evaluation suite and drift detection.
+Passing the component tests below does not complete any of those integrations.
 
 | Component | Implemented behavior |
 | --- | --- |
 | [Causal update scheduler](../src/looped_delta_ngram/train/qwen38/schedule.py) | One logical update at a time; independent trajectory owners; parallel ready waves; source encoding without gradients; differentiable writes and query loss |
 | [Active-row banks](../src/looped_delta_ngram/train/qwen38/state.py) | Functional FP32 tensors indexed by `(owner,row)`; separate widths; same-block event means; complete-row EMA and explicitly separate zero-base corrected EMA |
-| [Second-layer memory](../src/looped_delta_ngram/train/qwen38/memory.py) | Native 160-dimensional rows retain their frozen base; the new 2560-dimensional unigram bank has an enforced zero base and zero empty read |
+| [Second-layer bank state](../src/looped_delta_ngram/train/qwen38/memory.py) | Native 160-dimensional rows retain their frozen base; the new 2560-dimensional unigram bank has an enforced zero base and zero empty read; model-side lookup/fusion is pending |
 | [Multi-tensor adjoint](../src/looped_delta_ngram/train/qwen38/adjoint.py) | Query leaves for values, masks, codes and occurrence slots; joint cotangent return to original writer history; direct reader-parameter gradients retained |
 | [Native base-row capture](../src/looped_delta_ngram/train/qwen38/native_capture.py) | Scoped observation at the native lookup boundary for complete effective T0 rows; explicit source write mask; unchanged delegated overlay result |
-| [Evaluation handoff](../src/looped_delta_ngram/train/qwen38/evaluation.py) | Immutable checkpoint copies and evaluation jobs, bound to one training contract; hash-checked results; delayed results select their own checkpoint |
+| [Evaluation handoff](../src/looped_delta_ngram/train/qwen38/evaluation.py) | Immutable checkpoint copies/jobs/results with identity checks and numerical repeat records; no concrete Qwen3.8 evaluation suite or evaluator |
 
 CPU tests compare serial versus wave execution, full autograd versus the
 multi-tensor adjoint, and continuation versus checkpoint restoration of a
 small interface model. These tests validate the training components; they do
 not validate the distributed Qwen3.8 forward or the new unigram read path.
+The test masks, codes and occurrence tensors are toy inputs to the adjoint;
+they do not implement a budget solver, MoE expert-code extraction or native
+slot retrieval. The continuation test restores a toy model at a completed
+update boundary, not the native data sampler or per-rank runtime state.
 
 Initial verification on 2026-11-12, before the 8B V7.5 publication:
 `python -m pytest -q` passed **496 tests**,
@@ -287,6 +295,15 @@ the training checkpoint, and held-out test evaluation is excluded.
 This is a handoff API, not a launched evaluator service. Delayed early-stopping
 decisions and queue resource limits still need a run-specific policy. Extra
 evaluation GPUs can reduce elapsed time while increasing billed GPU-hours.
+The concrete Qwen3.8 evaluation manifest and executor are also missing: passing
+a dataset/evaluator hash to the queue does not create either artifact. The
+remaining suite must specify data IDs and splits, baselines and memory/read
+conditions, QA scoring and decoding, raw held-out NLL, retention/overwrite and
+missing-evidence cases, natural-text behavior, expert-code false acceptance,
+repeat controls and cost reporting. These are coverage requirements, not an
+already frozen sample list. Select checkpoints and calibrate thresholds on
+validation only; keep test/diagnostic results out of selection. Existing 8B
+evaluation scripts do not establish that this suite works on the native model.
 The existing [cost calculator](writer_design/README.md#6-measure-cost-before-choosing-a-configuration)
 accounts for measured main-pool wall time and separately billed evaluation
 GPU-seconds without charging checkpoint/evaluation pauses twice.
@@ -321,7 +338,8 @@ before changing the index or claiming an end-to-end gain.
 ## Deferred inference work: budget mask m and expert codes
 
 The user confirmed that `m` means the per-row budget mask. Training preserves
-its gradient and separates it from raw stored rows. With a pretrained base,
+the gradient of a supplied mask and separates it from raw stored rows; the
+Qwen3.8 budget solver itself is not implemented. With a pretrained base,
 
 \[
 T_{\rm source}=T^0+m\Delta,\qquad
@@ -343,13 +361,59 @@ code width, static-code construction, drift threshold and extra inference work
 must be established on 3.8 rather than copied from 8B. These items are tracked
 without changing the training objective or enabling unvalidated soft reads.
 
+### Drift measurement and detection (not implemented)
+
+Neither a bound on row norms nor the evaluation queue is a drift detector.
+The Qwen3.8 implementation has no calibrated detection statistic, reference
+state, observation schedule, threshold artifact or action policy. Measuring
+task retention/forgetting is also distinct from detecting unintended changes
+to the model's behavior on unrelated text.
+
+The protocol still needs to define paired reference and memory-enabled
+forwards on fixed, separate probe data; the reference must specify exactly
+which online branches/masks are disabled while preserving the native T0 and
+precision path. Candidate behavioral measurements include distribution KL,
+argmax changes and NLL changes. Row norms, budget use, lookup hits and routing
+changes are complementary diagnostics, not interchangeable behavioral bounds.
+Calibrate repeats and thresholds against the actual MoE noise baseline and
+evaluate detection sensitivity and false alarms on held-out cases. Expert-code
+matching thresholds are a separate calibration problem.
+
+If runtime detection is intended to change behavior, explicitly define whether
+it only records an event or also gates reads, prunes state or pauses execution,
+and specify how that state is checkpointed. No such intervention is currently
+enabled. The statistic, thresholds and response remain undecided; this section
+records required work rather than selecting a detector by implication.
+
 ## Remaining full-model integration
 
-The next integration must supply a real native backend with the two memory
-banks, the effective T0 observations, an explicit second-layer unigram reader
-and fusion interface, source feature capture, reader masks/slots/gates, and
-consistent precision. There is no implementation of an embedding-before-HC
-injection in this package. The new unigram branch has not inherited the old PLE split-precision
-acceptance merely by sharing a vector width. Bind the retokenized QA/raw input
-stream, checkpoint/resume contract and distributed schedule before a GPU run.
-CPU preparation is not a full-model gradient or generation acceptance result.
+All nine items below remain open. They distinguish an available primitive from
+the full-model implementation and evidence still required. This is a scope
+checklist, not a claim that architecture choices or launch inputs are frozen.
+
+| Open work | What exists now | What is still required |
+| --- | --- | --- |
+| 1. Qwen3.8 writer | Complete-row update algebra, T0 capture and toy writers in tests | Implement native/unigram writer features, widths and output initialization; emit targets in each bank's declared coordinates; verify real source features and gradients. An old patch-target checkpoint is not automatically a complete-row-target writer. |
+| 2. Training budget m and caps | Reads accept a supplied differentiable m; explicit pruning and uncapped EMA primitives | Define the budget quantity and frequency/address units, implement its differentiable solver and score path, and fix whether/how targets, raw states or reads are bounded. Verify feasibility, boundary gradients, deletion and rebirth on both banks. |
+| 3. Unigram readout and fusion | Zero-base 2560-dimensional bank and algebraic row reads | Define addressing/collision rules, selected rows/slots, gate and exact native injection point; implement the model path and verify empty-memory identity, precision and nonzero learning. No embedding-before-HC injection is implemented or selected here. |
+| 4. Real native forward and multiple GPUs | Native boundary observer, generic backend protocol and local scheduling/adjoint tests | Integrate real source capture, reader forward/generation and the actual distributed topology, including padding/dummy collectives, global denominator, gradient SUM and precision. Run matched gradient checks and H200 memory/throughput measurements. |
+| 5. Data stream and checkpoint/resume | QA/raw trajectory constructors and toy save/restore tests | Bind actual 3.8 tokenization, framing, splits, manifests, sampling/cursor and the four-QA/one-raw stream. Implement a native checkpoint containing the relevant writer/reader/optimizer, per-rank RNG, sampler/cursor and method identities, then prove continuation parity. |
+| 6. Inference-time m | Documented T0 + m*delta read algebra | Specify recomputation timing, soft/hard behavior, score/frequency inputs, deletion/rebirth and source/query/generation/cache consistency; implement and evaluate the frozen inference protocol. |
+| 7. Qwen3.8 expert codes | Generic tensor-gradient support; no enabled expert-code read path | Define model-specific code capture/construction, layers/width, live candidate scope, fallback and matching threshold; freeze identities and compare retrieval benefit, false acceptance and cost against explicit baselines. |
+| 8. Concrete evaluation suite | Immutable queue, result provenance and checkpoint selection | Freeze sample/condition/metric/decoding manifests and implement the actual native evaluator, including retention, natural-text behavior, expert-code controls and noise repeats; validate the queue-to-evaluator path. |
+| 9. Drift detection | Mathematical row bounds and historical routing-noise evidence only | Implement the reference/probe/statistic pipeline, calibrate and validate thresholds and false alarms, and define logging plus any explicitly selected runtime response. Budget limits and expert-code thresholds do not supply this detector. |
+
+For item 5, the checkpoint boundary must itself be explicit. Saving inside a
+trajectory additionally needs its active rows, counts, masks, codes/slots and
+pending operations; saving only at completed update/episode boundaries can
+avoid that requirement if the runtime enforces those boundaries. A queue's
+copy of checkpoint bytes does not implement native serialization or restore.
+
+Shared-prefix reuse and bounded per-query backward remain performance work
+with separate equivalence checks. They do not substitute for the nine missing
+functional integrations. The first runnable training path depends on items
+1-5 and a working validation subset from item 8; formal claims also require
+the stated evaluation and drift protocol. Inference masks and expert codes
+must be recorded as absent until their own integration and validation finish.
+The new unigram branch has not inherited the old PLE precision acceptance by
+sharing a vector width. CPU preparation remains component-level evidence.
