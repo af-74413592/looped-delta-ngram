@@ -17,6 +17,8 @@ from pathlib import Path
 import tempfile
 from typing import Mapping
 
+from .drift import DriftProtocol, DriftReport, require_accepted
+
 
 def _canonical(value) -> bytes:
     return (json.dumps(value, sort_keys=True, separators=(",", ":"),
@@ -135,23 +137,43 @@ class EvaluationQueue:
     this queue does not infer one from resubmissions or implement early stopping.
     """
 
-    def __init__(self, directory: str | Path, *, training_contract_sha256: str):
+    def __init__(self, directory: str | Path, *, training_contract_sha256: str,
+                 require_drift: bool = False):
         _sha(training_contract_sha256)
+        if type(require_drift) is not bool:
+            raise ValueError("require_drift must be boolean")
         self.directory = Path(directory).resolve()
         self.training_contract_sha256 = training_contract_sha256
+        self._require_drift = require_drift
         for name in ("checkpoints", "jobs", "results", "observations"):
             (self.directory / name).mkdir(parents=True, exist_ok=True)
-        _publish_bytes(self.directory / "run.json", _canonical({
+        contract = {
             "schema": "qwen38_evaluation_queue_v1",
-            "training_contract_sha256": training_contract_sha256}))
+            "training_contract_sha256": training_contract_sha256}
+        if require_drift:
+            contract.update(schema="qwen38_drift_evaluation_queue_v1", require_drift=True)
+            for name in ("drift_protocols", "drift_reports"):
+                (self.directory / name).mkdir(parents=True, exist_ok=True)
+        _publish_bytes(self.directory / "run.json", _canonical(contract))
+
+    @property
+    def require_drift(self) -> bool:
+        return self._require_drift
 
     def publish(self, checkpoint: str | Path, *, step: int,
-                training_contract_sha256: str, evaluation: EvaluationSpec) -> dict:
+                training_contract_sha256: str, evaluation: EvaluationSpec,
+                drift_protocol: DriftProtocol | None = None) -> dict:
         if type(step) is not int or step < 0:
             raise ValueError("step must be a nonnegative integer")
         _sha(training_contract_sha256)
         if training_contract_sha256 != self.training_contract_sha256:
             raise ValueError("checkpoint training contract differs from this queue")
+        if self.require_drift:
+            if (not isinstance(drift_protocol, DriftProtocol)
+                    or drift_protocol.training_contract_sha256 != self.training_contract_sha256):
+                raise ValueError("drift-gated jobs require the matching preregistered protocol")
+        elif drift_protocol is not None:
+            raise ValueError("this queue was not created with require_drift=True")
         source = Path(checkpoint).resolve()
         before = source.stat()
         fd, temporary_name = tempfile.mkstemp(
@@ -183,6 +205,12 @@ class EvaluationQueue:
                "checkpoint_sha256": checkpoint_sha256,
                "evaluation_sha256": evaluation.sha256,
                "evaluation": asdict(evaluation)}
+        if self.require_drift:
+            if drift_protocol.checkpoint_sha256 != checkpoint_sha256:
+                raise ValueError("drift protocol belongs to a different checkpoint")
+            _publish_bytes(self.directory / "drift_policy.json", _canonical(drift_protocol.policy_state_dict()))
+            job["drift_protocol_sha256"] = drift_protocol.publish(
+                self.directory / "drift_protocols" / (drift_protocol.sha256 + ".json"))
         job["job_id"] = _digest(job)
         _publish_bytes(self.directory / "jobs" / (job["job_id"] + ".json"), _canonical(job))
         return job
@@ -197,7 +225,37 @@ class EvaluationQueue:
             raise ValueError("job training contract differs from this queue")
         if EvaluationSpec(**job["evaluation"]).sha256 != job["evaluation_sha256"]:
             raise ValueError("evaluation identity mismatch")
+        if self.require_drift:
+            self._drift_protocol(job)
+        elif "drift_protocol_sha256" in job:
+            raise ValueError("drift-gated job cannot be consumed by an ungated queue")
         return job
+
+    def _drift_protocol(self, job: dict) -> DriftProtocol:
+        identity = job.get("drift_protocol_sha256")
+        _sha(identity)
+        stored = json.loads((self.directory / "drift_protocols" / (identity + ".json")).read_text("utf-8"))
+        protocol = DriftProtocol.from_state_dict(stored, expected_sha256=identity)
+        if (protocol.training_contract_sha256 != self.training_contract_sha256
+                or protocol.checkpoint_sha256 != job["checkpoint_sha256"]):
+            raise ValueError("stored drift protocol does not match the job's checkpoint/contract")
+        policy = json.loads((self.directory / "drift_policy.json").read_text("utf-8"))
+        if _digest(policy) != protocol.policy_sha256:
+            raise ValueError("stored drift protocol changed the run's acceptance policy")
+        return protocol
+
+    def _validate_drift(self, job: dict, report: DriftReport) -> None:
+        require_accepted(self._drift_protocol(job), report,
+                         checkpoint_sha256=job["checkpoint_sha256"])
+
+    def _stored_drift(self, job: dict, identity: str) -> DriftReport:
+        _sha(identity)
+        stored = json.loads((self.directory / "drift_reports" / (identity + ".json")).read_text("utf-8"))
+        if _digest(stored) != identity:
+            raise ValueError("stored drift report content changed")
+        report = DriftReport.from_state_dict(stored)
+        self._validate_drift(job, report)
+        return report
 
     def verified_checkpoint(self, job_id: str) -> Path:
         job = self._job(job_id)
@@ -212,15 +270,20 @@ class EvaluationQueue:
                 if not (self.directory / "results" / path.name).exists()]
         return sorted(jobs, key=lambda job: (job["step"], job["job_id"]))
 
-    @staticmethod
-    def _validated_result(result: dict, job: dict) -> dict:
+    def _validated_result(self, result: dict, job: dict) -> dict:
         fields = {"schema", "job_id", "step", "checkpoint_sha256", "evaluation_sha256", "metrics"}
+        schema = "qwen38_evaluation_result_v1"
+        if self.require_drift:
+            fields.add("drift_report_sha256")
+            schema = "qwen38_drift_evaluation_result_v1"
         if (not isinstance(result, dict) or set(result) != fields
-                or result.get("schema") != "qwen38_evaluation_result_v1"
+                or result.get("schema") != schema
                 or type(result.get("step")) is not int
                 or any(result.get(name) != job[name] for name in (
                     "job_id", "step", "checkpoint_sha256", "evaluation_sha256"))):
             raise ValueError("stored result identity mismatch")
+        if self.require_drift:
+            self._stored_drift(job, result["drift_report_sha256"])
         _validate_metrics(result["metrics"], job["evaluation"]["metric"])
         return result
 
@@ -273,7 +336,8 @@ class EvaluationQueue:
         return records
 
     def record_result(self, job_id: str, *, checkpoint_sha256: str,
-                      evaluation_sha256: str, metrics: Mapping[str, float]) -> dict:
+                      evaluation_sha256: str, metrics: Mapping[str, float],
+                      drift_report: DriftReport | None = None) -> dict:
         """Persist a result and return it with observation audit metadata.
 
         First valid publication wins the selection baseline. Different metrics
@@ -288,10 +352,19 @@ class EvaluationQueue:
                 or evaluation_sha256 != job["evaluation_sha256"]):
             raise ValueError("result belongs to a different checkpoint or evaluation")
         self.verified_checkpoint(job_id)
+        if self.require_drift:
+            self._validate_drift(job, drift_report)
+        elif drift_report is not None:
+            raise ValueError("this queue was not created with require_drift=True")
         _validate_metrics(metrics, job["evaluation"]["metric"])
         result = {"schema": "qwen38_evaluation_result_v1", "job_id": job_id,
                   "step": job["step"], "checkpoint_sha256": checkpoint_sha256,
                   "evaluation_sha256": evaluation_sha256, "metrics": dict(metrics)}
+        if self.require_drift:
+            stored_report = drift_report.state_dict()
+            identity = _digest(stored_report)
+            _publish_bytes(self.directory / "drift_reports" / (identity + ".json"), _canonical(stored_report))
+            result.update(schema="qwen38_drift_evaluation_result_v1", drift_report_sha256=identity)
         stored = _publish_bytes(self.directory / "results" / (job_id + ".json"),
                                 _canonical(result), first_wins=True)
         baseline = self._validated_result(json.loads(stored), job)

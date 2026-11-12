@@ -1,0 +1,281 @@
+"""Functional two-bank writer -> EMA -> scores -> budget -> prune integration.
+
+Budget populations must explicitly partition the native and unigram banks.
+Independent owners have independent exposure ledgers and q caches. Priors
+must be supplied from the caller's bound native frequency artifact; accepting
+an identity and mapping here does not build or verify that corpus artifact.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+import math
+from types import MappingProxyType
+
+import torch
+from torch import Tensor
+
+from .controller import BudgetApplication, BudgetController
+from .frequency import Address, ExposureLedger
+from .memory import Qwen38TrainingMemory
+from .state import ActiveRowBank
+from .writer import BankWriteEvents, TwoBankWriteEvents
+
+
+def _read_mask(bank: ActiveRowBank, masks: Tensor, owners, rows):
+    positions = bank._positions(bank._queries(owners, rows))
+    if not len(bank):
+        return masks.new_zeros(len(rows))
+    return torch.where(positions >= 0, masks[positions.clamp_min(0)],
+                       torch.zeros_like(positions, dtype=torch.float32))
+
+
+@dataclass(frozen=True)
+class BudgetPopulation:
+    name: str
+    banks: tuple[str, ...]
+    budget: float
+
+    def __post_init__(self):
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("budget population needs a nonblank name")
+        object.__setattr__(self, "banks", tuple(self.banks))
+        if (not self.banks or len(set(self.banks)) != len(self.banks)
+                or any(bank not in ("native", "unigram") for bank in self.banks)):
+            raise ValueError("budget population needs distinct native/unigram banks")
+        # Share the controller's finite nonnegative scalar validation.
+        BudgetController.empty(contract_sha256="0" * 64, budget=self.budget)
+
+
+@dataclass(frozen=True)
+class OnlinePolicy:
+    frequency_contract_sha256: str
+    populations: tuple[BudgetPopulation, ...]
+    kappa: float = 1024.
+
+    def __post_init__(self):
+        ExposureLedger.empty(self.frequency_contract_sha256, self.kappa)
+        object.__setattr__(self, "populations", tuple(self.populations))
+        if any(not isinstance(p, BudgetPopulation) for p in self.populations):
+            raise ValueError("populations must contain BudgetPopulation objects")
+        banks = [bank for pop in self.populations for bank in pop.banks]
+        if sorted(banks) != ["native", "unigram"]:
+            raise ValueError("budget populations must partition both banks exactly once")
+        if len({p.name for p in self.populations}) != len(self.populations):
+            raise ValueError("budget population names must be unique")
+
+
+@dataclass(frozen=True)
+class ScoredBank:
+    rows: ActiveRowBank
+    scores: Tensor
+    masks: Tensor
+
+    def __post_init__(self):
+        if not isinstance(self.rows, ActiveRowBank):
+            raise ValueError("rows must be an ActiveRowBank")
+        for name in ("scores", "masks"):
+            value = getattr(self, name)
+            if (not isinstance(value, Tensor) or value.layout != torch.strided
+                    or value.shape != (len(self.rows),) or value.dtype != torch.float32
+                    or value.device != self.rows.device or not bool(torch.isfinite(value.detach()).all())):
+                raise ValueError(f"{name} must be finite FP32 [active rows] on the bank device")
+        if bool(((self.masks.detach() < 0) | (self.masks.detach() > 1)).any()):
+            raise ValueError("masks must lie in [0,1]")
+
+    def read_mask(self, owners, rows):
+        return _read_mask(self.rows, self.masks, owners, rows)
+
+    def prune(self, keep):
+        return ScoredBank(self.rows.prune(keep), self.scores[keep], self.masks[keep])
+
+
+def _merge_metadata(old: ScoredBank, rows: ActiveRowBank, events: BankWriteEvents) -> ScoredBank:
+    old_positions = rows._positions(old.rows._keys())
+    scores = rows.delta.new_zeros(len(rows)).index_copy(0, old_positions, old.scores)
+    masks = rows.delta.new_ones(len(rows)).index_copy(0, old_positions, old.masks)
+    keys = torch.stack((events.owner_ids, events.row_ids), 1)
+    if len(keys):
+        unique, inverse = torch.unique(keys, dim=0, sorted=True, return_inverse=True)
+        count = torch.bincount(inverse, minlength=len(unique))
+        means = events.scores.new_zeros(len(unique)).index_add(0, inverse, events.scores) / count
+        scores = scores.index_copy(0, rows._positions(unique), means)
+    return ScoredBank(rows, scores, masks)
+
+
+@dataclass(frozen=True)
+class OnlineWriteResult:
+    state: OnlineMemory
+    budgets: Mapping[tuple[int, str], BudgetApplication]
+
+
+@dataclass(frozen=True)
+class OnlineReadView:
+    """Query-only values/masks; no writes, controller changes or source history replacement."""
+    native_rows: ActiveRowBank
+    unigram_rows: ActiveRowBank
+    native_masks: Tensor
+    unigram_masks: Tensor
+
+    def __post_init__(self):
+        Qwen38TrainingMemory(self.native_rows, self.unigram_rows)
+        for rows, masks in ((self.native_rows, self.native_masks), (self.unigram_rows, self.unigram_masks)):
+            ScoredBank(rows, masks.new_zeros(len(rows)), masks)
+
+    def read_native(self, owners, rows, base, *, gamma=None):
+        return self.native_rows.read(owners, rows, base,
+            mask=_read_mask(self.native_rows, self.native_masks, owners, rows), gamma=gamma)
+
+    def read_unigram(self, owners, rows, *, gamma=None):
+        base = self.unigram_rows.delta.new_zeros((len(rows), self.unigram_rows.width))
+        return self.unigram_rows.read(owners, rows, base,
+            mask=_read_mask(self.unigram_rows, self.unigram_masks, owners, rows), gamma=gamma)
+
+
+@dataclass(frozen=True)
+class OnlineMemory:
+    policy: OnlinePolicy
+    native: ScoredBank
+    unigram: ScoredBank
+    controllers: Mapping[tuple[int, str], BudgetController]
+
+    def __post_init__(self):
+        if not isinstance(self.policy, OnlinePolicy):
+            raise ValueError("policy must be an OnlinePolicy")
+        Qwen38TrainingMemory(self.native.rows, self.unigram.rows)
+        populations = {p.name: p for p in self.policy.populations}
+        controllers = dict(self.controllers)
+        owner_blocks = {}
+        for (owner, name), controller in controllers.items():
+            if type(owner) is not int or owner < 0 or name not in populations:
+                raise ValueError("invalid controller owner or population")
+            pop = populations[name]
+            if (not isinstance(controller, BudgetController)
+                    or controller.budget != pop.budget
+                    or controller.ledger.contract_sha256 != self.policy.frequency_contract_sha256
+                    or controller.ledger.kappa != self.policy.kappa
+                    or any(bank not in pop.banks for bank, _ in controller.ledger.counts)):
+                raise ValueError("controller identity differs from the online policy")
+            owner_blocks.setdefault(owner, {})[name] = controller.ledger.block_count
+        for blocks in owner_blocks.values():
+            if set(blocks) != set(populations) or len(set(blocks.values())) != 1:
+                raise ValueError("each owner's populations must share one complete block clock")
+        for bank in (self.native, self.unigram):
+            if any(owner not in owner_blocks for owner in bank.rows.owner_ids.tolist()):
+                raise ValueError("active owner has no exposure/controller history")
+        object.__setattr__(self, "controllers", MappingProxyType(controllers))
+
+    @classmethod
+    def empty(cls, policy: OnlinePolicy, *, device="cpu") -> OnlineMemory:
+        memory = Qwen38TrainingMemory.empty(device=device)
+        def scored(rows):
+            return ScoredBank(rows, rows.delta.new_empty(0), rows.delta.new_empty(0))
+        return cls(policy, scored(memory.native), scored(memory.unigram), {})
+
+    @property
+    def memory(self):
+        return Qwen38TrainingMemory(self.native.rows, self.unigram.rows)
+
+    def read_native(self, owners, rows, base, *, gamma=None):
+        return self.native.rows.read(owners, rows, base,
+            mask=self.native.read_mask(owners, rows), gamma=gamma)
+
+    def read_unigram(self, owners, rows, *, gamma=None):
+        return self.memory.read_unigram(owners, rows,
+            mask=self.unigram.read_mask(owners, rows), gamma=gamma)
+
+    def reader_payload(self) -> dict[str, Tensor]:
+        """All differentiable query-state fields for MultiTensorAdjointBridge.
+
+        Scores influence the current read through m and are deliberately not a
+        separate reader input. Future code/slot paths must extend this payload
+        when those paths are implemented; this view does not claim to supply them.
+        """
+        return {"native_delta": self.native.rows.delta, "native_mask": self.native.masks,
+                "unigram_delta": self.unigram.rows.delta, "unigram_mask": self.unigram.masks}
+
+    def reader_view(self, payload: Mapping[str, Tensor] | None = None) -> OnlineReadView:
+        """Bind direct tensors or a query ticket's replacement leaves, without mutation."""
+        if payload is None:
+            payload = self.reader_payload()
+        if not isinstance(payload, Mapping) or set(payload) != set(self.reader_payload()):
+            raise ValueError("reader payload must include both deltas and both differentiable masks")
+        def rebound(name):
+            rows = getattr(self, name).rows
+            return ActiveRowBank(rows.owner_ids, rows.row_ids, payload[name + "_delta"],
+                                 rows.counts, rows.base_rows)
+        return OnlineReadView(rebound("native"), rebound("unigram"),
+                              payload["native_mask"], payload["unigram_mask"])
+
+    def apply_block(self, events: TwoBankWriteEvents, *, block_indices: Mapping[int, int],
+                    prior_probabilities: Mapping[Address, float],
+                    prior_contract_sha256: str) -> OnlineWriteResult:
+        """Apply one source block per listed owner, transactionally by value.
+
+        Same-block duplicate targets and scores use the same event means.
+        Every event address is exposed before zero-mask rows are removed.
+        Old source states and the original writer graph remain unchanged.
+        Queries must use read methods and never call this function implicitly.
+        """
+        if not isinstance(events, TwoBankWriteEvents):
+            raise ValueError("apply_block requires validated two-bank events")
+        owners = tuple(events.owner_ids.tolist())
+        if (not isinstance(block_indices, Mapping) or set(block_indices) != set(owners)
+                or any(type(owner) is not int for owner in block_indices)):
+            raise ValueError("block_indices must cover exactly this batch's owners")
+        if prior_contract_sha256 != self.policy.frequency_contract_sha256:
+            raise ValueError("prior frequency contract identity mismatch")
+        if not isinstance(prior_probabilities, Mapping):
+            raise ValueError("prior_probabilities must be a frozen address mapping")
+        controllers = dict(self.controllers)
+        # Validate all clocks before constructing new writer history.
+        for owner in owners:
+            for pop in self.policy.populations:
+                key = (owner, pop.name)
+                controller = controllers.get(key) or BudgetController.empty(
+                    contract_sha256=self.policy.frequency_contract_sha256,
+                    budget=pop.budget, kappa=self.policy.kappa)
+                if type(block_indices[owner]) is not int or block_indices[owner] != controller.ledger.block_count:
+                    raise ValueError("each block index must match its owner's next write block")
+                controllers[key] = controller
+        memory = self.memory.write_native(events.native.owner_ids, events.native.row_ids,
+            events.native.targets, events.native.base_rows)
+        memory = memory.write_unigram(events.unigram.owner_ids, events.unigram.row_ids, events.unigram.targets)
+        banks = {"native": _merge_metadata(self.native, memory.native, events.native),
+                 "unigram": _merge_metadata(self.unigram, memory.unigram, events.unigram)}
+        all_events = {"native": events.native, "unigram": events.unigram}
+        applications = {}
+        for owner in owners:
+            for pop in self.policy.populations:
+                locations, addresses, scores, exposed = [], [], [], []
+                for bank_name in pop.banks:
+                    bank, current = banks[bank_name], all_events[bank_name]
+                    positions = (bank.rows.owner_ids == owner).nonzero().flatten()
+                    locations.append((bank_name, positions))
+                    addresses.extend((bank_name, row) for row in bank.rows.row_ids[positions].tolist())
+                    scores.append(bank.scores[positions])
+                    exposed.extend((bank_name, row) for row in current.row_ids[current.owner_ids == owner].tolist())
+                score = torch.cat(scores)
+                try:
+                    probabilities = [prior_probabilities[a] for a in addresses]
+                    if any(type(p) not in (int, float) or not math.isfinite(p) or not 0 <= p <= 1
+                           for p in probabilities):
+                        raise ValueError("prior probabilities must be finite numeric values in [0,1]")
+                    p0 = torch.tensor(probabilities, dtype=torch.float64, device=score.device)
+                except (KeyError, TypeError, ValueError, OverflowError) as error:
+                    raise ValueError("priors must provide every complete candidate address") from error
+                key = (owner, pop.name)
+                result = controllers[key].apply_block(exposed, addresses, score, p0,
+                    block_index=block_indices[owner])
+                controllers[key], applications[key] = result.controller, result
+                start = 0
+                for bank_name, positions in locations:
+                    bank = banks[bank_name]
+                    masks = bank.masks.index_copy(0, positions, result.mask[start:start + len(positions)])
+                    banks[bank_name] = ScoredBank(bank.rows, bank.scores, masks)
+                    start += len(positions)
+        # Physical pruning keeps delta/EMA counts/score/m aligned. The independent
+        # ledgers above intentionally keep even the removed addresses.
+        banks = {name: bank.prune(bank.masks.detach() > 0) for name, bank in banks.items()}
+        state = OnlineMemory(self.policy, banks["native"], banks["unigram"], controllers)
+        return OnlineWriteResult(state, MappingProxyType(applications))

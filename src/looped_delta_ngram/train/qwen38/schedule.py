@@ -185,9 +185,12 @@ class TrainingBackend(Protocol):
     not implied by WriteBlock. Source features must align only to its new tokens.
     A native runtime expecting pre-shifted labels needs an explicit conversion
     from QueryBlock's HF labels; it must not shift them a second time.
-    For run_optimizer_update, declare DirectBackward() or AdjointBackward(bridge)
-    explicitly. Adjoint query_batch must use only that registered bridge and
+    For run_optimizer_update, declare DirectBackward(), AdjointBackward(bridge)
+    or StreamingAdjointBackward(bridge) explicitly. Adjoint query_batch must use only that registered bridge and
     must not perform its own backward/flush. Direct backends cannot use tickets.
+    The streaming recipe calls query_batch with explicitly bounded chunks and
+    releases each query's reader graph before another chunk/source execution.
+    Backends must not cache reader leaves/graphs for later queries or writes.
     """
     def create_state(self, owner_id: str) -> Any: ...
     def source_batch(self, inputs: tuple[SourceInput, ...]) -> Sequence[Any]: ...
@@ -288,6 +291,72 @@ def execute_update(plan: UpdatePlan, backend: TrainingBackend) -> UpdateResult:
                         tuple(targets.items()), tuple(states.items()))
 
 
+def _stream_query_batch(backend, inputs, scope, target_divisor, torch):
+    """Keep every live query graph local to one bounded forward/backward call."""
+    scope.begin_query_batch()
+    results = _batch_result(backend.query_batch(inputs), len(inputs), "query_batch")
+    for item, result in zip(inputs, results):
+        _check_query_result(result, item.block.target_count, torch)
+        if result.target_count and not isinstance(result.loss_sum, torch.Tensor):
+            raise ValueError("optimizer execution requires a tensor loss")
+    count = sum(result.target_count for result in results)
+    loss = sum(result.loss_sum for result in results)
+    _check_query_result(QueryResult(loss, count), count, torch)
+    # A zero-target lane contributes no parameter gradients, even if its
+    # backend returned a connected zero. This must not depend on chunk size.
+    objective = (sum(result.loss_sum for result in results if result.target_count)
+                 / target_divisor) if count else None
+    scope.backward_query_batch(objective)
+    return loss.detach() if isinstance(loss, torch.Tensor) else loss
+
+
+def _execute_streaming_update(plan: UpdatePlan, backend: TrainingBackend, scope) -> UpdateResult:
+    """Execute the same causal plan, consuming each bounded reader batch in place.
+
+    The immutable plan determines the complete target divisor before any
+    backward. Every actual result must match that count. Returned losses are
+    detached reporting values; the reader backward has already happened.
+    Writer-history backward is intentionally delayed until all writes/queries
+    have completed, and is owned by the surrounding optimizer scope.
+    """
+    torch = _torch_if_available()
+    if not torch.is_grad_enabled():
+        raise ValueError("training execution requires gradients enabled")
+    waves = ready_waves(plan)
+    divisor = plan.target_count
+    states = {item.id: backend.create_state(item.id) for item in plan.trajectories}
+    targets = dict.fromkeys(states, 0)
+    total = 0
+    writes = written = queries = query_tokens = 0
+    for wave in waves:
+        query_inputs = tuple(QueryInput(item.owner_id, states[item.owner_id], item.block)
+                             for item in wave if isinstance(item.block, QueryBlock))
+        for start in range(0, len(query_inputs), scope.query_batch_size):
+            chunk = query_inputs[start:start + scope.query_batch_size]
+            total = total + _stream_query_batch(backend, chunk, scope, divisor, torch)
+            for item in chunk:
+                targets[item.owner_id] += item.block.target_count
+                queries += 1
+                query_tokens += len(item.block.input_ids)
+        source_inputs = tuple(SourceInput(item.owner_id, states[item.owner_id], item.block)
+                              for item in wave if isinstance(item.block, WriteBlock))
+        if source_inputs:
+            with torch.no_grad():
+                encoded = _batch_result(backend.source_batch(source_inputs), len(source_inputs), "source_batch")
+            updated = _batch_result(backend.write_batch(source_inputs, encoded), len(source_inputs), "write_batch")
+            for item, state in zip(source_inputs, updated):
+                states[item.owner_id] = state
+                writes += 1
+                written += len(item.block.token_ids)
+    count = sum(targets.values())
+    if count != divisor:
+        raise ValueError("executed target count differs from the update plan")
+    _check_query_result(QueryResult(total, count), count, torch)
+    return UpdateResult(total, count, total / count if count else None,
+                        writes, written, queries, query_tokens,
+                        tuple(targets.items()), tuple(states.items()))
+
+
 @dataclass(frozen=True)
 class AppliedUpdate:
     execution: UpdateResult
@@ -301,12 +370,19 @@ def run_optimizer_update(plan: UpdatePlan, backend: TrainingBackend, optimizer, 
     """One local optimizer boundary; never performs distributed reduction.
 
     No target or zero total gradient means no Adam momentum/decay/step change.
-    ``backward`` must explicitly be DirectBackward() or AdjointBackward(bridge)
-    from .adjoint. The latter owns a fresh bridge and flushes every registered
+    ``backward`` must explicitly be DirectBackward(), AdjointBackward(bridge)
+    or StreamingAdjointBackward(bridge) from .adjoint. The adjoint recipes own
+    a fresh bridge and flush every registered
     writer cotangent before clipping or step. Actual ticket use is checked in
     the optimizer scope, including private/wrong bridges and cached reader
     leaves. No backend attributes are guessed. Backend-created manual detach
     operations are unsupported; this helper cannot inspect arbitrary graphs.
+
+    StreamingAdjointBackward pre-counts the full update's target denominator,
+    backpropagates/reclaims each bounded query batch, then flushes history once.
+    Its returned losses are detached statistics, not a reusable loss graph.
+    Source/write batching and all optimizer boundaries remain unchanged. Query
+    chunking is explicit because it can change native MoE or RNG realizations.
 
     Distributed callers should use execute_update and own the reduction order:
     query backward, history flush, reduction, clipping, then optimizer step.
@@ -328,10 +404,12 @@ def run_optimizer_update(plan: UpdatePlan, backend: TrainingBackend, optimizer, 
     with _OptimizerBackwardScope(backward) as scope:
         optimizer.zero_grad(set_to_none=True)
         try:
-            result = execute_update(plan, backend)
+            result = (_execute_streaming_update(plan, backend, scope) if scope.streaming
+                      else execute_update(plan, backend))
             if result.normalized_loss is not None and not isinstance(result.normalized_loss, torch.Tensor):
                 raise ValueError("optimizer execution requires a tensor loss")
-            report = scope.backward(result.normalized_loss)
+            report = (scope.finish_streaming(has_targets=bool(result.target_count)) if scope.streaming
+                      else scope.backward(result.normalized_loss))
             if result.normalized_loss is None:
                 return AppliedUpdate(result, 0.0, False, report)
             norm = float(torch.nn.utils.clip_grad_norm_(parameters, clip_norm, error_if_nonfinite=True))

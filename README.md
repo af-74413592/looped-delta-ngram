@@ -10,7 +10,7 @@ The P1 implementation supports historical checkpoints and a full-table associati
 | --- | --- |
 | **Qwen3-8B V7.5** | [Training and data guide](docs/v75_8b.md), with the explicit `scripts/train_v75.py` entry. Fixed .99 bias-corrected EMA, first-input-then-output successor features, paired R/X readouts and the slim QA/raw recipe. Separate [post-training kappa inference diagnostic](docs/v75_kappa_diagnostic.md); default inference stays fixed-prior. |
 | **Qwen3-0.6B V7.5 (planned)** | [Reserved adaptation](docs/v75_06b.md). Implementation and training follow completion of the current 8B V7.5 run; no 0.6B V7.5 run is launched. |
-| **Qwen3.8 (partial components)** | [Training components](docs/qwen38_training.md): separate native/unigram priors, causal batching, active-row state, exposure-corrected per-block budget masks, adjoints and evaluation handoff. Native writer/budget binding and caps, unigram fusion, full-model runtime/data/resume, inference and evaluation/drift work remain open; see the [remaining checklist](docs/qwen38_training.md#remaining-full-model-integration). |
+| **Qwen3.8 (partial components)** | [Training components](docs/qwen38_training.md): configurable two-bank writer, integrated scores/EMA/budgets/masks, native source/read bridge, streaming reader backward and drift-gated evaluation. Full-model recipe/data/resume, unigram fusion, distributed runtime, generation and actual drift probes remain open; see the [remaining checklist](docs/qwen38_training.md#remaining-full-model-integration). |
 
 The `ldn` commands and P1 configurations below retain the historical 0.6B P1 workflow;
 the planned 0.6B V7.5 adaptation has not been implemented or validated yet.
@@ -57,7 +57,7 @@ In PowerShell, set `$env:LDN_EXPERIMENT_ROOT = 'C:\path\to\experiment-artifacts'
 
 See [the capacity and cost analysis](docs/writer_design/README.md) for the historical native writer baseline, token-embedding compatibility constraints, and the CPU-only cost calculator.
 
-The [Qwen3.8 training implementation](docs/qwen38_training.md) now provides causal update batching, active-row state, multi-tensor adjoints and immutable evaluation handoff. These components have CPU training checks; full native model integration and H200 validation remain pending.
+The [Qwen3.8 training implementation](docs/qwen38_training.md) now connects two-bank writer events, EMA state, differentiable budgets and native read boundaries. It also provides causal update batching, streaming query backward and drift-gated evaluation handoff. These components have CPU training checks; full native model integration and H200 validation remain pending.
 
 ## Layout
 
@@ -108,6 +108,8 @@ All six evaluation conditions also reproduced the historical metrics and predict
 At V7.5 publication, the local CPU suite passed **869 tests**, with one optional 0.6B tokenizer test skipped because its local model cache was absent. The suite includes V7.5 runtime/training/data checks, Qwen3.8 training-component tests and four optional checks against the installed native adapter/precision package. A separate V7.5 CPU comparison against the frozen experiment source matched both R/X arms exactly through four QA updates and one raw update, including all writer gradients/weights, AdamW state, RNG and memory fingerprints. See the [publication receipt](docs/validation/v75_publication.json). These CPU results do not establish full-model Qwen3.8 training or throughput.
 
 The subsequent Qwen3.8 optimizer/queue review passed **900 CPU tests, 1 skipped**. The optimizer now requires an explicit direct or managed-adjoint backward recipe; numerical evaluation repeats are retained without replacing the first checkpoint-selection result. See the [review receipt](docs/validation/qwen38_training_review.json) and [training guide](docs/qwen38_training.md) for scope, shared-prefix reuse conditions and the pending H200 profiling.
+
+The later writer/online, native-bridge, streaming-backward and drift-gate integration passed **1211 CPU tests, 1 skipped**. Direct, retained-graph adjoint and streaming updates agree through losses, gradients, clipping, Adam state and RNG. All 84 frozen V7.5 source hashes still match. See the [training-path receipt](docs/validation/qwen38_training_path_review.json); no full-model or GPU result is claimed.
 
 Historical coverage also includes full-table candidate and gradient contracts, memory parity, canonical and Hotpot answer scoring, checkpoint loading, optimizer migration, sampler restoration, conditions, and diagnostic boundaries. The frozen legacy code exists only as a hashed test fixture; it is excluded from the installed package.
 

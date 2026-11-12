@@ -1,0 +1,300 @@
+"""Two-bank target/score writer with explicit architecture and cap choices.
+
+This is a configurable training component, not a frozen Qwen3.8 recipe. A
+native writer emits a complete 160-dimensional target; a unigram writer emits
+a 2560-dimensional zero-base target. There is no learned EMA/beta output.
+Feature width, hidden widths, initialization and cap placement are required
+constructor arguments. No old patch-target checkpoint is migrated implicitly.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+import math
+
+import torch
+from torch import Tensor, nn
+from torch.nn import functional as F
+
+from .memory import NATIVE_ROW_WIDTH, UNIGRAM_ROW_WIDTH, Qwen38TrainingMemory
+from .native_capture import NativeBaseObservation
+
+
+def _positive_int(name, value):
+    if type(value) is not int or value < 1:
+        raise ValueError(f"{name} must be a positive integer")
+
+
+def _finite(name, value, *, nonnegative=False):
+    try:
+        valid = type(value) in (int, float) and math.isfinite(value) and (not nonnegative or value >= 0)
+    except OverflowError:
+        valid = False
+    if not valid:
+        raise ValueError(f"{name} must be finite" + (" and nonnegative" if nonnegative else ""))
+
+
+def _tensor(name, value, shape, device, dtype):
+    if (not isinstance(value, Tensor) or value.layout != torch.strided
+            or tuple(value.shape) != tuple(shape) or value.device != device
+            or value.dtype != dtype):
+        raise ValueError(f"{name} has the wrong shape, device or dtype")
+    if value.is_floating_point() and not bool(torch.isfinite(value.detach()).all()):
+        raise ValueError(f"{name} must be finite")
+
+
+@dataclass(frozen=True)
+class BankWriterConfig:
+    hidden_dim: int
+    score_hidden_dim: int
+    target_output_std: float
+    score_output_std: float
+    score_output_bias: float
+    cap_mode: str
+
+    def __post_init__(self):
+        _positive_int("hidden_dim", self.hidden_dim)
+        _positive_int("score_hidden_dim", self.score_hidden_dim)
+        _finite("target_output_std", self.target_output_std, nonnegative=True)
+        _finite("score_output_std", self.score_output_std, nonnegative=True)
+        _finite("score_output_bias", self.score_output_bias)
+        if self.cap_mode not in ("none", "complete_target", "residual_target"):
+            raise ValueError("cap_mode must be none, complete_target or residual_target")
+
+
+@dataclass(frozen=True)
+class WriterFeatures:
+    values: Tensor  # [B,T,F]; may contain gradients to trainable feature pooling
+    context_mask: Tensor  # [B,T], arrived/readable source positions only
+
+
+class SourceContextFeatures(nn.Module):
+    """Optional historical-native feature recipe, selected explicitly by caller.
+
+    Concatenate current H, the masked right-window mean and a learned block
+    attention pool. H is always detached; pool parameters still learn. The
+    supplied context mask must contain source positions only, never query or
+    answer tokens. This helper does not choose framing or make this recipe the
+    official 3.8 default; other feature producers can return WriterFeatures.
+    """
+    def __init__(self, *, input_dim: int, right_window: int):
+        super().__init__()
+        _positive_int("input_dim", input_dim)
+        if type(right_window) is not int or right_window < 0:
+            raise ValueError("right_window must be a nonnegative integer")
+        self.input_dim, self.right_window = input_dim, right_window
+        self.pool_score = nn.Linear(input_dim, 1, bias=False, dtype=torch.float32)
+        nn.init.zeros_(self.pool_score.weight)
+
+    @property
+    def feature_dim(self):
+        return 3 * self.input_dim
+
+    def forward(self, hidden: Tensor, context_mask: Tensor) -> WriterFeatures:
+        if (not isinstance(hidden, Tensor) or hidden.ndim != 3
+                or hidden.shape[-1] != self.input_dim or hidden.shape[1] < 1
+                or hidden.dtype not in (torch.float16, torch.bfloat16, torch.float32)):
+            raise ValueError("hidden must be a nonempty FP16/BF16/FP32 [B,T,input_dim] tensor")
+        _tensor("context_mask", context_mask, hidden.shape[:2], hidden.device, torch.bool)
+        if self.pool_score.weight.device != hidden.device or self.pool_score.weight.dtype != torch.float32:
+            raise ValueError("source pooling must use FP32 on the source device")
+        x = hidden.detach().float()
+        if not bool(torch.isfinite(x[context_mask]).all()):
+            raise ValueError("source hidden features must be finite at readable positions")
+        # Mask before arithmetic, so padded NaNs cannot poison an empty lane.
+        x = torch.where(context_mask[..., None], x, torch.zeros_like(x))
+        logits = self.pool_score(x).squeeze(-1).masked_fill(~context_mask, torch.finfo(x.dtype).min)
+        weights = logits.softmax(-1) * context_mask
+        weights = weights / weights.sum(-1, keepdim=True).clamp_min(torch.finfo(x.dtype).tiny)
+        pooled = (weights[..., None] * x).sum(1)
+        right = torch.zeros_like(x)
+        count = x.new_zeros(x.shape[:2])
+        for offset in range(1, min(self.right_window, x.shape[1] - 1) + 1):
+            right[:, :-offset] = right[:, :-offset] + x[:, offset:]
+            count[:, :-offset] = count[:, :-offset] + context_mask[:, offset:]
+        right = right / count.clamp_min(1)[..., None]
+        values = torch.cat((x, right, pooled[:, None].expand_as(x)), -1)
+        values = torch.where(context_mask[..., None], values, torch.zeros_like(values))
+        return WriterFeatures(values, context_mask.detach().clone())
+
+
+@dataclass(frozen=True)
+class BankWriteEvents:
+    bank: str
+    owner_ids: Tensor
+    row_ids: Tensor
+    targets: Tensor
+    scores: Tensor
+    base_rows: Tensor
+
+    def __post_init__(self):
+        if self.bank not in ("native", "unigram"):
+            raise ValueError("bank must be native or unigram")
+        if not isinstance(self.row_ids, Tensor) or self.row_ids.ndim != 1:
+            raise ValueError("row_ids must be a vector")
+        n, device = len(self.row_ids), self.row_ids.device
+        width = NATIVE_ROW_WIDTH if self.bank == "native" else UNIGRAM_ROW_WIDTH
+        _tensor("row_ids", self.row_ids, (n,), device, torch.int64)
+        _tensor("owner_ids", self.owner_ids, (n,), device, torch.int64)
+        _tensor("targets", self.targets, (n, width), device, torch.float32)
+        _tensor("scores", self.scores, (n,), device, torch.float32)
+        _tensor("base_rows", self.base_rows, (n, width), device, torch.float32)
+        if bool((self.owner_ids < 0).any()) or bool((self.row_ids < (1 if self.bank == "native" else 0)).any()):
+            raise ValueError("native rows use positive physical IDs; owners/unigram IDs are nonnegative")
+        if self.base_rows.requires_grad:
+            raise ValueError("base rows must be frozen")
+        if self.bank == "unigram" and bool(self.base_rows.count_nonzero()):
+            raise ValueError("the new unigram bank has a zero base")
+
+
+@dataclass(frozen=True)
+class TwoBankWriteEvents:
+    owner_ids: Tensor  # one unique owner per source lane, including empty lanes
+    native: BankWriteEvents
+    unigram: BankWriteEvents
+
+    def __post_init__(self):
+        if not isinstance(self.owner_ids, Tensor) or self.owner_ids.ndim != 1:
+            raise ValueError("source owners must be a vector")
+        _tensor("owner_ids", self.owner_ids, self.owner_ids.shape, self.native.row_ids.device, torch.int64)
+        if bool((self.owner_ids < 0).any()) or len(self.owner_ids.unique()) != len(self.owner_ids):
+            raise ValueError("one source write batch must have distinct nonnegative owners")
+        if self.native.bank != "native" or self.unigram.bank != "unigram":
+            raise ValueError("two-bank event order is native then unigram")
+        for events in (self.native, self.unigram):
+            if events.row_ids.device != self.owner_ids.device or not bool(torch.isin(events.owner_ids, self.owner_ids).all()):
+                raise ValueError("event owners must belong to the current source batch")
+
+
+def _smooth_cap(target: Tensor, caps: Tensor) -> Tensor:
+    # caps * target / hypot(norm(target), caps), in FP64 to avoid overflow.
+    t, c = target.double(), caps.double()
+    norm = torch.linalg.vector_norm(t, dim=-1)
+    scale = c / torch.hypot(norm, c)
+    return (t * scale[:, None]).to(target.dtype)
+
+
+class _BankHead(nn.Module):
+    def __init__(self, feature_dim, head_dim, width, config):
+        super().__init__()
+        self.feature_dim, self.head_dim, self.width, self.config = feature_dim, head_dim, width, config
+        self.target = nn.Sequential(nn.Linear(feature_dim + head_dim, config.hidden_dim, dtype=torch.float32),
+                                   nn.SiLU(), nn.Linear(config.hidden_dim, width, dtype=torch.float32))
+        self.score = nn.Sequential(nn.Linear(feature_dim + head_dim + 2 * width + 1, config.score_hidden_dim, dtype=torch.float32),
+                                  nn.SiLU(), nn.Linear(config.score_hidden_dim, 1, dtype=torch.float32))
+        nn.init.normal_(self.target[-1].weight, std=config.target_output_std)
+        nn.init.zeros_(self.target[-1].bias)
+        nn.init.normal_(self.score[-1].weight, std=config.score_output_std)
+        nn.init.constant_(self.score[-1].bias, config.score_output_bias)
+
+    def forward(self, features, batch, token, head_features, base, old_delta, counts, caps):
+        f = self.feature_dim
+        first = self.target[0]
+        shared = F.linear(features, first.weight[:, :f], first.bias)
+        h = shared[batch, token] + F.linear(head_features, first.weight[:, f:])
+        target = self.target[2](self.target[1](h)).float()
+        mode = self.config.cap_mode
+        if mode == "none":
+            if caps is not None:
+                raise ValueError("uncapped writer must not receive caps")
+        else:
+            if caps is None:
+                raise ValueError("selected cap policy requires explicit per-event caps")
+            _tensor("caps", caps, (len(batch),), base.device, torch.float32)
+            if bool((caps <= 0).any()) or caps.requires_grad:
+                raise ValueError("caps must be fixed positive finite values")
+            target = (_smooth_cap(target, caps) if mode == "complete_target"
+                      else base + _smooth_cap(target - base, caps))
+        old = (base + old_delta).detach()
+        state = torch.cat((old, target - old, counts.float().log1p()[:, None]), -1)
+        first = self.score[0]
+        shared = F.linear(features, first.weight[:, :f], first.bias)
+        head_end = f + self.head_dim
+        h = (shared[batch, token] + F.linear(head_features, first.weight[:, f:head_end])
+             + F.linear(state, first.weight[:, head_end:]))
+        scores = self.score[2](self.score[1](h)).squeeze(-1).float()
+        return target, scores
+
+
+class TwoBankWriter(nn.Module):
+    """Factor shared token projections before gathering sixteen native heads.
+
+    Inputs contain only already observed source features and a complete T0
+    observation. The old complete row and write count condition the score;
+    the old row is detached there, while target->score->q remains trainable.
+    Supplied features may carry gradients to their own learned source pool.
+    """
+    def __init__(self, *, feature_dim: int, native_head_dim: int, vocab_size: int,
+                 native: BankWriterConfig, unigram: BankWriterConfig):
+        super().__init__()
+        for name, value in (("feature_dim", feature_dim), ("native_head_dim", native_head_dim), ("vocab_size", vocab_size)):
+            _positive_int(name, value)
+        if not isinstance(native, BankWriterConfig) or not isinstance(unigram, BankWriterConfig):
+            raise ValueError("both banks require explicit writer configurations")
+        if unigram.cap_mode == "residual_target":
+            raise ValueError("select complete_target or none for the zero-base unigram bank")
+        self.feature_dim, self.vocab_size = feature_dim, vocab_size
+        self.head_embedding = nn.Embedding(16, native_head_dim, dtype=torch.float32)
+        nn.init.normal_(self.head_embedding.weight, std=.02)
+        self.native = _BankHead(feature_dim, native_head_dim, NATIVE_ROW_WIDTH, native)
+        self.unigram = _BankHead(feature_dim, 0, UNIGRAM_ROW_WIDTH, unigram)
+
+    def contract(self):
+        return {"schema": "qwen38_two_bank_complete_target_writer_v1", "feature_dim": self.feature_dim,
+                "native_head_dim": self.head_embedding.embedding_dim, "vocab_size": self.vocab_size,
+                "native": asdict(self.native.config), "unigram": asdict(self.unigram.config),
+                "native_rows": "observed physical IDs; native global ID plus one; no rehash",
+                "unigram_rows": "token IDs including zero; no embedding prior",
+                "score_state": "detached old complete row, target-old, log1p write count",
+                "head_embedding_init_std": .02, "ema_output": False}
+
+    def forward(self, features: WriterFeatures, observation: NativeBaseObservation,
+                input_ids: Tensor, memory: Qwen38TrainingMemory, *, owner_ids: Tensor,
+                native_caps: Tensor | None = None, unigram_caps: Tensor | None = None) -> TwoBankWriteEvents:
+        if not isinstance(features, WriterFeatures) or not isinstance(observation, NativeBaseObservation):
+            raise ValueError("writer requires explicit source features and native T0 observation")
+        shape, device = observation.write_mask.shape, observation.write_mask.device
+        if len(shape) != 2:
+            raise ValueError("source write mask must be [B,T]")
+        _tensor("features", features.values, (*shape, self.feature_dim), device, torch.float32)
+        _tensor("context_mask", features.context_mask, shape, device, torch.bool)
+        _tensor("write_mask", observation.write_mask, shape, device, torch.bool)
+        _tensor("valid_mask", observation.valid_mask, shape, device, torch.bool)
+        _tensor("physical_rows", observation.physical_rows, (*shape, 16), device, torch.int64)
+        _tensor("base_rows", observation.base_rows, (*shape, 16, 160), device, torch.float32)
+        _tensor("input_ids", input_ids, shape, device, torch.int64)
+        _tensor("owner_ids", owner_ids, (shape[0],), device, torch.int64)
+        _tensor("observation.owner_ids", observation.owner_ids, (shape[0],), device, torch.int64)
+        if not torch.equal(owner_ids, observation.owner_ids):
+            raise ValueError("writer owners must match the source observation's bound owner order")
+        if (bool((observation.write_mask & ~features.context_mask).any())
+                or bool((features.context_mask & ~observation.valid_mask).any())):
+            raise ValueError("write positions must be contained in the declared readable source context")
+        if len(owner_ids.unique()) != len(owner_ids) or bool((owner_ids < 0).any()):
+            raise ValueError("source lanes must have unique nonnegative owners")
+        if (memory.native.device != device or self.head_embedding.weight.device != device
+                or any(p.dtype != torch.float32 for p in self.parameters())):
+            raise ValueError("memory and FP32 writer must share the source device")
+        valid_tokens = input_ids[observation.write_mask]
+        if bool(((valid_tokens < 0) | (valid_tokens >= self.vocab_size)).any()):
+            raise ValueError("written unigram token IDs are outside the bound vocabulary")
+        if bool((observation.physical_rows[observation.write_mask] <= 0).any()):
+            raise ValueError("written native rows must be positive observed physical IDs")
+        if observation.base_rows.requires_grad:
+            raise ValueError("native T0 observations must be detached")
+        indices = observation.write_mask[:, :, None].expand(*shape, 16).nonzero()
+        b, t, h = indices.unbind(1)
+        native_rows, native_owners = observation.physical_rows[b, t, h], owner_ids[b]
+        base = observation.base_rows[b, t, h]
+        old = memory.native.lookup(native_owners, native_rows)
+        targets, scores = self.native(features.values, b, t, self.head_embedding(h), base,
+                                      old.delta, old.counts, native_caps)
+        native_events = BankWriteEvents("native", native_owners, native_rows, targets, scores, base)
+        indices = observation.write_mask.nonzero()
+        b, t = indices.unbind(1)
+        rows, owners = input_ids[b, t], owner_ids[b]
+        old = memory.unigram.lookup(owners, rows)
+        base = features.values.new_zeros((len(b), UNIGRAM_ROW_WIDTH))
+        targets, scores = self.unigram(features.values, b, t, features.values.new_empty((len(b), 0)),
+                                       base, old.delta, old.counts, unigram_caps)
+        return TwoBankWriteEvents(owner_ids, native_events,
+            BankWriteEvents("unigram", owners, rows, targets, scores, base))

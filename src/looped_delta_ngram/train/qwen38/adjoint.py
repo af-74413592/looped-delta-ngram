@@ -56,6 +56,23 @@ class _PayloadEntry:
     reader_version: int
 
 
+@dataclass(frozen=True)
+class _SourceSnapshot:
+    """Keep history identity checks after a query's reader copies are freed."""
+
+    payload: Mapping[str, Tensor]
+    entries: tuple[tuple[str, Tensor, int, bool], ...]
+
+    def check(self) -> None:
+        if (set(self.payload) != {entry[0] for entry in self.entries}
+                or any(self.payload[name] is not source
+                       for name, source, _, _ in self.entries)):
+            raise RuntimeError("original snapshot payload bindings changed")
+        for name, source, version, requires_grad in self.entries:
+            if source._version != version or source.requires_grad != requires_grad:
+                raise RuntimeError(f"original snapshot tensor {name!r} changed in place")
+
+
 class QueryTicket:
     """Independent reader leaves for one immutable snapshot.
 
@@ -158,6 +175,13 @@ class MultiTensorAdjointBridge:
     def __init__(self) -> None:
         self._tickets: list[QueryTicket] = []
         self._flushed = False
+        self._source_snapshots: list[_SourceSnapshot] = []
+        self._accumulated: dict[int, tuple[Tensor, Tensor]] = {}
+        self._report = {
+            "query_tickets": 0, "payload_tensors": 0,
+            "differentiable_payloads": 0, "payloads_with_grad": 0,
+            "history_tensors_with_grad": 0, "history_backward_calls": 0,
+        }
 
     def prepare_query(self, payload: Mapping[str, Tensor]) -> QueryTicket:
         _check_managed_access(self, "prepare")
@@ -166,6 +190,64 @@ class MultiTensorAdjointBridge:
         ticket = QueryTicket(payload, _bridge=self)
         self._tickets.append(ticket)
         return ticket
+
+    def _collect_pending(self) -> None:
+        # Check the whole query batch before consuming any of its cotangents.
+        for ticket in self._tickets:
+            ticket._check_immutable()
+        with torch.no_grad():
+            for ticket in self._tickets:
+                self._source_snapshots.append(_SourceSnapshot(ticket._source_payload,
+                    tuple((entry.name, entry.source, entry.source_version, entry.requires_grad)
+                          for entry in ticket._entries)))
+                self._report["query_tickets"] += 1
+                self._report["payload_tensors"] += len(ticket._entries)
+                for entry in ticket._entries:
+                    if not entry.requires_grad:
+                        continue
+                    self._report["differentiable_payloads"] += 1
+                    gradient = entry.reader.grad
+                    if gradient is None:
+                        continue
+                    self._report["payloads_with_grad"] += 1
+                    gradient = gradient.detach()
+                    if gradient.layout != torch.strided:
+                        gradient = gradient.to_dense()
+                    key = id(entry.source)
+                    if key in self._accumulated:
+                        self._accumulated[key][1].add_(gradient)
+                    else:
+                        self._accumulated[key] = (entry.source, gradient.clone())
+        for ticket in self._tickets:
+            ticket._release()
+        self._tickets.clear()
+
+    def _clear(self) -> None:
+        for ticket in self._tickets:
+            ticket._release()
+        self._tickets.clear()
+        self._source_snapshots.clear()
+        self._accumulated.clear()
+
+    def collect_query_cotangents(self) -> None:
+        """Consume pending reader gradients and release copies before the next query.
+
+        This performs no history backward. Original tensors and their immutable
+        identity checks remain alive until the final joint VJP. Repeated source
+        identities accumulate into one cotangent. The caller must finish all
+        reader backward calls using these tickets before collecting them; cached
+        leaves from a collected ticket reject later backward. A collection
+        failure consumes the bridge, just like a failed final flush.
+        """
+        _check_managed_access(self, "collect")
+        if self._flushed:
+            raise RuntimeError("adjoint bridge has already been flushed")
+        try:
+            self._collect_pending()
+        except BaseException:
+            self._flushed = True
+            self._clear()
+            raise
 
     def backward_to_history(self) -> dict[str, int]:
         """Add reader cotangents to history gradients in one joint backward.
@@ -181,46 +263,19 @@ class MultiTensorAdjointBridge:
             raise RuntimeError("adjoint bridge has already been flushed")
         self._flushed = True
         try:
-            # Validate every snapshot before allowing any history gradient update.
-            for ticket in self._tickets:
-                ticket._check_immutable()
-            report = {
-                "query_tickets": len(self._tickets),
-                "payload_tensors": sum(len(ticket._entries) for ticket in self._tickets),
-                "differentiable_payloads": 0,
-                "payloads_with_grad": 0,
-                "history_tensors_with_grad": 0,
-                "history_backward_calls": 0,
-            }
-            accumulated: dict[int, tuple[Tensor, Tensor]] = {}
-            with torch.no_grad():
-                for ticket in self._tickets:
-                    for entry in ticket._entries:
-                        if not entry.requires_grad:
-                            continue
-                        report["differentiable_payloads"] += 1
-                        gradient = entry.reader.grad
-                        if gradient is None:
-                            continue
-                        report["payloads_with_grad"] += 1
-                        gradient = gradient.detach()
-                        if gradient.layout != torch.strided:
-                            gradient = gradient.to_dense()
-                        key = id(entry.source)
-                        if key in accumulated:
-                            accumulated[key][1].add_(gradient)
-                        else:
-                            accumulated[key] = (entry.source, gradient.clone())
-            report["history_tensors_with_grad"] = len(accumulated)
-            if accumulated:
-                sources, cotangents = zip(*accumulated.values())
+            self._collect_pending()
+            # Also recheck sources whose reader copies were released earlier.
+            for snapshot in self._source_snapshots:
+                snapshot.check()
+            report = dict(self._report)
+            report["history_tensors_with_grad"] = len(self._accumulated)
+            if self._accumulated:
+                sources, cotangents = zip(*self._accumulated.values())
                 torch.autograd.backward(sources, cotangents)
                 report["history_backward_calls"] = 1
             return report
         finally:
-            for ticket in self._tickets:
-                ticket._release()
-            self._tickets.clear()
+            self._clear()
 
     def discard(self) -> None:
         """Release unconsumed tickets without a history backward, once only.
@@ -232,9 +287,7 @@ class MultiTensorAdjointBridge:
         if self._flushed:
             raise RuntimeError("adjoint bridge has already been flushed")
         self._flushed = True
-        for ticket in self._tickets:
-            ticket._release()
-        self._tickets.clear()
+        self._clear()
 
 
 @dataclass(frozen=True)
@@ -264,21 +317,49 @@ class AdjointBackward:
             raise TypeError("AdjointBackward requires a MultiTensorAdjointBridge")
 
 
+@dataclass(frozen=True)
+class StreamingAdjointBackward:
+    """Explicit bounded-reader recipe, with one final writer-history VJP.
+
+    Queries in each ready wave are split into batches of at most
+    ``query_batch_size``; the default is one query. Each batch backpropagates
+    its loss sum divided by the full update's pre-counted target count, then
+    releases reader copies before executing the next batch or source write.
+    This explicit batching choice may change native MoE/RNG realizations; it
+    does not assert equivalence of unmeasured stochastic native executions.
+    Writer history and accumulated source cotangents remain live until the
+    update ends. This is not truncated writer backpropagation.
+    """
+
+    bridge: MultiTensorAdjointBridge
+    query_batch_size: int = 1
+
+    def __post_init__(self):
+        if type(self.bridge) is not MultiTensorAdjointBridge:
+            raise TypeError("StreamingAdjointBackward requires a MultiTensorAdjointBridge")
+        if type(self.query_batch_size) is not int or self.query_batch_size < 1:
+            raise ValueError("query_batch_size must be a positive integer")
+
+
 class _OptimizerBackwardScope:
     """Owned first-order backward phases used only by run_optimizer_update."""
 
     def __init__(self, recipe) -> None:
-        if type(recipe) not in (DirectBackward, AdjointBackward):
-            raise TypeError("backward must be DirectBackward() or AdjointBackward(bridge)")
-        self.bridge = recipe.bridge if type(recipe) is AdjointBackward else None
-        self.mode = "adjoint" if self.bridge is not None else "direct"
+        if type(recipe) not in (DirectBackward, AdjointBackward, StreamingAdjointBackward):
+            raise TypeError("backward must be DirectBackward(), AdjointBackward(bridge) or StreamingAdjointBackward(bridge)")
+        self.bridge = recipe.bridge if type(recipe) is not DirectBackward else None
+        self.streaming = type(recipe) is StreamingAdjointBackward
+        self.query_batch_size = recipe.query_batch_size if self.streaming else None
+        self.mode = "streaming_adjoint" if self.streaming else "adjoint" if self.bridge is not None else "direct"
+        self._query_backward_calls = 0
         self.phase = "new"
         self._failed = False
 
     def __enter__(self):
         if _OPTIMIZER_SCOPE.get() is not None:
             raise RuntimeError("nested optimizer backward scopes are unsupported")
-        if self.bridge is not None and (self.bridge._flushed or self.bridge._tickets):
+        if self.bridge is not None and (self.bridge._flushed or self.bridge._tickets
+                                       or self.bridge._source_snapshots):
             raise RuntimeError("an optimizer update requires a fresh, unused adjoint bridge")
         self.phase = "execute"
         self._token = _OPTIMIZER_SCOPE.set(self)
@@ -292,18 +373,60 @@ class _OptimizerBackwardScope:
             self._failed = True
             raise RuntimeError("adjoint query ticket belongs to an unregistered bridge")
         permitted = {
-            "prepare": ("execute",),
-            "read": ("execute", "query_backward"),
+            "prepare": ("query_forward",) if self.streaming else ("execute",),
+            "read": ("query_forward", "query_backward") if self.streaming else ("execute", "query_backward"),
             "reader_backward": ("query_backward",),
             "history_backward": ("history_backward",),
             "discard": ("cleanup",),
+            "collect": ("collect",),
         }
         if self.phase not in permitted[action]:
             self._failed = True
             raise RuntimeError(f"adjoint {action} is not allowed during {self.phase}")
 
+    def begin_query_batch(self) -> None:
+        if not self.streaming or self.phase != "execute":
+            raise RuntimeError("streamed query batches require their registered execution scope")
+        if self._failed:
+            raise RuntimeError("optimizer backward scope was invalidated by an earlier protocol violation")
+        self.phase = "query_forward"
+
+    def backward_query_batch(self, objective: Tensor | None) -> None:
+        if not self.streaming or self.phase != "query_forward":
+            raise RuntimeError("a streamed query batch can be backpropagated only once")
+        if self._failed:
+            raise RuntimeError("optimizer backward scope was invalidated by an earlier protocol violation")
+        self.phase = "query_backward"
+        if objective is not None and objective.requires_grad:
+            objective.backward()
+            self._query_backward_calls += 1
+        if self._failed:
+            raise RuntimeError("optimizer backward scope was invalidated during query backward")
+        self.phase = "collect"
+        self.bridge.collect_query_cotangents()
+        self.phase = "execute"
+
+    def finish_streaming(self, *, has_targets: bool) -> dict[str, int | str]:
+        if not self.streaming or self.phase != "execute":
+            raise RuntimeError("a streaming update can be finalized only once")
+        if self._failed:
+            raise RuntimeError("optimizer backward scope was invalidated by an earlier protocol violation")
+        report = {"mode": self.mode, "query_backward_calls": self._query_backward_calls,
+                  "history_backward_calls": 0, "query_batch_size": self.query_batch_size}
+        if has_targets:
+            self.phase = "history_backward"
+            report.update(self.bridge.backward_to_history())
+        else:
+            self.phase = "cleanup"
+            report["discarded_query_tickets"] = self.bridge._report["query_tickets"] + len(self.bridge._tickets)
+            self.bridge.discard()
+        if self._failed:
+            raise RuntimeError("optimizer backward scope was invalidated during history backward")
+        self.phase = "finished"
+        return report
+
     def backward(self, objective: Tensor | None) -> dict[str, int | str]:
-        if self.phase != "execute":
+        if self.streaming or self.phase != "execute":
             raise RuntimeError("an optimizer objective can be backpropagated only once")
         if self._failed:
             raise RuntimeError("optimizer backward scope was invalidated by an earlier protocol violation")
