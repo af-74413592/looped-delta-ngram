@@ -23,15 +23,17 @@ Passing the component tests below does not complete any of those integrations.
 | [Second-layer bank state](../src/looped_delta_ngram/train/qwen38/memory.py) | Native 160-dimensional rows retain their frozen base; the new 2560-dimensional unigram bank has an enforced zero base and zero empty read; model-side lookup/fusion is pending |
 | [Multi-tensor adjoint](../src/looped_delta_ngram/train/qwen38/adjoint.py) | Query leaves for values, masks, codes and occurrence slots; joint cotangent return to original writer history; direct reader-parameter gradients retained |
 | [Native base-row capture](../src/looped_delta_ngram/train/qwen38/native_capture.py) | Scoped observation at the native lookup boundary for complete effective T0 rows; explicit source write mask; unchanged delegated overlay result |
+| [Block budget controller](../src/looped_delta_ngram/train/qwen38/controller.py) | Independent exposure history, kappa-corrected frequencies and differentiable per-block masks; verified warm active-set solve with cold fallback; one shared train/inference API |
 | [Evaluation handoff](../src/looped_delta_ngram/train/qwen38/evaluation.py) | Immutable checkpoint copies/jobs/results with identity checks and numerical repeat records; no concrete Qwen3.8 evaluation suite or evaluator |
 
 CPU tests compare serial versus wave execution, full autograd versus the
 multi-tensor adjoint, and continuation versus checkpoint restoration of a
 small interface model. These tests validate the training components; they do
 not validate the distributed Qwen3.8 forward or the new unigram read path.
-The test masks, codes and occurrence tensors are toy inputs to the adjoint;
-they do not implement a budget solver, MoE expert-code extraction or native
-slot retrieval. The continuation test restores a toy model at a completed
+The original adjoint tests use toy masks, codes and occurrence tensors.
+The budget components below now produce differentiable masks, but still do
+not implement the native score/features path, MoE expert-code extraction or
+native slot retrieval. The continuation test restores a toy model at a completed
 update boundary, not the native data sampler or per-rank runtime state.
 
 Initial verification on 2026-11-12, before the 8B V7.5 publication:
@@ -48,6 +50,12 @@ direct/adjoint parity includes gradients, clipping and Adam state for QA/raw
 updates; queue coverage includes concurrent first publication, numeric repeats
 and restart. The 160/2560-width lookup microbenchmark also passed a CPU harness
 check. See the [review receipt](validation/qwen38_training_review.json).
+
+After the block-budget and isolated 8B diagnostic additions, the combined
+offline CPU suite passed **1096 tests**, with the same optional tokenizer
+test skipped. All 84 frozen V7.5 imported source hashes still match. The
+[budget/diagnostic receipt](validation/qwen38_budget_v75_kappa_review.json)
+records this later component check; no GPU or full-model evaluation was run.
 
 ## Training semantics that must remain explicit
 
@@ -335,11 +343,79 @@ the benchmark loads no model and measures no training backward. Follow it with
 full-update profiling, including validation-induced host/device synchronization,
 before changing the index or claiming an end-to-end gain.
 
-## Deferred inference work: budget mask m and expert codes
+## Per-block budget mask m and remaining inference integration
 
-The user confirmed that `m` means the per-row budget mask. Training preserves
-the gradient of a supplied mask and separates it from raw stored rows; the
-Qwen3.8 budget solver itself is not implemented. With a pretrained base,
+`m` means the per-row budget mask. The implemented controller uses the same
+path in training and inference:
+
+1. Count every distinct exposed address once in the arriving source block,
+   including addresses that collision handling or pruning subsequently removes.
+2. Update its frequency from the frozen prior and independent exposure history.
+3. Recompute q over the entire post-write candidate population and return m.
+4. Use m for reads and physically remove zero-mask online rows. The adapter
+   removes their EMA counts, codes and slots together; exposure history persists.
+
+For each independent stream, N is its actual number of arrived source blocks
+(including empty exposure blocks), and c_j counts blocks exposing address j.
+The [exposure ledger](../src/looped_delta_ngram/train/qwen38/frequency.py) computes
+
+\[
+p_j^{post}=\frac{1024\hat p_j+c_j}{1024+N},\qquad
+p_j^{eff}=\max(\hat p_j,p_j^{post}).
+\]
+
+The prior still has half the weight at N=1024. For N>0, the effective cost is
+`p_hat + N/(1024+N) * max(c/N - p_hat, 0)`: user exposures can raise costs above
+the prior, but cannot lower them. This constrains the prior and posterior cost
+proxies; it is not a bound on raw c/N, future frequencies or representation
+drift. Cumulative history adapts slowly after long distribution shifts.
+
+The frequency/address contract must bind offline and online block semantics,
+including source framing, tails, padding and actual write masks. A block is
+not inferred by dividing token totals by 128. Existing 8B priors count whether
+an exact key appears in a nonoverlapping 128-token natural-text segment. Native
+3.8 physical-bucket block frequencies require the union of colliding-key
+occurrences in each segment, not the sum of their document frequencies. Native
+row IDs must include their head. The actual 3.8 prior artifact and address/block
+adapter remain to be built and verified; supplying a hash does not create them.
+
+The [solver](../src/looped_delta_ngram/train/qwen38/budget.py) preserves the
+shifted-score V7 objective and conservative numerical feasibility:
+
+\[
+T=\operatorname{sg}(\max(\operatorname{std}_{pop}(z),1)),\quad
+z'=z-\operatorname{sg}(\min z)+T,\quad
+m_j=\operatorname{clip}((z'_j-qp_j^{eff})/T,0,1),\quad
+\sum_jp_j^{eff}m_j\le B.
+\]
+
+When `sum(p_eff) <= B`, q=0. Otherwise, the previous detached scalar q starts
+a bounded active-set search. A candidate must pass classification checks;
+unstable or numerically ambiguous cases fall back to the V7 cold solve. On a
+stable nonsaturated set A, with fully open set U, q is reconstructed as
+`(sum_A(p*z_prime) + T*(sum_U(p)-B)) / sum_A(p*p)` inside the score graph.
+Gradients therefore pass through the current q; the warm cache is neither a
+learned parameter nor a frozen multiplier. It need not increase with N.
+Diagnostics report search iterations, fallback and rounding deficit, not a
+measured speedup. The controller requires an explicit B and a declared budget
+population; it does not silently choose B=10 or shared versus per-bank budgets.
+
+Controller checkpoints preserve the ledger, contract identity, kappa, budget
+and detached q. Restore verifies expected identities. CPU tests compare cold
+and warm masks/gradients, independent owners, pruning/rebirth, and continuation
+of a synthetic 2053-block stream across JSON and tensor checkpoints. These are
+component checks, not a completed native checkpoint or a long-stream benefit
+experiment. The native adapter must also preserve active values, scores, masks,
+codes/slots and pending operations when saving within a trajectory.
+
+Training must include long write streams spanning and exceeding kappa, with
+queries about older tasks interleaved after later writes. This is needed to
+test retention and penalize simply deleting memory. The actual tokenized
+curriculum, lengths and old-task probe schedule are still to be frozen. Before
+benefit assessment, the registered big-K and small-k_i bounds below must pass;
+a feasible frequency budget does not replace them.
+
+With a pretrained base, the intended read algebra remains
 
 \[
 T_{\rm source}=T^0+m\Delta,\qquad
@@ -347,10 +423,20 @@ T_{\rm query}=T^0+\gamma m\Delta_{\rm selected}.
 \]
 
 Do not multiply the frozen base by m, or repeatedly store `m*Delta` back into
-the raw row. The inference review must fix when m is recomputed, whether any
-hardening changes the trained forward, the frequency/address units used by the
-budget, and which online keys/counts/codes/slots disappear at m=0. Native hash
-row frequencies cannot silently reuse 8B exact-string-key frequencies.
+the raw row. Recompute after every committed source block through the same
+controller; queries and generation do not update the exposure ledger by
+themselves. No separate hardening rule is enabled. Native source/query,
+generation and cache paths still need to apply these masks and deletion rules
+consistently. Independent streams own independent controllers. An immutable
+shared source prefix may share a ledger value only under the matching-state
+conditions above; later writes fork it.
+
+The running 8B V7.5 uses frozen p_hat and no independent exposure correction.
+Its per-block solve and shared train/inference path already exist. Adding kappa
+only at inference is a separate diagnostic condition, with a changed trained
+forward and potentially different budget binding even for short streams. It
+must not replace default inference or select the training checkpoint. See the
+[separate 8B diagnostic](v75_kappa_diagnostic.md).
 
 Expert-code soft reads remain disabled in this training implementation. The
 future interface must bind model/tokenizer/code/threshold identities, use only
@@ -439,11 +525,11 @@ checklist, not a claim that architecture choices or launch inputs are frozen.
 | Open work | What exists now | What is still required |
 | --- | --- | --- |
 | 1. Qwen3.8 writer | Complete-row update algebra, T0 capture and toy writers in tests | Implement native/unigram writer features, widths and output initialization; emit targets in each bank's declared coordinates; verify real source features and gradients. An old patch-target checkpoint is not automatically a complete-row-target writer. |
-| 2. Training budget m and caps | Reads accept a supplied differentiable m; explicit pruning and uncapped EMA primitives | Define the budget quantity and frequency/address units, implement its differentiable solver and score path, and fix whether/how targets, raw states or reads are bounded. Verify feasibility, boundary gradients, deletion and rebirth on both banks. |
+| 2. Training budget m and caps | Independent exposure ledger, kappa/max correction, differentiable solver/controller and CPU feasibility/gradient/prune/rebirth tests | Bind the native prior/address/block artifact, explicit B and bank allocation, actual writer score path, and whether/how targets, raw states or reads are bounded. Verify the integrated native path. |
 | 3. Unigram readout and fusion | Zero-base 2560-dimensional bank and algebraic row reads | Define addressing/collision rules, selected rows/slots, gate and exact native injection point; implement the model path and verify empty-memory identity, precision and nonzero learning. No embedding-before-HC injection is implemented or selected here. |
 | 4. Real native forward and multiple GPUs | Native boundary observer, generic backend protocol and local scheduling/adjoint tests | Integrate real source capture, reader forward/generation and the actual distributed topology, including padding/dummy collectives, global denominator, gradient SUM and precision. Run matched gradient checks and H200 memory/throughput measurements. |
-| 5. Data stream and checkpoint/resume | QA/raw trajectory constructors and toy save/restore tests | Bind actual 3.8 tokenization, framing, splits, manifests, sampling/cursor and the four-QA/one-raw stream. Implement a native checkpoint containing the relevant writer/reader/optimizer, per-rank RNG, sampler/cursor and method identities, then prove continuation parity. |
-| 6. Inference-time m | Documented T0 + m*delta read algebra | Specify recomputation timing, soft/hard behavior, score/frequency inputs, deletion/rebirth and source/query/generation/cache consistency; implement and evaluate the frozen inference protocol. |
+| 5. Data stream and checkpoint/resume | QA/raw trajectory constructors, toy save/restore and exposure/controller continuation tests | Bind actual 3.8 tokenization, framing, splits, sampling/cursor and four-QA/one-raw updates, including long streams with old-task queries. Implement the complete native checkpoint and prove continuation parity. |
+| 6. Inference-time m | Same per-block controller for train/inference; detached q warm cache; T0 + m*delta read algebra | Integrate actual score/frequency inputs, complete candidate populations, deletion/rebirth and source/query/generation/cache consistency; evaluate the frozen native protocol. |
 | 7. Qwen3.8 expert codes | Generic tensor-gradient support; no enabled expert-code read path | Define model-specific code capture/construction, layers/width, live candidate scope, fallback and matching threshold; freeze identities and compare retrieval benefit, false acceptance and cost against explicit baselines. |
 | 8. Concrete evaluation suite | Immutable queue, result provenance and checkpoint selection | Freeze sample/condition/metric/decoding manifests and implement the actual native evaluator, including retention, natural-text behavior, expert-code controls and noise repeats; enforce the registered representation-drift gate before benefit comparison/selection and validate the queue-to-evaluator path. |
 | 9. Drift detection | Big-K/small-k_i representation metrics and reference states specified above; mathematical row bounds and historical routing-noise evidence only | Implement all-layer/head relative-RMS measurement, freeze probe/reference and numerical-bound artifacts, and enforce those hard upper bounds before benefit assessment. Validate repeats, logging and any separately selected runtime response; KL/argmax/NLL are supplementary, and budget limits or expert-code thresholds do not replace this detector. |

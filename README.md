@@ -8,9 +8,9 @@ The P1 implementation supports historical checkpoints and a full-table associati
 
 | Version | Entry and status |
 | --- | --- |
-| **Qwen3-8B V7.5** | [Training and data guide](docs/v75_8b.md), with the explicit `scripts/train_v75.py` entry. Fixed .99 bias-corrected EMA, first-input-then-output successor features, paired R/X readouts and the slim QA/raw recipe. |
+| **Qwen3-8B V7.5** | [Training and data guide](docs/v75_8b.md), with the explicit `scripts/train_v75.py` entry. Fixed .99 bias-corrected EMA, first-input-then-output successor features, paired R/X readouts and the slim QA/raw recipe. Separate [post-training kappa inference diagnostic](docs/v75_kappa_diagnostic.md); default inference stays fixed-prior. |
 | **Qwen3-0.6B V7.5 (planned)** | [Reserved adaptation](docs/v75_06b.md). Implementation and training follow completion of the current 8B V7.5 run; no 0.6B V7.5 run is launched. |
-| **Qwen3.8 (partial components)** | [Training components](docs/qwen38_training.md): separate native/unigram priors, causal batching, active-row state, adjoints and evaluation handoff. The writer, budget/caps, unigram fusion, full-model runtime/data/resume, inference and evaluation/drift work remain open; see the [remaining checklist](docs/qwen38_training.md#remaining-full-model-integration). |
+| **Qwen3.8 (partial components)** | [Training components](docs/qwen38_training.md): separate native/unigram priors, causal batching, active-row state, exposure-corrected per-block budget masks, adjoints and evaluation handoff. Native writer/budget binding and caps, unigram fusion, full-model runtime/data/resume, inference and evaluation/drift work remain open; see the [remaining checklist](docs/qwen38_training.md#remaining-full-model-integration). |
 
 The `ldn` commands and P1 configurations below retain the historical 0.6B P1 workflow;
 the planned 0.6B V7.5 adaptation has not been implemented or validated yet.

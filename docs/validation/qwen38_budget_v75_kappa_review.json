@@ -1,0 +1,58 @@
+{
+  "schema": "qwen38_budget_v75_kappa_component_review_v1",
+  "date": "2026-11-12",
+  "validation": {
+    "command": "HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python -m pytest -q -ra --junitxml=tmp/qwen38_budget_v75_kappa_regression.xml",
+    "passed": 1096,
+    "skipped": 1,
+    "failed": 0,
+    "errors": 0,
+    "junit_sha256": "1a2a0bb6073dfbc5643d223f431bda80df8b5b76a60918cab8b1a4a77fd5c427",
+    "skip_reason": "Optional historical 0.6B tokenizer check: local Qwen tokenizer unavailable."
+  },
+  "qwen38": {
+    "implemented": [
+      "Independent per-stream block exposure ledger with kappa=1024 posterior and max(prior,posterior).",
+      "Differentiable per-block mask solver with detached warm hint, verified active set and original cold fallback.",
+      "One controller API for train/inference with strict metadata restore and explicit budget."
+    ],
+    "checks": [
+      "V7 cold forward/gradient parity, clipping-boundary and plateau regressions.",
+      "Mask reads on separate 160/2560 banks; pruning resets EMA counts but preserves exposures.",
+      "2053-block synthetic continuation with warm/cold gradient comparison and checkpoint restore.",
+      "Independent review found and fixed clipping-boundary/plateau warm gradient branch mismatches."
+    ]
+  },
+  "v75_diagnostic": {
+    "implemented": "Explicit post-training opt-in CLI comparing fixed-prior and kappa1024_max on one checkpoint and sample list.",
+    "checks": [
+      "Actual tiny-backbone paired source-write and free generation.",
+      "Exact-key counts precede collision/prune; caps remain prior-based.",
+      "Queries leave exposure history unchanged; gradient-enabled writes rejected.",
+      "Completed-training receipt, output isolation and no checkpoint-selection labels.",
+      "Completed-training summary binds its adjacent config SHA and full method contract to the checkpoint; cross-run receipt regressions pass."
+    ],
+    "default_inference_changed": false,
+    "frozen_imported_source_files_checked": 84,
+    "frozen_source_differences": 0,
+    "gpu_evaluation_started": false
+  },
+  "limitations": [
+    "No full Qwen3.8 or 8B model run, GPU benchmark or quality/drift result.",
+    "3.8 native prior/address/block artifact, score/writer path, budget allocation and caps remain unbound.",
+    "Native reader/fusion, distributed execution, complete resume and long-stream curriculum/evaluator remain open.",
+    "big-K/small-k_i hard acceptance is specified but its native measurements and frozen thresholds remain to be implemented.",
+    "8B inference-only kappa intentionally differs from its training frequency; B=10 remains fixed for this diagnostic.",
+    "The separate diagnostic evaluates existing labeled slot/retention QA; it does not generate a long-stream dataset."
+  ],
+  "source_sha256": {
+    "src/looped_delta_ngram/train/qwen38/frequency.py": "9221b0b44d4c9b7dfadf1f664d16045800afd1548e88f80ffe751585f698a0b5",
+    "src/looped_delta_ngram/train/qwen38/budget.py": "ed15f502b80a0cb369dcd27f3739ec736e2cdd0517dd3487f303fc1750f67fd9",
+    "src/looped_delta_ngram/train/qwen38/controller.py": "0ff07d8473fb45353220b29f1fdea2f36528399fee9eaba34a1f83e4d2ffdded",
+    "tests/test_qwen38_frequency.py": "e10a00768fc7863188670abb72c63a3d5c307ddbe40af11fcbf24c611c7b4654",
+    "tests/test_qwen38_budget.py": "957b27efeffff46d617fb09db5a64c211c596328d0bfeabe06d94b32b5c5a5ad",
+    "tests/test_qwen38_budget_controller.py": "903a5dfbc6f2d5b20e699198614b148fe77160ab81852865c5904747bfab5c43",
+    "scripts/v75_kappa_diagnostic.py": "ad446fd8a1306649687ed8533e88f5bfc65919f744cd1685064a05a151abe32d",
+    "tests/test_v75_kappa_diagnostic.py": "1729fbc27eadbc4f5ceb23e522363f372866aa797fed544c19c8ce625ed0a0b2"
+  }
+}
