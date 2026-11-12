@@ -44,6 +44,8 @@ In PowerShell, set `$env:LDN_EXPERIMENT_ROOT = 'C:\path\to\experiment-artifacts'
 
 See [the capacity and cost analysis](docs/writer_design/README.md) for the historical native writer baseline, token-embedding compatibility constraints, and the CPU-only cost calculator.
 
+The [Qwen3.8 training implementation](docs/qwen38_training.md) now provides causal update batching, active-row state, multi-tensor adjoints and immutable evaluation handoff. These components have CPU training checks; full native model integration and H200 validation remain pending.
+
 ## Layout
 
 ```text
@@ -89,7 +91,7 @@ The unified CLI also passed an end-to-end comparison against the old training sc
 
 All six evaluation conditions also reproduced the historical metrics and predictions exactly on that four-episode subset; see [the condition regression](docs/validation/evaluation_conditions_comparison.json).
 
-All **346 CPU tests passed**, covering full-table candidate and gradient contracts, historical memory parity, canonical and Hotpot answer scoring, checkpoint loading, optimizer migration, sampler restoration, conditions, and diagnostic boundaries. The frozen legacy code exists only as a hashed test fixture; it is excluded from the installed package.
+The local CPU suite passed **496 tests**, including the new Qwen3.8 training-component tests and four optional checks against the installed native adapter/precision package. Coverage includes full-table candidate and gradient contracts, historical memory parity, canonical and Hotpot answer scoring, checkpoint loading, optimizer migration, sampler restoration, conditions, and diagnostic boundaries. The frozen legacy code exists only as a hashed test fixture; it is excluded from the installed package. These CPU results do not establish full-model Qwen3.8 training or throughput.
 
 A bounded 12-update full-table diagnostic reduced zero-valued rows' mean QA read mass from 99.287% to 6.356% on the same training reference episode. This shows that AdamW can escape the initial dilution in that probe; it does not establish held-out QA accuracy. Its weights are diagnostic artifacts, not a formal training initialization or resumable checkpoint.
 

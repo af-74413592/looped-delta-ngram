@@ -65,6 +65,15 @@ architecture, outside this direct-compatibility design. The unigram reader
 must still be specified separately from the existing 160-dimensional native
 bigram/trigram heads.
 
+At this second-layer boundary, the pretrained model has no unigram table.
+The added 2560-dimensional unigram memory therefore starts from zero and
+must contribute exactly zero with empty memory. Embedding compatibility is
+a width constraint, not permission to use E or U as a nonzero prior or to
+inject the input embedding a second time. Native bigram/trigram T0 remains
+unchanged when its online delta is zero. The concrete unigram reader and
+fusion interface still require separate specification; see the
+[training implementation](../qwen38_training.md).
+
 ## 2. What the hidden-width bound does and does not prove
 
 For a fixed writer checkpoint, write the unscaled target as
