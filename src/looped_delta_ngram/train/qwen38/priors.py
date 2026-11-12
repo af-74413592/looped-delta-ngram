@@ -1,4 +1,8 @@
-"""Sparse corpus block-frequency priors from observed native physical buckets.
+"""Prior contracts and small-fixture compatibility for physical-bucket DF.
+
+The corpus-scale path is ``array_priors.ExternalBlockFrequencyBuilder`` and
+``ArrayPriorArtifact``: bounded external aggregation and batched mmap lookup.
+The dictionary/JSON classes here are retained only for small legacy fixtures.
 
 No token is rehashed here. A real lane is one independent source block, even
 when two lanes share an owner label. Only ``write_mask`` positions contribute;
@@ -33,6 +37,7 @@ from .native_capture import NativeBaseObservation
 
 _CONTRACT_SCHEMA = "qwen38_block_frequency_contract_v1"
 _ARTIFACT_SCHEMA = "qwen38_block_frequency_artifact_v1"
+_LEGACY_MAX_ADDRESSES = 100_000
 _STAT_KEYS = {"included_full_blocks", "included_tail_blocks", "included_empty_blocks",
               "skipped_tail_blocks", "skipped_empty_blocks", "dummy_lanes", "written_tokens"}
 
@@ -192,6 +197,76 @@ def _validate_statistics(contract: PriorContract, block_count: int, statistics: 
     return stats
 
 
+def _validated_included_lanes(contract: PriorContract, observation: NativeBaseObservation,
+                              input_ids: Tensor, *, contract_sha256: str,
+                              real_lanes: Tensor) -> tuple[Tensor, dict[str, int]]:
+    """Validate a whole observation before a disk builder changes any state.
+
+    Returned lane selection and constant-sized statistics retain the original
+    native physical address, head-region, source-mask and tail semantics. No
+    address dictionary, token rehashing or corpus-sized intermediate is used.
+    """
+    if contract_sha256 != contract.sha256:
+        raise ValueError("observation source contract identity mismatch")
+    if not isinstance(observation, NativeBaseObservation):
+        raise ValueError("observation must be a NativeBaseObservation")
+    if (not isinstance(input_ids, Tensor) or input_ids.layout != torch.strided
+            or input_ids.dtype != torch.int64 or input_ids.ndim != 2
+            or input_ids.device.type == "meta"):
+        raise ValueError("input_ids must be materialized int64 [lanes,tokens]")
+    batch, tokens = input_ids.shape
+    device = input_ids.device
+    tensor_fields = (("physical_rows", observation.physical_rows, (batch, tokens, 16), torch.int64),
+                     ("native_ids", observation.native_ids, (batch, tokens, 16), torch.int64),
+                     ("owner_ids", observation.owner_ids, (batch,), torch.int64),
+                     ("valid_mask", observation.valid_mask, (batch, tokens), torch.bool),
+                     ("write_mask", observation.write_mask, (batch, tokens), torch.bool),
+                     ("real_lanes", real_lanes, (batch,), torch.bool))
+    for name, value, shape, dtype in tensor_fields:
+        if (not isinstance(value, Tensor) or value.layout != torch.strided
+                or value.shape != shape or value.dtype != dtype or value.device != device):
+            raise ValueError(f"{name} has an invalid shape, dtype, layout or device")
+    valid, write, rows = observation.valid_mask, observation.write_mask, observation.physical_rows
+    if bool((observation.owner_ids < 0).any()) or bool((write & ~valid).any()):
+        raise ValueError("owners must be nonnegative and writes must be valid source positions")
+    if bool((write & ~real_lanes[:, None]).any()):
+        raise ValueError("dummy lanes cannot contain source writes")
+    if bool(((input_ids[valid] < 0) | (input_ids[valid] >= contract.vocab_size)).any()):
+        raise ValueError("valid input IDs lie outside the tokenizer vocabulary")
+    if contract.padding_token_id is not None and bool((input_ids[write] == contract.padding_token_id).any()):
+        raise ValueError("padding tokens cannot be counted as source writes")
+    offsets = rows.new_tensor(contract.head_offsets)
+    ends = offsets + rows.new_tensor(contract.head_vocab_sizes)
+    if bool((valid[..., None] & ((rows <= offsets) | (rows > ends))).any()):
+        raise ValueError("native physical row is zero/padding, out of bounds or in the wrong head")
+    if bool((~valid[..., None] & (rows != 0)).any()):
+        raise ValueError("invalid/padded positions must use physical row zero")
+    if not torch.equal(rows[valid], observation.native_ids[valid] + 1):
+        raise ValueError("physical rows disagree with the observed native global IDs")
+    lengths = write.sum(dim=1)
+    if bool((lengths > contract.block_size).any()):
+        raise ValueError("a source lane exceeds the declared new-token block_size")
+    full = real_lanes & (lengths == contract.block_size)
+    tail = real_lanes & (lengths > 0) & (lengths < contract.block_size)
+    empty = real_lanes & (lengths == 0)
+    included = full.clone()
+    statistics = dict.fromkeys(_STAT_KEYS, 0)
+    statistics["dummy_lanes"] = int((~real_lanes).sum())
+    statistics["included_full_blocks"] = int(full.sum())
+    for kind, selected in (("tail", tail), ("empty", empty)):
+        policy = getattr(contract, f"{kind}_policy")
+        count = int(selected.sum())
+        if policy == "reject" and count:
+            raise ValueError(f"{kind} source block rejected by the explicit policy")
+        if policy == "include":
+            included |= selected
+            statistics[f"included_{kind}_blocks"] = count
+        elif policy == "drop":
+            statistics[f"skipped_{kind}_blocks"] = count
+    statistics["written_tokens"] = int(lengths[included].sum())
+    return included, statistics
+
+
 @dataclass(frozen=True)
 class FrequencyPriorArtifact:
     """Frozen sparse DF counts and the full-namespace smoothed lookup.
@@ -214,6 +289,8 @@ class FrequencyPriorArtifact:
         _integer(self.block_count, "block_count")
         if not isinstance(self.counts, Mapping):
             raise ValueError("counts must be a sparse address mapping")
+        if len(self.counts) > _LEGACY_MAX_ADDRESSES:
+            raise ValueError("legacy fixture prior limit exceeded; use ArrayPriorArtifact")
         counts = {self.contract.validate_address(key): _integer(value, "document frequency", 1)
                   for key, value in self.counts.items()}
         stats = _validate_statistics(self.contract, self.block_count, self.statistics, counts)
@@ -290,6 +367,8 @@ class FrequencyPriorArtifact:
             raise ValueError("prior contract identity mismatch")
         if type(state["counts"]) is not list:
             raise ValueError("artifact counts must be sparse records")
+        if len(state["counts"]) > _LEGACY_MAX_ADDRESSES:
+            raise ValueError("legacy fixture prior limit exceeded; use ArrayPriorArtifact")
         counts = {}
         for record in state["counts"]:
             if type(record) is not dict or set(record) != {"bank", "row", "count"}:
@@ -316,6 +395,8 @@ class FrequencyPriorArtifact:
                 result[key] = value
             return result
 
+        if Path(path).stat().st_size > 64 * 1024 * 1024:
+            raise ValueError("legacy fixture JSON is too large; use ArrayPriorArtifact")
         state = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=no_duplicate_keys)
         return cls.from_state_dict(state, expected_contract=expected_contract,
                                    expected_artifact_sha256=expected_artifact_sha256)
@@ -362,7 +443,12 @@ class SparsePriorMapping(Mapping[Address, float]):
 
 
 class BlockFrequencyBuilder:
-    """Streaming accumulator; rejected observations do not change prior counts."""
+    """Small-fixture accumulator, bounded at 100,000 distinct addresses.
+
+    Corpus passes must use ExternalBlockFrequencyBuilder. This compatibility
+    API intentionally cannot silently grow a whole-corpus Python dictionary.
+    Rejected observations do not change prior counts.
+    """
 
     def __init__(self, contract: PriorContract):
         if not isinstance(contract, PriorContract):
@@ -371,6 +457,7 @@ class BlockFrequencyBuilder:
         self._counts: dict[Address, int] = {}
         self._statistics = dict.fromkeys(_STAT_KEYS, 0)
         self._block_count = 0
+        self._max_fixture_addresses = _LEGACY_MAX_ADDRESSES
 
     def observe(self, observation: NativeBaseObservation, input_ids: Tensor, *,
                 contract_sha256: str, real_lanes: Tensor) -> int:
@@ -441,6 +528,10 @@ class BlockFrequencyBuilder:
             exposed.update(("unigram", token) for token in input_ids[lane][write[lane]].tolist())
             for address in exposed:
                 updates[address] = updates.get(address, 0) + 1
+                if len(updates) > self._max_fixture_addresses:
+                    raise ValueError("legacy fixture prior limit exceeded; use ExternalBlockFrequencyBuilder")
+        if len(self._counts.keys() | updates.keys()) > self._max_fixture_addresses:
+            raise ValueError("legacy fixture prior limit exceeded; use ExternalBlockFrequencyBuilder")
         # Commit only after all lanes and address metadata have passed validation.
         for address, count in updates.items():
             self._counts[address] = self._counts.get(address, 0) + count

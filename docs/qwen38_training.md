@@ -10,8 +10,9 @@ features, first-input-then-output successors, K=2/code-64/gamma and fixed
 framing. Persistent numerical memory with update-boundary TBPTT and kappa=1024
 is the new 3.8 extension. Generic components and historical fixture recipes
 below remain available, but the three-feature or mixed-only path is not the
-selected counterpart. State caps and the wide successor path are optional
-extensions with separate identities.
+selected counterpart. Target hidden widths are native 256 and unigram 2560,
+with no direct-target bypass. The main method requires a calibrated native
+post-write state cap and uses only a target cap for zero-base unigram EMA.
 
 The Paper 2 reference code supplies a reusable native adapter; the mcore
 calling convention was taken from the reviewed cached
@@ -53,7 +54,7 @@ executable components; their CPU evidence is not full-model acceptance.
 | [Native base-row capture](../src/looped_delta_ngram/train/qwen38/native_capture.py) | Scoped observation at the native lookup boundary for complete effective T0 rows; explicit source write mask; unchanged delegated overlay result |
 | [Native source/read bridge](../src/looped_delta_ngram/train/qwen38/native_bridge.py) | Genuine reference `BatchMemoryState` snapshots of native m*delta, explicit owner translation and detached source capture at the pre-LM-head boundary; no unigram model fusion |
 | [Native training backend](../src/looped_delta_ngram/train/qwen38/backend.py) | Single-process serial lanes; separate framing masks, new-token writes and read-only history; preserves lazy prior lookup and validates artifact identity, native layout, vocabulary, framing and 128-token write-block contract |
-| [Corpus frequency priors](../src/looped_delta_ngram/train/qwen38/priors.py) | Per-real-block DF unions from observed native physical rows and unigram tokens; explicit tails/dummy lanes/smoothing; sparse immutable artifacts with complete-namespace lazy lookup and content-bound identity |
+| [Corpus frequency priors](../src/looped_delta_ngram/train/qwen38/array_priors.py) | Per-real-block physical-row/token DF unions; bounded external merge, four sorted mmap arrays, batch lookup and content-bound identity; legacy dictionary/JSON fixtures capped at 100,000 addresses |
 | [Candidate unigram fusion](../src/looped_delta_ngram/train/qwen38/fusion.py) | Independent zero-base branch at second-layer PLE output after its convolution; explicit broadcast or bias-free 2560-to-10240 projection, four stream gates, initialization and accumulation precision; no formal default |
 | [Loaded-model binding](../src/looped_delta_ngram/train/qwen38/model_binding.py) | Audited mcore keyword/label calls on an already loaded frozen eval model; exact global layer-number-2 PLE discovery, scoped fusion and native unreduced CE; rejects distributed, packed and recomputed execution |
 | [Frozen tokenized stream](../src/looped_delta_ngram/train/qwen38/data.py) | Content/order and recipe identities; four QA updates with four independent owners each, then one single-article raw update; deterministic order/shuffle, stop/cycle and peek/commit cursor |
@@ -137,6 +138,15 @@ and exact completed-update resume. All 84 frozen V7.5 source hashes still match.
 The [native integration receipt](validation/qwen38_native_fusion_retention_review.json)
 records the tested source hashes and the Paper 2/native source references.
 No complete model, actual corpus pass or GPU run was performed.
+
+The current native-width and scaling revision is recorded separately in the
+[width/scaling review](validation/qwen38_native_widths_scaling_review.json).
+It covers full-width 256/2560 direct/streaming and resume parity, native state
+caps, factorized head projections, batch/cached priors, immutable exposure
+arrays, typed checkpoints and external corpus-prior construction. Its CPU
+parameter/row census and synthetic million-address checks are described in
+[the scaling contract](qwen38_v75_correspondence.md#scaling-changes-and-measured-boundaries).
+Earlier receipts retain their historical source identities and results.
 
 ## Training semantics that must remain explicit
 
@@ -836,8 +846,8 @@ occurrences in each segment, not the sum of their document frequencies. Native
 row IDs must include their head. The native bridge now preserves the adapter's
 observed physical addresses.
 
-[`BlockFrequencyBuilder`](../src/looped_delta_ngram/train/qwen38/priors.py)
-now accumulates those block frequencies from `NativeBaseObservation` and its
+[`ExternalBlockFrequencyBuilder`](../src/looped_delta_ngram/train/qwen38/array_priors.py)
+accumulates those block frequencies from `NativeBaseObservation` and its
 matching input IDs. It uses the observed physical rows and `write_mask`; it
 never rehashes source tokens into supposed native addresses. Each explicitly
 real lane is one source block even if owner labels repeat. Repeated hits or
@@ -857,23 +867,23 @@ full/tail/empty statistics and per-head coverage against the included-block
 count N. Token zero stays a legal unigram when padding is identified by masks
 only; a separately declared padding token is excluded from its namespace.
 
-`FrequencyPriorArtifact` stores only positive DF counts and evaluates the
+`ArrayPriorArtifact` stores only positive DF counts and evaluates the
 full-namespace prior lazily as `p_hat = (DF + alpha) / (N + alpha + beta)`.
 Alpha and beta are explicit finite nonnegative values, with no selected
 smoothing default; an empty unsmoothed corpus is rejected. Unseen legal rows
-use DF zero without allocating a dense table. `SparsePriorMapping` is immutable
-and supports lookup, while enumeration intentionally fails to prevent a
-dictionary expansion across the full native namespace.
+use DF zero without allocating a dense table. `ArrayPriorMapping` is immutable
+and supports vectorized batch lookup, while enumeration intentionally fails
+to prevent a dictionary expansion across the full native namespace.
 
 The offline `contract.sha256` identifies how counts are collected. The final
 `artifact.sha256` additionally binds actual DF counts, N and block statistics;
 use the latter for both `OnlinePolicy.frequency_contract_sha256` and the
-backend's `prior_contract_sha256`. Atomic JSON publication refuses overwrite;
+backend's `prior_contract_sha256`. Atomic manifest-last publication refuses overwrite;
 load requires external expected contract and artifact identities and checks
 content integrity. A manifest alone does not attest that the declared corpus
 was actually processed.
 
-`NativeTrainingBackend` preserves a supplied `SparsePriorMapping` without
+`NativeTrainingBackend` preserves a supplied `ArrayPriorMapping` without
 calling `dict()` or enumerating unseen rows. It checks artifact identity,
 native capacity/head regions, writer vocabulary, `SourceFraming.sha256`, its
 write-mask hash and the 128-new-token block contract. This backend counts every
@@ -882,7 +892,20 @@ partial source block at execution, while `"include"` permits one. General
 offline support for dropped tails does not authorize a mismatched online
 denominator. The prior collection/storage path and its tiny CPU integration
 are implemented; a real 3.8 corpus pass, resulting artifact and calibration
-have not been completed.
+have not been completed. The [array-prior guide](qwen38_array_priors.md)
+documents bounded spill/merge construction, file integrity and batch lookup.
+The previous `BlockFrequencyBuilder`, `FrequencyPriorArtifact` and
+`SparsePriorMapping` remain small-fixture compatibility APIs, limited to
+100,000 observed addresses. They are not the production corpus path.
+
+Online exposure counts use immutable binary-leveled sorted arrays, so a
+block does not copy and sort the complete past ledger. New rows obtain p0
+in one batch and retain its FP64 value alongside the active state; existing
+rows do not repeat prior lookup. Pruned/reborn rows keep their independent
+exposure history and rebind the same artifact prior. Completed long-stream
+checkpoints use typed count arrays and save that cache. Active score/budget
+evaluation still scans current rows and transfers current query IDs/counts
+between the scoring device and CPU exposure index. It is not constant work.
 
 The [solver](../src/looped_delta_ngram/train/qwen38/budget.py) preserves the
 shifted-score V7 objective and conservative numerical feasibility:
@@ -1074,8 +1097,8 @@ complete model/data launcher and formal evaluation are still unfinished.
 
 | Open work | What exists now | What is still required |
 | --- | --- | --- |
-| 1. Qwen3.8 writer | Main V7.5 counterpart fixes H/R4/p_forward/p_backward, head embeddings, first-input-then-output successor features, target/score widths and initialization; explicit optional state caps/wide successor variant | Produce native attention calibration and cap values; load actual weights/data and validate the full-model path. Native complete-row EMA and physical collisions remain declared adaptations. |
-| 2. Training budget m and caps | Connected EMA/exposure/budget/mask/pruning chain; observed physical-bucket DF unions, explicit block/tail/dummy/smoothing contract, sparse lazy prior artifacts and backend layout/framing validation | Run the real frozen corpus through the actual model to build and verify the prior artifact; select B, bank allocation, smoothing and cap policy/values, then validate full-stream feasibility and behavior. Tiny fixture frequencies are not the real corpus prior. |
+| 1. Qwen3.8 writer | Main V7.5 counterpart fixes H/R4/p_forward/p_backward, head embeddings and E/U-next; target hidden widths 256/2560, no bypass, native state cap and unigram target cap | Produce native attention calibration and cap values; load actual weights/data and validate the full-model path. Native complete-row EMA and physical collisions remain declared adaptations. |
+| 2. Training budget m and caps | Connected EMA/exposure/budget/mask/pruning chain; array-based physical-bucket DF priors, cached p0, leveled exposure counts and typed boundary snapshots | Run the real frozen corpus through the actual model to build and verify the prior artifact; select B, bank allocation, smoothing and cap values, then validate full-stream feasibility and behavior. Tiny fixture frequencies are not the real corpus prior. |
 | 3. Unigram readout and fusion | Main counterpart uses K=2 occurrences, code-64 routing and gamma in both banks; zero-base unigram broadcast with unit fusion gates after native PLE convolution; source mixed reads and query contextual reads are wired | Validate the native mean-stream query representation, accumulation precision, full-model empty identity and learning. Generic alternative fusion modules remain available but are not the selected V7.5 counterpart. |
 | 4. Real native forward and multiple GPUs | Single-process backend plus audited public-mcore `Qwen38ModelBinding` for an already loaded frozen eval model; exact layer-number-2 PLE binding, one label shift, native token CE and bounded reader backward; combined CPU stack test | Implement actual weights/runtime loading and acceptance on the real checkpoint; add EP/TP/PP/CP/SP schedules, dummy collectives, global denominator and gradient SUM. Recompute/packing/CUDA graphs are unsupported. Validate native precision and measure H200 memory/throughput. |
 | 5. Data stream and checkpoint/resume | Four-QA/one-raw flow; within-update retention and explicit cross-update long-stream windows. LongStreamTrainingSession keeps numerical memory and kappa clocks, cuts old graphs, and atomically saves the complete boundary state | Freeze actual native tokenizer/data/splits, long-task content and intermediate/old-task query curriculum. Prove full-model/CUDA continuation and add required per-rank/scheduler/scaler/cache state. Mid-window graphs are not checkpointed. |

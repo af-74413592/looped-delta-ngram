@@ -22,6 +22,8 @@ import math
 import torch
 from torch import Tensor
 
+from .row_index import positions_in_sorted_pairs, merge_sorted_pairs
+
 
 COMPLETE_ROW_EMA = "complete_row_ema"
 ZERO_BASE_BIAS_CORRECTED_EMA = "zero_base_bias_corrected_ema"
@@ -65,7 +67,8 @@ class StateCapPolicy:
 
     Native line-B clipping is relative to its actual frozen effective base.
     Unigram capacity, when capped, must instead be an explicit absolute norm.
-    These optional state caps are not the default V7.5 target-cap recipe.
+    These are generic options. The Qwen3.8 main method requires the native
+    relative cap and no unigram state cap; the separate 8B recipe is unchanged.
     """
 
     native: StateCapConfig = field(default_factory=StateCapConfig)
@@ -263,12 +266,7 @@ class ActiveRowBank:
         return torch.stack((owner_ids, row_ids), dim=1)
 
     def _positions(self, query_keys: Tensor) -> Tensor:
-        all_keys = torch.cat((self._keys(), query_keys), dim=0)
-        unique, inverse = torch.unique(all_keys, dim=0, sorted=True, return_inverse=True)
-        positions = self.row_ids.new_full((len(unique),), -1)
-        positions = positions.index_copy(0, inverse[:len(self)],
-                                        torch.arange(len(self), device=self.device))
-        return positions[inverse[len(self):]]
+        return positions_in_sorted_pairs(self.owner_ids, self.row_ids, query_keys)
 
     def lookup(self, owner_ids: Tensor, row_ids: Tensor) -> RowLookup:
         keys = self._queries(owner_ids, row_ids)
@@ -348,9 +346,7 @@ class ActiveRowBank:
             updated = (1. - weight) * previous + weight * means
         if cap.mode != "none":
             updated = _clip_state_delta(updated, bases, cap)
-        union, placement = torch.unique(torch.cat((self._keys(), touched)), dim=0,
-                                        sorted=True, return_inverse=True)
-        old_at, new_at = placement[:len(self)], placement[len(self):]
+        union, old_at, new_at = merge_sorted_pairs(self.owner_ids, self.row_ids, touched)
         values = self.delta.new_zeros((len(union), self.width)).index_copy(
             0, old_at, self.delta).index_copy(0, new_at, updated)
         all_bases = self.base_rows.new_zeros((len(union), self.width)).index_copy(

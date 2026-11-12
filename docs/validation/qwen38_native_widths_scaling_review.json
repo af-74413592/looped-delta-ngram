@@ -1,0 +1,711 @@
+{
+  "schema": "qwen38_native_widths_scaling_review_v1",
+  "date": "2026-11-12",
+  "timezone": "Asia/Shanghai",
+  "base_commit": "9cab3085506bb2e32d43f72a565cc2d6067a3c4d",
+  "validation": {
+    "full_suite": {
+      "command": "HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python -m pytest -q --junitxml=tmp/qwen38_native_widths_scaling_regression.xml",
+      "passed": 1876,
+      "skipped": 1,
+      "failed": 0,
+      "errors": 0,
+      "seconds": 410.73,
+      "junit_sha256": "f43e5d16dc1d76c5371fc084173a3e96f020078b8bde8afb891865f32884f979",
+      "skip_details": [
+        {
+          "test": "tests.test_v5_curriculum_training.test_real_qwen_tokenizer_action_spans_and_first_tokens",
+          "reason": "local Qwen tokenizer unavailable"
+        }
+      ]
+    },
+    "independent_source_review": "No remaining actionable findings in widths/caps, factorized value/gradient paths, exact int64 row indexing, typed count/prior checkpointing, bounded external priors, current-window validation and chunked hash compatibility.",
+    "git_diff_check": "pass",
+    "utf8_and_document_links": "pass"
+  },
+  "method": {
+    "native_target_hidden": 256,
+    "unigram_target_hidden": 2560,
+    "score_hidden_both": 128,
+    "direct_target_bypass": false,
+    "successor": "E-next on first physical-row write, U-next thereafter, hidden input before SiLU",
+    "native_ema": "ordinary .99 complete-row EMA around frozen T0; uncapped target; required calibrated relative post-write delta/occurrence bound",
+    "unigram_ema": "zero-base .99 bias-corrected convex update of smooth tanh capped targets; no state cap",
+    "kappa": 1024
+  },
+  "implementation": [
+    "Exposure counts use immutable binary-leveled typed sorted runs; no per-block whole-history dictionary copy or sort.",
+    "Active priors are batch-queried on birth and cached in FP64; pruning and rebirth preserve independent exposure history.",
+    "Production corpus priors use bounded external merge and four read-only mmap arrays; legacy dictionary/JSON paths are limited to 100000 observed addresses.",
+    "Native code/successor projections factor shared token inputs before head gather, preserving dense values and gradients.",
+    "Active/retrieval address operations use exact full-int64 binary search and sorted merge; pruning shares one row mask.",
+    "Long-stream checkpoint v2 stores typed counts and prior cache; normal steps validate only the current window, while restore replays prior plan metadata once.",
+    "Checkpoint tensor hash bytes retain their previous framing but are consumed in 1MiB memoryview chunks."
+  ],
+  "integration_evidence": [
+    "Actual production 256/2560 writer widths through tiny frozen native-adapter fixtures: direct/streaming losses, all trainable gradients, clipping, AdamW and frozen backbone parity.",
+    "Persistent QA/raw continuation and typed snapshot resume preserve parameters, optimizer, RNG, plan cursor, numerical memory, occurrence slots, exposure counts and cached priors.",
+    "Independent dictionary/count oracles validate repeated physical-bucket unions, both banks, pruning/rebirth and corrupted snapshot rejection.",
+    "Dense/factorized code and successor comparisons validate values and all input/parameter gradients, including repeated heads, first-write counts and masked final tokens."
+  ],
+  "cpu_benchmark_evidence": {
+    "scaling_census": {
+      "cpu_verification": {
+        "native_row_bytes": {
+          "differentiable_reader_bytes_per_row": 2692,
+          "persistent_tensor_bytes_per_row": 3412,
+          "reader_payload_bytes_per_row": 2736
+        },
+        "parameter_count": 47707596,
+        "saved_tensor_probe": {
+          "routing_dense": {
+            "saved_tensors": [
+              {
+                "logical_bytes": 16384,
+                "parameter_storage": false,
+                "shape": [
+                  2048
+                ]
+              },
+              {
+                "logical_bytes": 16384,
+                "parameter_storage": false,
+                "shape": [
+                  2048
+                ]
+              },
+              {
+                "logical_bytes": 2629632,
+                "parameter_storage": true,
+                "shape": [
+                  10272,
+                  64
+                ]
+              },
+              {
+                "logical_bytes": 84148224,
+                "parameter_storage": false,
+                "shape": [
+                  2048,
+                  10272
+                ]
+              },
+              {
+                "logical_bytes": 524288,
+                "parameter_storage": false,
+                "shape": [
+                  2048,
+                  64
+                ]
+              },
+              {
+                "logical_bytes": 8192,
+                "parameter_storage": false,
+                "shape": [
+                  2048,
+                  1
+                ]
+              },
+              {
+                "logical_bytes": 8192,
+                "parameter_storage": false,
+                "shape": [
+                  2048,
+                  1
+                ]
+              },
+              {
+                "logical_bytes": 8192,
+                "parameter_storage": false,
+                "shape": [
+                  2048,
+                  1
+                ]
+              },
+              {
+                "logical_bytes": 524288,
+                "parameter_storage": false,
+                "shape": [
+                  2048,
+                  64
+                ]
+              }
+            ],
+            "unique_nonparameter_saved_storage_bytes": 84721664
+          },
+          "routing_factorized": {
+            "saved_tensors": [
+              {
+                "logical_bytes": 2621440,
+                "parameter_storage": true,
+                "shape": [
+                  10240,
+                  64
+                ]
+              },
+              {
+                "logical_bytes": 5242880,
+                "parameter_storage": false,
+                "shape": [
+                  128,
+                  10240
+                ]
+              },
+              {
+                "logical_bytes": 8192,
+                "parameter_storage": true,
+                "shape": [
+                  32,
+                  64
+                ]
+              },
+              {
+                "logical_bytes": 262144,
+                "parameter_storage": false,
+                "shape": [
+                  2048,
+                  32
+                ]
+              },
+              {
+                "logical_bytes": 16384,
+                "parameter_storage": false,
+                "shape": [
+                  2048
+                ]
+              },
+              {
+                "logical_bytes": 16384,
+                "parameter_storage": false,
+                "shape": [
+                  2048
+                ]
+              },
+              {
+                "logical_bytes": 524288,
+                "parameter_storage": false,
+                "shape": [
+                  2048,
+                  64
+                ]
+              },
+              {
+                "logical_bytes": 8192,
+                "parameter_storage": false,
+                "shape": [
+                  2048,
+                  1
+                ]
+              },
+              {
+                "logical_bytes": 8192,
+                "parameter_storage": false,
+                "shape": [
+                  2048,
+                  1
+                ]
+              },
+              {
+                "logical_bytes": 8192,
+                "parameter_storage": false,
+                "shape": [
+                  2048,
+                  1
+                ]
+              },
+              {
+                "logical_bytes": 524288,
+                "parameter_storage": false,
+                "shape": [
+                  2048,
+                  64
+                ]
+              }
+            ],
+            "unique_nonparameter_saved_storage_bytes": 6078464
+          },
+          "successor_dense": {
+            "saved_tensors": [
+              {
+                "logical_bytes": 20979712,
+                "parameter_storage": false,
+                "shape": [
+                  2048,
+                  2561
+                ]
+              }
+            ],
+            "unique_nonparameter_saved_storage_bytes": 20979712
+          },
+          "successor_factorized": {
+            "saved_tensors": [
+              {
+                "logical_bytes": 1311232,
+                "parameter_storage": false,
+                "shape": [
+                  128,
+                  2561
+                ]
+              },
+              {
+                "logical_bytes": 1311232,
+                "parameter_storage": false,
+                "shape": [
+                  128,
+                  2561
+                ]
+              },
+              {
+                "logical_bytes": 16384,
+                "parameter_storage": false,
+                "shape": [
+                  2048
+                ]
+              },
+              {
+                "logical_bytes": 16384,
+                "parameter_storage": false,
+                "shape": [
+                  2048
+                ]
+              },
+              {
+                "logical_bytes": 16384,
+                "parameter_storage": false,
+                "shape": [
+                  2048
+                ]
+              },
+              {
+                "logical_bytes": 16384,
+                "parameter_storage": false,
+                "shape": [
+                  2048
+                ]
+              },
+              {
+                "logical_bytes": 2048,
+                "parameter_storage": false,
+                "shape": [
+                  2048,
+                  1
+                ]
+              }
+            ],
+            "unique_nonparameter_saved_storage_bytes": 2657280
+          }
+        },
+        "unigram_row_bytes": {
+          "differentiable_reader_bytes_per_row": 31492,
+          "persistent_tensor_bytes_per_row": 41812,
+          "reader_payload_bytes_per_row": 31536
+        }
+      },
+      "current_hidden_native256_unigram2560": {
+        "fp32_parameter_gradient_adam_bytes": 763321536,
+        "head_embeddings": 544,
+        "native": {
+          "score_with_bias": 1356161,
+          "successor_projection": 655616,
+          "target_input_with_bias": 2629888,
+          "target_output_with_bias": 41120
+        },
+        "readouts": 1642504,
+        "source_pool": 2,
+        "total": 47707596,
+        "unigram": {
+          "score_with_bias": 1970561,
+          "successor_projection": 6556160,
+          "target_input_with_bias": 26298880,
+          "target_output_with_bias": 6556160
+        }
+      },
+      "example_active_rows": {
+        "native": 100000,
+        "persistent_tensor_bytes": 4522400000,
+        "unigram": 100000
+      },
+      "fp32_parameter_gradient_adam_byte_increase": 625623040,
+      "limits": [
+        "FP32 optimizer estimate excludes scalar steps, optimizer workspaces, backbone, and activations.",
+        "Row payload excludes allocator overhead, exposure/prior indexes, autograd metadata, and transient copies.",
+        "Persistent row payload includes the cached FP64 prior and a dense base_rows tensor, including all-zero unigram base rows.",
+        "Sorted pair lookup avoids full-bank sorting; functional union/update/pruning still allocates or copies full table tensors.",
+        "Weighted budget B bounds weighted occupancy, not the number of positive-mask rows.",
+        "Streaming adjoint releases reader graphs, but retains writer graphs and one dense cotangent per distinct source tensor until final VJP.",
+        "Source attention additionally materializes per-layer head logits/probabilities; the summed T*T tensor is not its peak.",
+        "Fixed 128-token source blocks bound source attention; query batches still need an explicit token-length bound."
+      ],
+      "old_hidden_128": {
+        "fp32_parameter_gradient_adam_bytes": 137698496,
+        "head_embeddings": 544,
+        "native": {
+          "score_with_bias": 1356161,
+          "successor_projection": 327808,
+          "target_input_with_bias": 1314944,
+          "target_output_with_bias": 20640
+        },
+        "readouts": 1642504,
+        "source_pool": 2,
+        "total": 8606156,
+        "unigram": {
+          "score_with_bias": 1970561,
+          "successor_projection": 327808,
+          "target_input_with_bias": 1314944,
+          "target_output_with_bias": 330240
+        }
+      },
+      "parameter_increase": 39101440,
+      "persistent_row_components": {
+        "native": {
+          "active_owner_row_count_int64": 24,
+          "base_rows_fp32_including_dense_unigram_zero_base": 640,
+          "cached_prior_fp64": 8,
+          "code_weight_sum_fp32": 4,
+          "mask_fp32": 4,
+          "mixed_code_fp32": 256,
+          "mixed_delta_fp32": 640,
+          "retrieval_owner_row_count_int64": 24,
+          "score_fp32": 4,
+          "two_occurrence_block_ids_int64": 16,
+          "two_occurrence_codes_fp32": 512,
+          "two_occurrence_values_fp32": 1280
+        },
+        "unigram": {
+          "active_owner_row_count_int64": 24,
+          "base_rows_fp32_including_dense_unigram_zero_base": 10240,
+          "cached_prior_fp64": 8,
+          "code_weight_sum_fp32": 4,
+          "mask_fp32": 4,
+          "mixed_code_fp32": 256,
+          "mixed_delta_fp32": 10240,
+          "retrieval_owner_row_count_int64": 24,
+          "score_fp32": 4,
+          "two_occurrence_block_ids_int64": 16,
+          "two_occurrence_codes_fp32": 512,
+          "two_occurrence_values_fp32": 20480
+        }
+      },
+      "row_payloads": {
+        "native": {
+          "differentiable_reader_bytes_per_row": 2692,
+          "persistent_tensor_bytes_per_row": 3412,
+          "reader_payload_bytes_per_row": 2736
+        },
+        "unigram": {
+          "differentiable_reader_bytes_per_row": 31492,
+          "persistent_tensor_bytes_per_row": 41812,
+          "reader_payload_bytes_per_row": 31536
+        }
+      },
+      "schema": "qwen38_scaling_census_v1",
+      "source_block": {
+        "dense_routing_linear_input_bytes": 84148224,
+        "dense_successor_linear_input_bytes": 20979712,
+        "factorized_routing_linear_input_bytes": 5505024,
+        "factorized_successor_linear_input_bytes": 2622464,
+        "native_heads": 16,
+        "source_feature_bytes": 5242880,
+        "summed_attention_bytes": 65536,
+        "tokens": 128
+      },
+      "units": "bytes are binary bytes; MiB = bytes / 1048576"
+    },
+    "exposure_growth": {
+      "schema": "qwen38_exposure_growth_cpu_v1",
+      "python": "3.12.7",
+      "numpy": "1.26.4",
+      "torch": "2.8.0+cu129",
+      "device": "cpu",
+      "scope": "independent exposure metadata only; no active-row tensors, autograd history, model, prior mmap or GPU timing",
+      "memory_measurement": "tracemalloc during updates; not process RSS or GPU allocation",
+      "complexity": {
+        "record_rewrites": "O(total unique block exposures * log blocks)",
+        "vector_binary_search_merge_work": "additional logarithmic sorted-run search factor",
+        "query": "batch lookup over at most log2(blocks)+1 immutable runs; full active query is not constant work",
+        "checkpoint": "one typed compact snapshot at a boundary, no Python count-record list"
+      },
+      "measurements": [
+        {
+          "blocks": 127,
+          "unique_records_per_block": 1024,
+          "distinct_addresses": 130048,
+          "update_seconds": 0.06776670017279685,
+          "tracemalloc_update_peak_bytes": 4788465,
+          "one_full_active_cpu_query_seconds": 0.009070300031453371,
+          "typed_boundary_export_seconds": 0.014308500103652477,
+          "typed_boundary_restore_seconds": 0.0005924999713897705,
+          "typed_count_tensor_bytes": 2080768,
+          "old_full_history_rebuild_records_lower_bound": 8323072,
+          "index": {
+            "representation": "immutable_cpu_int64_binary_sorted_runs",
+            "distinct_addresses": 130048,
+            "stored_records": 130048,
+            "array_bytes": 2080768,
+            "level_count": 7,
+            "nonempty_runs": 7,
+            "blocks_since_boundary_load": 127,
+            "ingested_records": 130048,
+            "merge_input_records": 657408,
+            "materialized_records": 787456,
+            "query_transfer": "current bank/row vectors to CPU; result counts to scoring device; runs stay on CPU"
+          },
+          "hypothetical_cuda_query_transfer_bytes": {
+            "current_ids_gpu_to_cpu": 1170432,
+            "counts_cpu_to_gpu": 1040384,
+            "historical_runs_transferred": 0
+          },
+          "cuda_measured": false
+        },
+        {
+          "blocks": 255,
+          "unique_records_per_block": 1024,
+          "distinct_addresses": 261120,
+          "update_seconds": 0.1560581000521779,
+          "tracemalloc_update_peak_bytes": 9536290,
+          "one_full_active_cpu_query_seconds": 0.020054099848493934,
+          "typed_boundary_export_seconds": 0.03532469994388521,
+          "typed_boundary_restore_seconds": 0.0013578999787569046,
+          "typed_count_tensor_bytes": 4177920,
+          "old_full_history_rebuild_records_lower_bound": 33423360,
+          "index": {
+            "representation": "immutable_cpu_int64_binary_sorted_runs",
+            "distinct_addresses": 261120,
+            "stored_records": 261120,
+            "array_bytes": 4177920,
+            "level_count": 8,
+            "nonempty_runs": 8,
+            "blocks_since_boundary_load": 255,
+            "ingested_records": 261120,
+            "merge_input_records": 1574912,
+            "materialized_records": 1836032,
+            "query_transfer": "current bank/row vectors to CPU; result counts to scoring device; runs stay on CPU"
+          },
+          "hypothetical_cuda_query_transfer_bytes": {
+            "current_ids_gpu_to_cpu": 2350080,
+            "counts_cpu_to_gpu": 2088960,
+            "historical_runs_transferred": 0
+          },
+          "cuda_measured": false
+        },
+        {
+          "blocks": 511,
+          "unique_records_per_block": 1024,
+          "distinct_addresses": 523264,
+          "update_seconds": 0.3367995999287814,
+          "tracemalloc_update_peak_bytes": 19039644,
+          "one_full_active_cpu_query_seconds": 0.043840899830684066,
+          "typed_boundary_export_seconds": 0.0764544999692589,
+          "typed_boundary_restore_seconds": 0.003208199981600046,
+          "typed_count_tensor_bytes": 8372224,
+          "old_full_history_rebuild_records_lower_bound": 133955584,
+          "index": {
+            "representation": "immutable_cpu_int64_binary_sorted_runs",
+            "distinct_addresses": 523264,
+            "stored_records": 523264,
+            "array_bytes": 8372224,
+            "level_count": 9,
+            "nonempty_runs": 9,
+            "blocks_since_boundary_load": 511,
+            "ingested_records": 523264,
+            "merge_input_records": 3672064,
+            "materialized_records": 4195328,
+            "query_transfer": "current bank/row vectors to CPU; result counts to scoring device; runs stay on CPU"
+          },
+          "hypothetical_cuda_query_transfer_bytes": {
+            "current_ids_gpu_to_cpu": 4709376,
+            "counts_cpu_to_gpu": 4186112,
+            "historical_runs_transferred": 0
+          },
+          "cuda_measured": false
+        },
+        {
+          "blocks": 1023,
+          "unique_records_per_block": 1024,
+          "distinct_addresses": 1047552,
+          "update_seconds": 1.3557281999383122,
+          "tracemalloc_update_peak_bytes": 38045838,
+          "one_full_active_cpu_query_seconds": 0.1646330999210477,
+          "typed_boundary_export_seconds": 0.25358140002936125,
+          "typed_boundary_restore_seconds": 0.009147099917754531,
+          "typed_count_tensor_bytes": 16760832,
+          "old_full_history_rebuild_records_lower_bound": 536346624,
+          "index": {
+            "representation": "immutable_cpu_int64_binary_sorted_runs",
+            "distinct_addresses": 1047552,
+            "stored_records": 1047552,
+            "array_bytes": 16760832,
+            "level_count": 10,
+            "nonempty_runs": 10,
+            "blocks_since_boundary_load": 1023,
+            "ingested_records": 1047552,
+            "merge_input_records": 8390656,
+            "materialized_records": 9438208,
+            "query_transfer": "current bank/row vectors to CPU; result counts to scoring device; runs stay on CPU"
+          },
+          "hypothetical_cuda_query_transfer_bytes": {
+            "current_ids_gpu_to_cpu": 9427968,
+            "counts_cpu_to_gpu": 8380416,
+            "historical_runs_transferred": 0
+          },
+          "cuda_measured": false
+        }
+      ]
+    },
+    "array_prior_summary": {
+      "schema": "qwen38_array_prior_implementation_review_v1",
+      "status": "complete",
+      "owned_source_stable_at": "2026-11-12T21:39:26+08:00",
+      "source_files": {
+        "src/looped_delta_ngram/train/qwen38/array_priors.py": "f2350c2aafefb4322d8c1131aa89e176ffb8793f29336b412193a87b712764af",
+        "src/looped_delta_ngram/train/qwen38/priors.py": "5e0397350012df9c3074ed86fb110af4c945f7caba33323a3c42081ca967ed59",
+        "tests/test_qwen38_array_priors.py": "3ce771419e0d9573a4efa1d4f1c4157b74671322da869e073ca968edef251392",
+        "scripts/benchmark_qwen38_array_priors.py": "12fc3a73174ff0052eac4d17db4bf0ef83fa094a0319235c64496fd05207d50d",
+        "docs/qwen38_array_priors.md": "42382cbb785152e0c9b537f3d654aa95c4bfdb7fe418984758aa2265d78af1ae"
+      },
+      "backend_regions": "import ArrayPriorMapping; preserve/validate ArrayPriorMapping in constructor and partial-source guard; other backend edits belong to other agents",
+      "tests": {
+        "command": "python -m pytest tests/test_qwen38_array_priors.py tests/test_qwen38_priors.py -q --tb=short",
+        "passed": 123,
+        "seconds": 19.16,
+        "new_array_tests": 50
+      },
+      "review_followup": "iter_count_chunks now rechecks closed resource before each next chunk; regression covers close between yields",
+      "benchmarks": {
+        "small": {
+          "receipt_path": "results/qwen38_array_prior_benchmark_20261112/small/benchmark.json",
+          "receipt_sha256": "ed2ee6bf37d7de7b650e9bb08ad9e534e60e0d4e43c44ce9ed8649e1720f24e5",
+          "observed_addresses": 34816,
+          "array_bytes": 557056,
+          "manifest_bytes": 1991,
+          "build_seconds": 0.29249839996919036,
+          "queries_per_second": 3538660.921448849,
+          "analytic_max_absolute_error": 0.0,
+          "tracemalloc_build_peak_bytes": 1503744,
+          "rss_before_bytes": 442576896,
+          "rss_after_build_bytes": 446251008,
+          "rss_after_lookup_bytes": 446976000,
+          "artifact_sha256": "180d71cb71b8c24400f1e82888eafa8e8a9f19e262b1d661b7d595059a5d2ed9",
+          "bounded_builder": {
+            "chunk_events": 4096,
+            "merge_chunk_rows": 1024,
+            "max_buffered_events": 4096,
+            "max_merge_input_records": 2000,
+            "max_live_run_descriptors": 3,
+            "spill_runs": 9,
+            "merge_operations": 8
+          }
+        },
+        "large": {
+          "receipt_path": "results/qwen38_array_prior_benchmark_20261112/large/benchmark.json",
+          "receipt_sha256": "0cdb764116b7f94d4d21887e7e30bb7e09e877f11693cdf2047d6dc9e1667da8",
+          "observed_addresses": 139264,
+          "array_bytes": 2228224,
+          "manifest_bytes": 2002,
+          "build_seconds": 1.023217799840495,
+          "queries_per_second": 2764730.4572059223,
+          "analytic_max_absolute_error": 0.0,
+          "tracemalloc_build_peak_bytes": 2437957,
+          "rss_before_bytes": 440958976,
+          "rss_after_build_bytes": 448008192,
+          "rss_after_lookup_bytes": 450420736,
+          "artifact_sha256": "0ed4139711d9beddbc5d517fc7320d0e1b0fd13e4992dc4ce5fe2f97a6a88b9b",
+          "bounded_builder": {
+            "chunk_events": 4096,
+            "merge_chunk_rows": 1024,
+            "max_buffered_events": 4096,
+            "max_merge_input_records": 2016,
+            "max_live_run_descriptors": 5,
+            "spill_runs": 34,
+            "merge_operations": 33
+          }
+        },
+        "million": {
+          "receipt_path": "results/qwen38_array_prior_benchmark_20261112/million/benchmark.json",
+          "receipt_sha256": "107a283a59434522a4472ab54738076e18f80fb3479471aecbdca7a5d79b310f",
+          "observed_addresses": 1114112,
+          "array_bytes": 17825792,
+          "manifest_bytes": 2041,
+          "build_seconds": 23.91201339988038,
+          "queries_per_second": 903909.91757987,
+          "analytic_max_absolute_error": 0.0,
+          "tracemalloc_build_peak_bytes": 3130261,
+          "rss_before_bytes": 441085952,
+          "rss_after_build_bytes": 449687552,
+          "rss_after_lookup_bytes": 467677184,
+          "artifact_sha256": "745b5bfd715535eb562624a23410be6c9b3b5bba10ddcd11d85bc867504e0392",
+          "bounded_builder": {
+            "chunk_events": 4096,
+            "merge_chunk_rows": 1024,
+            "max_buffered_events": 4096,
+            "max_merge_input_records": 2016,
+            "max_live_run_descriptors": 8,
+            "spill_runs": 272,
+            "merge_operations": 271
+          }
+        }
+      },
+      "evidence_scope": "CPU synthetic recorded addresses only; largest case 65536 synthetic source tokens and 1114112 unique addresses. No real 40M-token corpus/model pass, GPU execution, or constant-RSS claim. RSS includes touched mmap pages; measured traced construction peak stays bounded by configured chunks and validation windows.",
+      "model_loaded": false,
+      "gpu_used": false,
+      "full_corpus_prior_created": false
+    }
+  },
+  "raw_evidence_sha256": {
+    "tmp/qwen38_scaling_cpu_census.json": "1374bb12d22948eb517c65fe7f06d0f14fec03e8e9ebcd5ed063d032626babdb",
+    "tmp/qwen38_exposure_growth_million_cpu_v2_20261112.json": "91b32647ef67c9f1ba8ffd7e1df7f07ddbbd258a744dca6e7e933199a92e42ee",
+    "results/qwen38_array_prior_benchmark_20261112/summary.json": "c10755d11528d097b2dd86c3121190a2eaa7ce5a942ffa082050994f7cde60c9"
+  },
+  "benchmark_reproduction": [
+    "python scripts/benchmark_qwen38_scaling.py --probe --output NEW_CENSUS.json",
+    "python scripts/benchmark_qwen38_exposure_growth.py --blocks 127,255,511,1023 --records-per-block 1024 --out NEW_EXPOSURES.json",
+    "python scripts/benchmark_qwen38_array_priors.py --out NEW_PRIORS --blocks 4096 --block-tokens 16 --chunk-events 4096 --merge-chunk-rows 1024 --queries 65536 --query-batch 4096"
+  ],
+  "limitations": [
+    "CPU component/synthetic evidence only: no full-model weights, actual 40M-token corpus pass, GPU timing/peak memory, quality or multi-rank acceptance.",
+    "Wider add-ons add 39101440 parameters and 596.64 MiB for FP32 parameters/gradients/two Adam moments; this is not total training-memory cost.",
+    "Active native/unigram tensors use 3412/41812 bytes per row in the current representation. Unigram includes a dense zero-base tensor. Reader payloads/cotangents, functional copies, writer history and checkpoint preparation add more.",
+    "Streaming releases reader backbone graphs, not all writer graphs or distinct snapshot cotangents; TBPTT bounds current-window history, not active-row bytes.",
+    "Budget B is weighted occupancy, not a hard positive-row/byte cap. q solving, active frequencies and functional copies still scale with active rows; current query IDs/counts cross CPU/device, though historical runs stay on CPU.",
+    "External merge limits scratch buffers, not artifact disk size, total I/O or OS mmap residency/RSS; million-address synthetic test uses only 65536 source tokens.",
+    "Source attention accumulates layers but still materializes current-layer probabilities; source blocks and query token length need explicit bounds.",
+    "Calibrated native coefficient c, unigram caps, actual priors/data, full-model native drift probes, distributed runtime and generation/cache integration remain required."
+  ],
+  "frozen_v75_source_files_checked": 84,
+  "frozen_v75_source_differences": 0,
+  "gpu_runs_started": false,
+  "source_sha256": {
+    "scripts/benchmark_qwen38_array_priors.py": "12fc3a73174ff0052eac4d17db4bf0ef83fa094a0319235c64496fd05207d50d",
+    "scripts/benchmark_qwen38_exposure_growth.py": "489b3d4da890a023df3abf8abda4c4cce32ce1344f6d203b32bdb4ebfa8629dd",
+    "scripts/benchmark_qwen38_scaling.py": "8078f3f2855edba6216449358080c350f156a7cf78982ab53f5e524fa1ee3c06",
+    "src/looped_delta_ngram/train/qwen38/array_priors.py": "f2350c2aafefb4322d8c1131aa89e176ffb8793f29336b412193a87b712764af",
+    "src/looped_delta_ngram/train/qwen38/backend.py": "69d49cf8c065858964612007760bd6c07c969c26f39536e0deca8bb16d50c117",
+    "src/looped_delta_ngram/train/qwen38/checkpoint.py": "e803aa71473cef61600cb1905c47b4b7a63b40d1ba92ff25e93d01229d5f5012",
+    "src/looped_delta_ngram/train/qwen38/controller.py": "c50729cc8d5b9ce54c45ddd898f108c35db979552bf4567abe8ea5b2718bccf2",
+    "src/looped_delta_ngram/train/qwen38/exposure_index.py": "526f52ede202d7e20de88da0f0657f514c2220a37b572c8630e844deaf134887",
+    "src/looped_delta_ngram/train/qwen38/frequency.py": "d5f29fa0f25fc560f5dc4a0fa806445383278e72db789dfa25cce5a94c551c3c",
+    "src/looped_delta_ngram/train/qwen38/long_stream.py": "4c1b7223499dbf65fd5d951b984d41c0959e6ed4358f1f651406700cd7b31bad",
+    "src/looped_delta_ngram/train/qwen38/online.py": "8052de5e1fcad754dda31f3887893b2e5db76948165cfe532c4d631eb0865a91",
+    "src/looped_delta_ngram/train/qwen38/priors.py": "5e0397350012df9c3074ed86fb110af4c945f7caba33323a3c42081ca967ed59",
+    "src/looped_delta_ngram/train/qwen38/retrieval.py": "6fd523cd8c399253d8dc6f77730488e13ae0561ce636f834b5fbac6038b353ec",
+    "src/looped_delta_ngram/train/qwen38/row_index.py": "3bb7f9e8e67fede5015b9759562d6bff0abf34945641cfdd9dcb8b2a06c48733",
+    "src/looped_delta_ngram/train/qwen38/state.py": "86d378c8c0dbe3aee5c9cfee726fedec8245adae4cd3c161b6112856ba88715a",
+    "src/looped_delta_ngram/train/qwen38/successor.py": "2b95fe7c86195e36ad4cae427ee1e3a99a307da58f6fd31437c6bbfa4212e7cc",
+    "src/looped_delta_ngram/train/qwen38/v75.py": "28c3c60b8114fd1c480bdfe3e75fc93704459749c42de9cc09a70e5f12798e77",
+    "src/looped_delta_ngram/train/qwen38/writer.py": "368b8d595914914d5baf5e7b85f0df167e686c257acda606493828ad6708a245",
+    "tests/test_qwen38_array_priors.py": "3ce771419e0d9573a4efa1d4f1c4157b74671322da869e073ca968edef251392",
+    "tests/test_qwen38_checkpoint_hashing.py": "9d706b1ca5f9f7be4647f93634ea694965603fb6d20e6fdff9040d219f34dd84",
+    "tests/test_qwen38_code_projection.py": "af1f73554ffd693c304a9d7f2c99e2eaf19b3750f7b6c136457e20935865fa52",
+    "tests/test_qwen38_row_index.py": "987674af85b91f109a6ce20f5a08f7642dfa0612d21d022240d17d48ae0cb2ea",
+    "tests/test_qwen38_scalable_frequency.py": "02e67996b791bf3e28ab6322969eb90bcfa065dc774eed121f1b9acd53915a2a",
+    "tests/test_qwen38_scaling_benchmark.py": "f23e71f30655e59d6e05a9999e1ad366ecb17a4bee13ce054c99c53ed3bdb34b",
+    "tests/test_qwen38_successor_writer.py": "f5738d617ba2bc098da9a76b444f85f3524cf6f7e034db2a04404ed047cbf75c",
+    "tests/test_qwen38_v75_integration.py": "932a30121e7f24c504b3ed210b69c50ae5c6edd4c4e3e894d107a878fcd93245"
+  },
+  "document_sha256": {
+    "README.md": "f20eda85bc850f9408fb2fd9e16043091455e6556af2c6589bc664a5406959e7",
+    "docs/qwen38_array_priors.md": "42382cbb785152e0c9b537f3d654aa95c4bfdb7fe418984758aa2265d78af1ae",
+    "docs/qwen38_training.md": "3b875ebc7dad28355d78eb6242a6b52a2f0ab78b75df202e426d4f694ba150a5",
+    "docs/qwen38_v75_correspondence.md": "e3337f24f12aa4691b82469e1638bf8579902d40a8d754f7b2d57dccc7b9820a"
+  }
+}

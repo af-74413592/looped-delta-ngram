@@ -6,19 +6,19 @@ The native model still requires its own weights, tokenizer, attention
 calibration, corpus priors and calibrated cap values. CPU fixtures establish
 component behavior; they are not full-model training or quality evidence.
 
-The [validation receipt](validation/qwen38_v75_long_stream_review.json) records
-1761 passing full-suite tests and one optional historical-tokenizer skip,
-plus a subsequently added passing test of the complete V7.5 backend inside
-the persistent long-stream session. That CPU test restores the next update's
-parameters, AdamW, all five owners' memory fields and RNG exactly. All 84
-published V7.5 source hashes remain unchanged.
+The [original integration receipt](validation/qwen38_v75_long_stream_review.json)
+records the preceding implementation. The current method widens the MLPs,
+requires a native state cap and removes the direct-target bypass. It also
+uses array-based frequencies and factorized writer projections. The current
+[width and scaling review](validation/qwen38_native_widths_scaling_review.json)
+records its validation. All 84 published V7.5 source files remain separate.
 
 ## V7.5 correspondence and native adaptations
 
 | Part | Implemented method | Explicit Qwen3.8 adaptation |
 | --- | --- | --- |
 | Source features | `[H, R4, p_forward, p_backward]` plus a learned 32-wide head embedding; two trainable attention-pool scalars | H is 2560 wide. Capture actual normalized, post-RoPE Q/K at softmax attention sites; exclude GDN layers explicitly. Bind a native full-position baseline to the capture identity. |
-| Target | 128-wide SiLU hidden layer, small output initialization, smooth tanh target cap | 160-wide complete native target, 2560-wide zero-base unigram target. Native cap coordinates and per-event radii are explicit. |
+| Target | Two-layer SiLU MLP, small output initialization; next-token feature enters before SiLU | Native row 160 uses hidden 256 and an uncapped complete target followed by mandatory state projection. Unigram row 2560 uses hidden 2560 and a smooth tanh target cap. Score heads remain 128 because they output a scalar. |
 | Next token | `first_input_then_output`: E[next] on first active-row write, U[next] thereafter; first-write bit; zero-initialized projection into target hidden layer | Native counts belong to physical PLE buckets, unigram counts to token IDs. Same-block events use pre-block counts. No query/answer lookup or next-block lookahead. |
 | Score | Four source features + head embedding + detached old row + target-minus-old + log1p count | Native old row is T0+delta; unigram old row is zero-base state. The score's target path remains differentiable. |
 | Online update | One averaged update per touched row/block, fixed alpha=.99; independent budget m | Native uses complete-row EMA around frozen T0, without zero-base bias correction. Unigram uses the V7.5 bias-corrected rule. Native physical collisions are averaged; there is no exact-key collision replacement. |
@@ -43,28 +43,37 @@ parallel partitions and recomputation fail explicitly. Supported QSA boolean
 masks remain part of the captured attention. Calibration must use this same
 capture and source framing.
 
-## Optional extensions, not the original V7.5 baseline
+## Widths and cap policy
 
-`successor_mode="v75_hidden"` is the correspondence baseline. The separate
-`wide_residual` variant maps the 2561-wide next-token feature directly into
-the 2560-wide unigram target before its cap, bypassing the 128-wide hidden
-layer. It starts at zero and has its own contract identity. This option
-addresses the proposed rank bottleneck; no quality improvement is claimed.
+The correspondence follows the two-layer MLP structure, not the 8B hidden
+width. Native target hidden width is 256 for row 160; unigram target hidden
+width is 2560 for row 2560. Thus the last linear layer can have full row rank.
+This removes the architectural narrow-output subspace; it does not guarantee
+that training learns every possible direction or that arbitrary targets are
+reachable for every source input. No direct-target bypass remains. The raw
+E/U-next observation and first-write bit still enter through the zero-initialized
+hidden projection before SiLU. Widening both target heads, including their
+next-token projections, adds 39,101,440 parameters over the preceding 128-wide
+implementation, rather than counting only the unigram input matrix.
 
-`StateCapPolicy` independently enables a hard radial projection after event
-averaging and EMA. Native `StateCapConfig("native_relative", c)` enforces
-`norm(delta) <= c * norm(effective frozen T0)`. A zero-base unigram instead
-needs an explicit absolute radius. This is distinct from capping a target:
-the native first update is still .01 of the target offset before the state
-projection. Enabling state caps does not automatically increase target scale
-or replace the alpha=.99 recurrence.
+The main method requires a hard radial projection after native event
+averaging and EMA. `StateCapConfig("native_relative", c)` enforces
+`norm(delta) <= c * norm(effective frozen T0)`. The zero-base unigram instead
+uses its target cap and bias-corrected convex update, without a state cap.
+The unchanged 8B method has that same zero-base reasoning. This is distinct
+from capping a native target: the native first update is still .01 of the
+target offset before the state projection. The native target is now uncapped,
+so it can learn an offset large enough for a strong single write while
+accumulated state remains bounded. This does not automatically set a large
+initial target or replace alpha=.99. The coefficient c and fixed per-row
+unigram target caps require calibration.
 
-When slots are enabled, the same optional state bound also projects their
-stored occurrence residuals after block averaging. Otherwise routing could
-select an unbounded occurrence despite a bounded mixed row. The default
-`none` policy preserves the original raw-occurrence arithmetic. Counts,
-exposures, masks and routing codes are not rescaled by this projection.
-These row bounds do not establish downstream representation-drift acceptance.
+The same native state bound also projects the slots' stored occurrence
+residuals after block averaging. Otherwise routing could select an unbounded
+occurrence despite a bounded mixed row. The unigram path preserves its capped
+raw-occurrence arithmetic. Counts, exposures, masks and routing codes are not
+rescaled by this projection. These row bounds do not establish downstream
+representation-drift acceptance.
 
 ## Long streams and kappa=1024
 
@@ -99,6 +108,68 @@ history before modifying parameters. Old empty-memory `TrainingSession`
 checkpoints retain their original schema. No mid-window autograd graph is
 serialized. Distributed/native-cache and full-model CUDA recovery still need
 their own validation.
+
+## Scaling changes and measured boundaries
+
+Three repeated Python growth costs have been removed from the production
+path. Independent exposure counts live in immutable binary-leveled sorted
+arrays, merging only the necessary levels on a write. Online rows cache their
+FP64 p0; only newly created rows use a batch prior lookup, including rebirth.
+Corpus priors use [bounded external merging and four mmap arrays](qwen38_array_priors.md),
+with no corpus-sized dictionary or JSON list. Legacy dictionary artifacts
+remain limited to 100,000 addresses for compatibility fixtures.
+
+Sorted `(owner,row)` lookups use exact int64 binary search, without flattening
+two integers into a lossy key or sorting the active table at every read.
+Active-state and occurrence pruning share the same mask. Long-stream steps
+validate only the current window; restoring a checkpoint validates prior
+windows once. Typed exposure snapshots replace per-count Python records,
+and checkpoint tensor hashing feeds bounded memoryview slices instead of one
+large temporary byte string. These changes preserve independent block DF,
+prune/rebirth history and completed-boundary continuation semantics.
+
+Routing code projects shared token features before gathering native-head
+events. Native E/U-next projections similarly operate once per token for each
+choice, then select using each physical row's pre-block count. This retains
+the same target/routing computation and gradients without saving sixteen
+copies of the wide token input. EBAP attention already accumulates layers
+into one running sum; it does not retain all layers' probability tensors.
+
+The CPU scale checks record these concrete quantities:
+
+| Measurement | Result | Scope |
+| --- | --- | --- |
+| Wider add-on parameters | 47,707,596 total, +39,101,440 over hidden 128 | Counts both MLP layers and E/U-next projections |
+| FP32 parameters, gradients and two Adam tensors | 727.96 MiB total, +596.64 MiB | Excludes backbone, activation/optimizer temporaries and allocator overhead |
+| Native code plus successor saved input/storage reduction | 92.47 MiB per 128-token, 16-head block | CPU autograd saved-tensor probe; not a GPU peak reduction measurement |
+| Exposure history, 1,023 blocks of 1,024 fresh addresses | 1,047,552 addresses, 16,760,832 typed bytes; 9,438,208 cumulative record materializations | Old whole-history rebuild lower bound 536,346,624 records; this is metadata work, not end-to-end throughput |
+| External prior, 1,114,112 distinct addresses | 17,825,792 array bytes; 23.91 s build; about 904,000 lookup queries/s; exact synthetic counts | 65,536 synthetic tokens, no native model; fixed 4,096-event buffer; traced construction peak 3,130,261 bytes |
+
+The prior benchmark's process RSS grew from 441.1 MB to 449.7 MB after build
+and 467.7 MB after touching mmap pages in lookup. Bounded construction buffers
+do not promise constant resident memory. Disk space and merge I/O grow with
+the artifact. Neither this test nor the exposure benchmark processes the
+actual 40M-token corpus or measures CUDA transfers.
+
+Reader streaming backward releases each query's backbone graph, while
+preserving writer graphs and dense cotangents until the current window's final
+VJP. TBPTT bounds the number of write blocks per graph, not active-row bytes.
+Current persistent tensors cost 3,412 bytes per native row and 41,812 per
+unigram row, including K=2 slots/codes and the cached prior. Thus 100,000 active
+unigram rows alone occupy 3.894 GiB before reader payloads, cotangents, state
+copies or the backbone. The implementation still stores a dense zero base for
+unigram. Functional updates, reader snapshots and checkpoint preparation can
+temporarily hold additional copies of the active tensors.
+
+The weighted budget B constrains weighted occupancy, not a hard count or byte
+limit. Each q solve and frequency refresh still scans active rows; exposure
+lookup moves current IDs/counts between CPU and the scoring device. Without
+native GPU profiling, it is not established that these costs are always small
+relative to a full forward. Query token lengths, write-window length and
+active-state size need explicit limits before full-model training. The
+[validation receipt](validation/qwen38_native_widths_scaling_review.json)
+retains benchmark details and regression results; no full-model peak-memory,
+throughput or quality acceptance is claimed.
 
 ## Separate 8B diagnostic
 

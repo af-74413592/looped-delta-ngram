@@ -1,4 +1,4 @@
-"""V7.5-like successor migration and explicit WIDE extension; CPU only.
+"""V7.5-like successor inputs through the Qwen3.8 two-layer MLP; CPU only.
 
 The real 2560/160 widths are retained, with small feature/hidden dimensions.
 These checks do not claim exact-key addressing or full-model equivalence to
@@ -17,7 +17,7 @@ from looped_delta_ngram.train.qwen38.memory import Qwen38TrainingMemory
 from looped_delta_ngram.train.qwen38.native_capture import NativeBaseObservation
 from looped_delta_ngram.train.qwen38.state import ActiveRowBank
 from looped_delta_ngram.train.qwen38.successor import (
-    SourceSuccessorObservation, SuccessorConfig, event_successor_features,
+    SourceSuccessorObservation, SuccessorConfig, event_successor_features, project_headed_successors,
 )
 from looped_delta_ngram.train.qwen38.writer import BankWriterConfig, TwoBankWriter, WriterFeatures
 
@@ -105,7 +105,7 @@ def test_successors_never_cross_templates_mask_gaps_or_lane_boundaries():
     assert observation.source_mask.any()
 
 
-@pytest.mark.parametrize("mode", ["v75_hidden", "wide_residual"])
+@pytest.mark.parametrize("mode", ["v75_hidden"])
 def test_zero_projection_preserves_old_writer_function_rng_and_parameter_ownership(mode):
     torch.manual_seed(491)
     old = writer("none")
@@ -140,30 +140,69 @@ def test_bank_specific_preblock_counts_and_same_block_bucket_collisions_are_expl
     captures = {}
     def capture(name):
         def hook(m, args):
-            captures[name] = args[0].detach().clone()
+            captures.setdefault(name, []).append(args[0].detach().clone())
         return hook
+    with torch.no_grad():
+        module.native.successor_projection.weight.normal_(std=.003)
+    selected = {}
+    def native_input(m, args, kwargs):
+        selected["hidden"] = kwargs["successor_hidden"].detach().clone()
     handles = [getattr(module, bank).successor_projection.register_forward_pre_hook(capture(bank))
                for bank in ("native", "unigram")]
+    handles.append(module.native.register_forward_pre_hook(native_input, with_kwargs=True))
     try:
         call(module, item, memory=memory)
     finally:
         for handle in handles:
             handle.remove()
-    native_extra = captures["native"].reshape(4, 16, 2561)
+    b, t, _ = observation.write_mask[..., None].expand(1, 4, 16).nonzero().unbind(1)
+    counts = torch.zeros(4, 16, dtype=torch.long)
+    counts[:, 0] = 3
+    native_extra = event_successor_features(source, b, t, counts.flatten()).reshape(4, 16, 2561)
+    torch.testing.assert_close(selected["hidden"], F.linear(native_extra.flatten(0, 1),
+        module.native.successor_projection.weight), rtol=3e-5, atol=3e-6)
+    assert len(captures["native"]) == 2
+    assert all(value.shape == (1, 4, 2561) for value in captures["native"])
     # Bucket row 1 is repeated even though current token 0 has never been seen.
     assert native_extra[:, 0, -1].tolist() == [0, 0, 0, 0]
     torch.testing.assert_close(native_extra[0, 0, :-1], source.output_embeddings[0, 1])
     # The untouched second native head still has first-write input features.
     assert native_extra[:, 1, -1].tolist() == [1, 1, 1, 0]
     # Repeated token 0 at t=0 and t=2 uses the SAME pre-block first-write count.
-    assert captures["unigram"][:, -1].tolist() == [1, 0, 1, 0]
-    torch.testing.assert_close(captures["unigram"][1, :-1], source.output_embeddings[0, 2])
+    assert captures["unigram"][0][:, -1].tolist() == [1, 0, 1, 0]
+    torch.testing.assert_close(captures["unigram"][0][1, :-1], source.output_embeddings[0, 2])
     assert native.counts.tolist() == [3] and unigram.counts.tolist() == [2]
     assert ids.tolist() == [[0, 1, 0, 3]]
     contract = module.contract()["successor"]
     assert "physical" in contract["native_count_namespace"]
     assert "token ID" in contract["unigram_count_namespace"]
     assert not contract["exact_v75_isomorphism"]
+
+
+def test_headed_successor_factorization_matches_dense_gradients_without_saving_repeated_raw_inputs():
+    torch.manual_seed(81)
+    mask = torch.tensor([[False, True, True, True, False, True, True],
+                         [False, True, True, True, True, True, False]])
+    observation = SourceSuccessorObservation(torch.randn(2, 7, 2560), torch.randn(2, 7, 2560), mask)
+    b, t, _ = mask[..., None].expand(2, 7, 16).nonzero().unbind(1)
+    counts = torch.arange(len(b)) % 3
+    projection = torch.nn.Linear(2561, 256, bias=False)
+    reference = copy.deepcopy(projection)
+    saved = []
+    def pack(value):
+        saved.append((tuple(value.shape), value.numel()))
+        return value
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda value: value):
+        actual = project_headed_successors(observation, projection, b, t, counts)
+    expected = reference(event_successor_features(observation, b, t, counts))
+    torch.testing.assert_close(actual, expected, rtol=3e-5, atol=3e-6)
+    cotangent = torch.randn_like(actual)
+    (actual * cotangent).sum().backward()
+    (expected * cotangent).sum().backward()
+    torch.testing.assert_close(projection.weight.grad, reference.weight.grad, rtol=5e-4, atol=3e-5)
+    raw_saved = [size for shape, size in saved if len(shape) == 2 and shape[-1] == 2561]
+    assert raw_saved == [2 * 7 * 2561, 2 * 7 * 2561]
+    assert sum(raw_saved) < len(b) * 2561
 
 
 def test_hidden_successor_enters_before_silu_and_only_changes_score_via_capped_target():
@@ -209,38 +248,47 @@ def test_hidden_successor_enters_before_silu_and_only_changes_score_via_capped_t
                                    rtol=3e-4, atol=3e-7)
 
 
-def test_wide_unigram_bypasses_hidden_rank_and_preserves_native_hidden_successor():
-    module = writer("wide_residual", hidden=2)
+def test_wider_hidden_generates_independent_directions_through_the_mlp_without_bypass():
+    module = writer("v75_hidden", hidden=6)
     item = fixture(tokens=((0, 1, 2, 3, 4, 5),))
     ids, observation, features, _, _ = item
     inputs = torch.zeros(1, 6, 2560, requires_grad=True)
     outputs = torch.zeros_like(inputs, requires_grad=True)
     with torch.no_grad():
         inputs[0, 1:6, :5] = torch.eye(5)
+        module.unigram.target[0].weight.zero_()
+        module.unigram.target[0].bias.zero_()
         module.unigram.target[-1].weight.zero_()
         module.unigram.target[-1].bias.zero_()
+        module.unigram.target[-1].weight[:5, :5] = torch.eye(5)
         module.unigram.successor_projection.weight[:5, :5] = torch.eye(5)
     source = SourceSuccessorObservation(inputs, outputs, observation.write_mask)
     item = (ids, observation, features, source, item[-1])
     events = call(module, item)
-    torch.testing.assert_close(events.unigram.targets[:5, :5], torch.eye(5), rtol=0, atol=0)
-    assert torch.linalg.matrix_rank(events.unigram.targets[:5]) == 5 > module.unigram.config.hidden_dim
+    torch.testing.assert_close(events.unigram.targets[:5, :5], F.silu(torch.eye(5)), rtol=0, atol=0)
+    assert torch.linalg.matrix_rank(events.unigram.targets[:5]) == 5
     assert module.native.successor_path == "hidden"
-    assert module.native.successor_projection.weight.shape == (2, 2561)
-    assert module.unigram.successor_projection.weight.shape == (2560, 2561)
+    assert module.unigram.successor_path == "hidden"
+    assert module.native.successor_projection.weight.shape == (6, 2561)
+    assert module.unigram.successor_projection.weight.shape == (6, 2561)
     (events.unigram.targets.sum() + events.native.targets.sum()).backward()
     assert module.unigram.successor_projection.weight.grad.count_nonzero() > 0
     assert module.native.successor_projection.weight.grad.count_nonzero() > 0
     assert inputs.grad is None and outputs.grad is None
     assert events.unigram.targets[-1].count_nonzero() == 0
-    assert module.contract()["successor"]["wide_is_optional_extension"]
+    assert not module.contract()["successor"]["direct_target_bypass"]
+    with pytest.raises(ValueError, match="widen the MLP"):
+        SuccessorConfig("wide_residual")
 
 
-def test_wide_branch_is_added_before_cap_and_score_not_after_them():
-    module = writer("wide_residual", cap="complete_target", cap_shape="tanh", hidden=2)
+def test_successor_passes_hidden_nonlinearity_then_target_cap_and_score():
+    module = writer("v75_hidden", cap="complete_target", cap_shape="tanh", hidden=2)
     item = fixture(tokens=((0, 1),))
     with torch.no_grad():
+        module.unigram.target[0].weight.zero_()
+        module.unigram.target[0].bias.zero_()
         module.unigram.target[-1].weight.zero_()
+        module.unigram.target[-1].weight[0, 0] = 1.
         module.unigram.target[-1].bias.zero_()
         module.unigram.successor_projection.weight[0, -1] = 2.
         module.unigram.score[0].weight.zero_()
@@ -252,7 +300,7 @@ def test_wide_branch_is_added_before_cap_and_score_not_after_them():
         module.unigram.score[-1].weight[0, 0] = 1.
         module.unigram.score[-1].bias.zero_()
     events = call(module, item, native_caps=torch.ones(32), unigram_caps=torch.ones(2))
-    expected = torch.tanh(torch.tensor(2.))
+    expected = torch.tanh(F.silu(torch.tensor(2.)))
     torch.testing.assert_close(events.unigram.targets[0, 0], expected)
     torch.testing.assert_close(events.unigram.scores[0], F.silu(expected))
     assert events.unigram.targets[1].count_nonzero() == 0
@@ -306,17 +354,17 @@ def test_both_bank_event_features_include_learned_head_and_preserve_feature_grad
 
 
 def test_contract_identity_covers_successor_cap_shape_and_unigram_head_choices():
-    choices = [writer("none"), writer("v75_hidden"), writer("wide_residual"),
+    choices = [writer("none"), writer("v75_hidden"), writer("v75_hidden", hidden=6),
                writer("v75_hidden", cap_shape="tanh"), writer("v75_hidden", uni_head=0)]
     assert len({model.contract_sha256 for model in choices}) == len(choices)
-    assert len({SuccessorConfig(mode).sha256 for mode in ("none", "v75_hidden", "wide_residual")}) == 3
+    assert len({SuccessorConfig(mode).sha256 for mode in ("none", "v75_hidden")}) == 2
     with pytest.raises(FrozenInstanceError):
-        SuccessorConfig().mode = "wide_residual"
+        SuccessorConfig().mode = "v75_hidden"
     legacy = choices[-1]
     assert legacy.unigram_head_embedding is None and legacy.unigram.head_dim == 0
 
 
-@pytest.mark.parametrize("mode", ["v75_hidden", "wide_residual"])
+@pytest.mark.parametrize("mode", ["v75_hidden"])
 def test_missing_or_mismatched_source_observation_fails_and_empty_write_is_valid(mode):
     module, item = writer(mode), fixture()
     with pytest.raises(ValueError, match="source_mask"):

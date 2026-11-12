@@ -23,6 +23,7 @@ from .adjoint import MultiTensorAdjointBridge
 from .native_bridge import NativeSourceEncoder, NativeSourceObservation, build_native_read_batch
 from .online import OnlineMemory, OnlinePolicy
 from .priors import SparsePriorMapping
+from .array_priors import ArrayPriorMapping
 from .schedule import QueryResult, _tokens
 from .writer import TwoBankWriter
 from .source_observer import V75SourceObservation, V75SourceObserver
@@ -174,7 +175,7 @@ class NativeTrainingBackend:
         self.adapter, self.writer, self.feature_producer = adapter, writer, feature_producer
         self.encoder = NativeSourceEncoder(adapter, output_layer)
         self.policy, self.framing, self.bridge = policy, framing, bridge
-        if isinstance(prior_probabilities, SparsePriorMapping):
+        if isinstance(prior_probabilities, (ArrayPriorMapping, SparsePriorMapping)):
             # This namespace can contain hundreds of millions of rows. Its
             # validated immutable lookup includes unseen rows without enumeration.
             contract = prior_probabilities.artifact.contract
@@ -265,7 +266,7 @@ class NativeTrainingBackend:
 
     def _source_frame(self, state, tokens):
         f = self.framing
-        if (isinstance(self.priors, SparsePriorMapping) and len(tokens) < 128
+        if (isinstance(self.priors, (ArrayPriorMapping, SparsePriorMapping)) and len(tokens) < 128
                 and self.priors.artifact.contract.tail_policy == "reject"):
             raise ValueError("prior artifact rejects partial source blocks")
         history = state.source_history
@@ -337,8 +338,9 @@ class NativeTrainingBackend:
                 state.memory.memory, owner_ids=observation.owner_ids, successor=successor, **caps)
             codes = None
             if self.read_scope is not None:
-                codes = {"native": self.read_scope.native_gate.encode(self.writer.native_event_features(features, base)),
-                         "unigram": self.read_scope.unigram_gate.encode(self.writer.unigram_event_features(features, base))}
+                codes = {name: getattr(self.read_scope, name + "_gate").encode_events(
+                    *self.writer.event_code_inputs(features, base, bank=name))
+                    for name in ("native", "unigram")}
             controller = state.memory.controllers.get((state.owner_id, self.policy.populations[0].name))
             index = controller.ledger.block_count if controller is not None else 0
             memory = state.memory.apply_block(events, block_indices={state.owner_id: index},

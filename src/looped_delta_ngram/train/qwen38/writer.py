@@ -21,7 +21,8 @@ from ...memory.next_token import zero_projection
 from ...memory.v4 import smooth_target_cap
 from .memory import NATIVE_ROW_WIDTH, UNIGRAM_ROW_WIDTH, Qwen38TrainingMemory
 from .native_capture import NativeBaseObservation
-from .successor import SuccessorConfig, SourceSuccessorObservation, event_successor_features
+from .successor import (SuccessorConfig, SourceSuccessorObservation, event_successor_features,
+                        project_headed_successors)
 
 
 def _positive_int(name, value):
@@ -197,9 +198,9 @@ class _BankHead(nn.Module):
         self.successor_path = "none"
 
     def configure_successor(self, path, embedding_width):
-        if path not in ("hidden", "wide_residual") or self.successor_projection is not None:
+        if path != "hidden" or self.successor_projection is not None:
             raise ValueError("successor projection must be configured exactly once")
-        width = self.config.hidden_dim if path == "hidden" else self.width
+        width = self.config.hidden_dim
         # Reuse V7.5's zero-projection helper, including its preservation of the
         # caller's RNG and the existing writer function at attachment.
         self.successor_projection = zero_projection(embedding_width, width,
@@ -207,21 +208,24 @@ class _BankHead(nn.Module):
         self.successor_path = path
 
     def forward(self, features, batch, token, head_features, base, old_delta, counts, caps,
-                successor_features=None):
+                successor_features=None, successor_hidden=None):
         f = self.feature_dim
         first = self.target[0]
         shared = F.linear(features, first.weight[:, :f], first.bias)
         h = shared[batch, token] + F.linear(head_features, first.weight[:, f:])
         if self.successor_projection is None:
-            if successor_features is not None:
+            if successor_features is not None or successor_hidden is not None:
                 raise ValueError("successor features require an explicitly enabled projection")
+        elif successor_hidden is not None:
+            if (successor_features is not None or successor_hidden.shape != (len(batch), self.config.hidden_dim)
+                    or successor_hidden.dtype != torch.float32 or successor_hidden.device != h.device):
+                raise ValueError("preprojected successors must align with the target hidden states")
+            h = h + successor_hidden
         elif successor_features is None:
             raise ValueError("enabled successor projection requires source observations")
         elif self.successor_path == "hidden":
             h = h + self.successor_projection(successor_features)
         target = self.target[2](self.target[1](h)).float()
-        if self.successor_path == "wide_residual":
-            target = target + self.successor_projection(successor_features)
         mode = self.config.cap_mode
         if mode == "none":
             if caps is not None:
@@ -282,8 +286,7 @@ class TwoBankWriter(nn.Module):
             nn.init.normal_(self.unigram_head_embedding.weight, std=.02)
         if successor.mode != "none":
             self.native.configure_successor("hidden", successor.embedding_width)
-            self.unigram.configure_successor("hidden" if successor.mode == "v75_hidden" else "wide_residual",
-                                             successor.embedding_width)
+            self.unigram.configure_successor("hidden", successor.embedding_width)
 
     def contract(self):
         return {"schema": "qwen38_two_bank_complete_target_writer_v1", "feature_dim": self.feature_dim,
@@ -328,6 +331,19 @@ class TwoBankWriter(nn.Module):
         b, t = self._feature_indices(features, observation, headed=False)
         head = self._unigram_heads(b, features.values)
         return torch.cat((features.values[b, t], head), -1)
+
+    def event_code_inputs(self, features: WriterFeatures, observation: NativeBaseObservation,
+                          *, bank: str):
+        """Factorized code inputs without repeating the wide features per head."""
+        if bank == "native":
+            b, t, h = self._feature_indices(features, observation, headed=True)
+            head = self.head_embedding(h)
+        elif bank == "unigram":
+            b, t = self._feature_indices(features, observation, headed=False)
+            head = self._unigram_heads(b, features.values)
+        else:
+            raise ValueError("unknown bank for routing features")
+        return features.values, b, t, head
 
     def _unigram_heads(self, batch: Tensor, reference: Tensor) -> Tensor:
         return (reference.new_empty((len(batch), 0)) if self.unigram_head_embedding is None else
@@ -380,9 +396,10 @@ class TwoBankWriter(nn.Module):
         native_rows, native_owners = observation.physical_rows[b, t, h], owner_ids[b]
         base = observation.base_rows[b, t, h]
         old = memory.native.lookup(native_owners, native_rows)
-        extra = None if successor is None else event_successor_features(successor, b, t, old.counts)
+        extra_hidden = (None if successor is None else
+                        project_headed_successors(successor, self.native.successor_projection, b, t, old.counts))
         targets, scores = self.native(features.values, b, t, self.head_embedding(h), base,
-                                      old.delta, old.counts, native_caps, extra)
+                                      old.delta, old.counts, native_caps, successor_hidden=extra_hidden)
         native_events = BankWriteEvents("native", native_owners, native_rows, targets, scores, base)
         indices = observation.write_mask.nonzero()
         b, t = indices.unbind(1)

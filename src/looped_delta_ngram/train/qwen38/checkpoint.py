@@ -155,7 +155,15 @@ def _content_sha256(value) -> str:
         if isinstance(item, Tensor):
             frame(b"tensor")
             visit(_tensor_spec(item))
-            frame(b"bytes", item.detach().cpu().contiguous().reshape(-1).view(torch.uint8).numpy().tobytes())
+            # Preserve the existing byte-framed digest without allocating a
+            # second tensor-sized Python bytes object (potentially GiB for
+            # occurrence rows). CPU/contiguous conversion may still copy the
+            # tensor itself; save/restore snapshots are not constant-memory.
+            data = memoryview(item.detach().cpu().contiguous().reshape(-1).view(torch.uint8).numpy())
+            digest.update(b"bytes")
+            digest.update(struct.pack("!Q", len(data)))
+            for start in range(0, len(data), 1024 * 1024):
+                digest.update(data[start:start + 1024 * 1024])
         elif isinstance(item, dict):
             frame(b"dict", str(len(item)).encode("ascii"))
             for key in sorted(item, key=lambda key: (type(key).__name__, str(key))):

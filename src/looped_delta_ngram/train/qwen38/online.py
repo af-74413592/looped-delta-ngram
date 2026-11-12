@@ -77,6 +77,7 @@ class ScoredBank:
     rows: ActiveRowBank
     scores: Tensor
     masks: Tensor
+    priors: Tensor | None = None  # Frozen FP64 p0, bound by OnlineMemory.policy identity.
 
     def __post_init__(self):
         if not isinstance(self.rows, ActiveRowBank):
@@ -89,15 +90,46 @@ class ScoredBank:
                 raise ValueError(f"{name} must be finite FP32 [active rows] on the bank device")
         if bool(((self.masks.detach() < 0) | (self.masks.detach() > 1)).any()):
             raise ValueError("masks must lie in [0,1]")
+        if self.priors is not None:
+            if (not isinstance(self.priors, Tensor) or self.priors.layout != torch.strided
+                    or self.priors.dtype != torch.float64 or self.priors.shape != (len(self.rows),)
+                    or self.priors.device != self.rows.device or self.priors.requires_grad
+                    or not bool((torch.isfinite(self.priors) & (self.priors >= 0) & (self.priors <= 1)).all())):
+                raise ValueError("cached priors must be frozen finite FP64 block probabilities aligned with rows")
 
     def read_mask(self, owners, rows):
         return _read_mask(self.rows, self.masks, owners, rows)
 
     def prune(self, keep):
-        return ScoredBank(self.rows.prune(keep), self.scores[keep], self.masks[keep])
+        return ScoredBank(self.rows.prune(keep), self.scores[keep], self.masks[keep],
+                          None if self.priors is None else self.priors[keep])
 
 
-def _merge_metadata(old: ScoredBank, rows: ActiveRowBank, events: BankWriteEvents) -> ScoredBank:
+def _lookup_new_priors(prior_probabilities, bank, row_ids):
+    if not len(row_ids):
+        return torch.empty(0, dtype=torch.float64, device=row_ids.device)
+    lookup = getattr(prior_probabilities, "lookup_batch", None)
+    if callable(lookup):
+        banks = torch.full_like(row_ids, 0 if bank == "native" else 1, dtype=torch.int8)
+        result = lookup(banks, row_ids)
+        if (not isinstance(result, Tensor) or result.layout != torch.strided or result.shape != row_ids.shape
+                or result.dtype != torch.float64 or result.device != row_ids.device or result.requires_grad
+                or not bool((torch.isfinite(result) & (result >= 0) & (result <= 1)).all())):
+            raise ValueError("batched priors must return frozen finite FP64 probabilities on the query device")
+        return result
+    # Small-fixture/legacy mappings only. Existing active rows are cached;
+    # even this compatibility path never revisits their Python address keys.
+    try:
+        values = [prior_probabilities[(bank, row)] for row in row_ids.tolist()]
+        if any(type(p) not in (int, float) or not math.isfinite(p) or not 0 <= p <= 1 for p in values):
+            raise ValueError("invalid probability")
+        return torch.tensor(values, dtype=torch.float64, device=row_ids.device)
+    except (KeyError, TypeError, ValueError, OverflowError) as error:
+        raise ValueError("priors must provide every complete candidate address") from error
+
+
+def _merge_metadata(old: ScoredBank, rows: ActiveRowBank, events: BankWriteEvents,
+                    prior_probabilities) -> ScoredBank:
     old_positions = rows._positions(old.rows._keys())
     scores = rows.delta.new_zeros(len(rows)).index_copy(0, old_positions, old.scores)
     masks = rows.delta.new_ones(len(rows)).index_copy(0, old_positions, old.masks)
@@ -107,7 +139,19 @@ def _merge_metadata(old: ScoredBank, rows: ActiveRowBank, events: BankWriteEvent
         count = torch.bincount(inverse, minlength=len(unique))
         means = events.scores.new_zeros(len(unique)).index_add(0, inverse, events.scores) / count
         scores = scores.index_copy(0, rows._positions(unique), means)
-    return ScoredBank(rows, scores, masks)
+    if old.priors is None:
+        # A manually constructed legacy fixture has not bound its priors yet.
+        # New production states start with an empty typed cache instead.
+        priors = _lookup_new_priors(prior_probabilities, events.bank, rows.row_ids)
+    else:
+        priors = torch.zeros(len(rows), dtype=torch.float64, device=rows.device)
+        priors = priors.index_copy(0, old_positions, old.priors)
+        fresh = torch.ones(len(rows), dtype=torch.bool, device=rows.device)
+        fresh[old_positions] = False
+        positions = fresh.nonzero().flatten()
+        priors = priors.index_copy(0, positions,
+            _lookup_new_priors(prior_probabilities, events.bank, rows.row_ids[positions]))
+    return ScoredBank(rows, scores, masks, priors)
 
 
 @dataclass(frozen=True)
@@ -184,14 +228,15 @@ class OnlineMemory:
                     or controller.budget != pop.budget
                     or controller.ledger.contract_sha256 != self.policy.frequency_contract_sha256
                     or controller.ledger.kappa != self.policy.kappa
-                    or any(bank not in pop.banks for bank, _ in controller.ledger.counts)):
+                    or controller.ledger.bank_mask & ~sum(1 if bank == "native" else 2 for bank in pop.banks)):
                 raise ValueError("controller identity differs from the online policy")
             owner_blocks.setdefault(owner, {})[name] = controller.ledger.block_count
         for blocks in owner_blocks.values():
             if set(blocks) != set(populations) or len(set(blocks.values())) != 1:
                 raise ValueError("each owner's populations must share one complete block clock")
         for bank in (self.native, self.unigram):
-            if any(owner not in owner_blocks for owner in bank.rows.owner_ids.tolist()):
+            owner_ids = torch.tensor(tuple(owner_blocks), dtype=torch.int64, device=bank.rows.device)
+            if bool((~torch.isin(bank.rows.owner_ids, owner_ids)).any()):
                 raise ValueError("active owner has no exposure/controller history")
         for name in ("native", "unigram"):
             retrieval = getattr(self, name + "_retrieval")
@@ -207,7 +252,8 @@ class OnlineMemory:
             raise ValueError("policy must be an OnlinePolicy")
         memory = Qwen38TrainingMemory.empty(device=device, state_caps=policy.state_caps)
         def scored(rows):
-            return ScoredBank(rows, rows.delta.new_empty(0), rows.delta.new_empty(0))
+            return ScoredBank(rows, rows.delta.new_empty(0), rows.delta.new_empty(0),
+                              torch.empty(0, dtype=torch.float64, device=rows.device))
         retrieval = ([RetrievalState.empty(name, rows.width, device=device)
                       for name, rows in (("native", memory.native), ("unigram", memory.unigram))]
                      if policy.readout == "v75_slots" else [None, None])
@@ -309,44 +355,44 @@ class OnlineMemory:
                     current.owner_ids, current.row_ids, current.targets, event_codes[name],
                     block_indices=block_indices, mode=mode, alpha=memory.alpha,
                     state_cap=getattr(self.policy.state_caps, name), **kwargs)
-        banks = {"native": _merge_metadata(self.native, memory.native, events.native),
-                 "unigram": _merge_metadata(self.unigram, memory.unigram, events.unigram)}
+        banks = {"native": _merge_metadata(self.native, memory.native, events.native, prior_probabilities),
+                 "unigram": _merge_metadata(self.unigram, memory.unigram, events.unigram, prior_probabilities)}
         all_events = {"native": events.native, "unigram": events.unigram}
         applications = {}
         for owner in owners:
             for pop in self.policy.populations:
-                locations, addresses, scores, exposed = [], [], [], []
+                locations, row_ids, bank_ids, scores, probabilities, exposed_rows, exposed_banks = [], [], [], [], [], [], []
                 for bank_name in pop.banks:
                     bank, current = banks[bank_name], all_events[bank_name]
                     positions = (bank.rows.owner_ids == owner).nonzero().flatten()
                     locations.append((bank_name, positions))
-                    addresses.extend((bank_name, row) for row in bank.rows.row_ids[positions].tolist())
+                    code = 0 if bank_name == "native" else 1
+                    row_ids.append(bank.rows.row_ids[positions])
+                    bank_ids.append(torch.full_like(positions, code, dtype=torch.int8))
                     scores.append(bank.scores[positions])
-                    exposed.extend((bank_name, row) for row in current.row_ids[current.owner_ids == owner].tolist())
+                    probabilities.append(bank.priors[positions])
+                    exposed = current.row_ids[current.owner_ids == owner]
+                    exposed_rows.append(exposed)
+                    exposed_banks.append(torch.full_like(exposed, code, dtype=torch.int8))
                 score = torch.cat(scores)
-                try:
-                    probabilities = [prior_probabilities[a] for a in addresses]
-                    if any(type(p) not in (int, float) or not math.isfinite(p) or not 0 <= p <= 1
-                           for p in probabilities):
-                        raise ValueError("prior probabilities must be finite numeric values in [0,1]")
-                    p0 = torch.tensor(probabilities, dtype=torch.float64, device=score.device)
-                except (KeyError, TypeError, ValueError, OverflowError) as error:
-                    raise ValueError("priors must provide every complete candidate address") from error
                 key = (owner, pop.name)
-                result = controllers[key].apply_block(exposed, addresses, score, p0,
-                    block_index=block_indices[owner])
+                result = controllers[key].apply_block_batch(torch.cat(exposed_banks), torch.cat(exposed_rows),
+                    torch.cat(bank_ids), torch.cat(row_ids), score, torch.cat(probabilities), block_index=block_indices[owner])
                 controllers[key], applications[key] = result.controller, result
                 start = 0
                 for bank_name, positions in locations:
                     bank = banks[bank_name]
                     masks = bank.masks.index_copy(0, positions, result.mask[start:start + len(positions)])
-                    banks[bank_name] = ScoredBank(bank.rows, bank.scores, masks)
+                    banks[bank_name] = ScoredBank(bank.rows, bank.scores, masks, bank.priors)
                     start += len(positions)
         # Physical pruning keeps delta/EMA counts/score/m aligned. The independent
         # ledgers above intentionally keep even the removed addresses.
-        banks = {name: bank.prune(bank.masks.detach() > 0) for name, bank in banks.items()}
-        slots = [retrieval[name].prune_to(banks[name].rows.owner_ids, banks[name].rows.row_ids)
-                 if name in retrieval else None for name in ("native", "unigram")]
+        keep = {name: bank.masks.detach() > 0 for name, bank in banks.items()}
+        for name in retrieval:
+            _check_retrieval(retrieval[name], banks[name].rows, name)
+        banks = {name: bank.prune(keep[name]) for name, bank in banks.items()}
+        slots = [retrieval[name].prune(keep[name]) if name in retrieval else None
+                 for name in ("native", "unigram")]
         state = OnlineMemory(self.policy, banks["native"], banks["unigram"], controllers, *slots)
         return OnlineWriteResult(state, MappingProxyType(applications))
 

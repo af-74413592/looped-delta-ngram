@@ -30,7 +30,7 @@ from .schedule import Trajectory, UpdatePlan, WriteBlock, run_optimizer_update
 from .state import ActiveRowBank
 
 
-_STATE_SCHEMA = "qwen38_detached_long_stream_state_v1"
+_STATE_SCHEMA = "qwen38_detached_long_stream_state_v2"
 
 
 def _hash(value):
@@ -53,7 +53,8 @@ def _bank_record(bank):
     return {"rows": {field.name: _copy_tensor(getattr(bank.rows, field.name), device="cpu")
                      for field in fields(ActiveRowBank)},
             "scores": _copy_tensor(bank.scores, device="cpu"),
-            "masks": _copy_tensor(bank.masks, device="cpu")}
+            "masks": _copy_tensor(bank.masks, device="cpu"),
+            "priors": None if bank.priors is None else _copy_tensor(bank.priors, device="cpu")}
 
 
 def _retrieval_record(state):
@@ -75,7 +76,7 @@ def trajectory_state_dict(state: NativeTrajectoryState) -> dict:
             "native": _bank_record(memory.native), "unigram": _bank_record(memory.unigram),
             "native_retrieval": _retrieval_record(memory.native_retrieval),
             "unigram_retrieval": _retrieval_record(memory.unigram_retrieval),
-            "controllers": [{"owner": owner, "population": name, "state": controller.state_dict()}
+            "controllers": [{"owner": owner, "population": name, "state": controller.tensor_state_dict()}
                             for (owner, name), controller in sorted(memory.controllers.items())]}
 
 
@@ -94,13 +95,14 @@ def restore_trajectory_state(record, *, policy: OnlinePolicy, history_tokens: in
     banks, retrievals = [], []
     for bank_name in ("native", "unigram"):
         value = record[bank_name]
-        _exact(value, ("rows", "scores", "masks"), "scored bank")
+        _exact(value, ("rows", "scores", "masks", "priors"), "scored bank")
         _exact(value["rows"], (field.name for field in fields(ActiveRowBank)), "active bank")
         bank = ActiveRowBank(**{key: _copy_tensor(tensor, device=device) for key, tensor in value["rows"].items()})
         if bool((bank.owner_ids != owner).any()):
             raise ValueError("persistent bank contains another owner's rows")
         banks.append(ScoredBank(bank, _copy_tensor(value["scores"], device=device),
-                                _copy_tensor(value["masks"], device=device)))
+                                _copy_tensor(value["masks"], device=device),
+                                None if value["priors"] is None else _copy_tensor(value["priors"], device=device)))
         value = record[bank_name + "_retrieval"]
         if value is None:
             retrievals.append(None)
@@ -121,7 +123,7 @@ def restore_trajectory_state(record, *, policy: OnlinePolicy, history_tokens: in
                 or type(value["population"]) is not str or value["population"] not in populations
                 or key in controllers):
             raise ValueError("persistent controller owner/population differs")
-        controllers[key] = BudgetController.from_state_dict(value["state"],
+        controllers[key] = BudgetController.from_tensor_state_dict(value["state"],
             expected_contract_sha256=policy.frequency_contract_sha256,
             expected_budget=populations[value["population"]].budget, expected_kappa=policy.kappa)
     memory = OnlineMemory(policy, *banks, controllers, *retrievals)
@@ -134,9 +136,10 @@ def restore_trajectory_state(record, *, policy: OnlinePolicy, history_tokens: in
         population = next(p.name for p in policy.populations if bank_name in p.banks)
         controller = controllers.get((owner, population))
         if controller is not None:
-            for row, count in zip(bank.rows.row_ids.tolist(), bank.rows.counts.tolist()):
-                if controller.ledger.counts.get((bank_name, row), 0) < count:
-                    raise ValueError("active row count exceeds its full exposure history")
+            codes = torch.full_like(bank.rows.row_ids, 0 if bank_name == "native" else 1, dtype=torch.int8)
+            exposures = controller.ledger.lookup_counts_batch(codes, bank.rows.row_ids, device=bank.rows.device)
+            if bool((exposures < bank.rows.counts).any()):
+                raise ValueError("active row count exceeds its full exposure history")
     return NativeTrajectoryState(name, owner, memory, tuple(history), object())
 
 
@@ -145,7 +148,8 @@ def detach_trajectory_state(state: NativeTrajectoryState) -> NativeTrajectorySta
     def bank(value):
         rows = ActiveRowBank(**{field.name: _copy_tensor(getattr(value.rows, field.name))
                                 for field in fields(ActiveRowBank)})
-        return ScoredBank(rows, _copy_tensor(value.scores), _copy_tensor(value.masks))
+        return ScoredBank(rows, _copy_tensor(value.scores), _copy_tensor(value.masks),
+                          None if value.priors is None else _copy_tensor(value.priors))
     def retrieval(value):
         return None if value is None else RetrievalState(value.bank, **{
             field.name: _copy_tensor(getattr(value, field.name))
@@ -216,18 +220,31 @@ class FrozenLongStreamPlan:
                       "max_write_blocks_per_owner": self.max_write_blocks_per_owner})
 
     def expected_owners(self, completed_updates, history_tokens):
-        """Derive owner identity, exposure clock and framing suffix from source IDs."""
+        """One replay at restore/inspection; normal steps use expected_owner_changes."""
         result = {}
-        for plan in self.windows[:completed_updates]:
-            for trajectory in plan.trajectories:
-                owner, count, history = result.get(trajectory.id, (len(result), 0, ()))
-                for operation in trajectory.operations:
-                    if isinstance(operation, WriteBlock):
-                        count += 1
-                        history = ((history + operation.token_ids)[-history_tokens:]
-                                   if history_tokens else ())
-                result[trajectory.id] = owner, count, history
+        for index in range(completed_updates):
+            result.update(self.expected_owner_changes(index, result, history_tokens))
         return result
+
+    def expected_owner_changes(self, window_index, known, history_tokens):
+        """Inspect only this window, retaining O(owners) session metadata.
+
+        No table of every owner's history at every window is stored. The
+        returned entries are committed only after execution and validation.
+        """
+        changed, following_owner = {}, len(known)
+        for trajectory in self.windows[window_index].trajectories:
+            if trajectory.id in known:
+                owner, count, history = known[trajectory.id]
+            else:
+                owner, count, history = following_owner, 0, ()
+                following_owner += 1
+            for operation in trajectory.operations:
+                if isinstance(operation, WriteBlock):
+                    count += 1
+                    history = ((history + operation.token_ids)[-history_tokens:] if history_tokens else ())
+            changed[trajectory.id] = owner, count, history
+        return changed
 
 
 class LongStreamTrainingSession:
@@ -260,7 +277,7 @@ class LongStreamTrainingSession:
         bound = json.loads(json.dumps(manifest, sort_keys=True, allow_nan=False))
         if "long_stream_session" in bound:
             raise ValueError("long_stream_session is a reserved manifest field")
-        bound["long_stream_session"] = {"schema": "qwen38_tbptt_session_v1", "plan_sha256": plan.sha256,
+        bound["long_stream_session"] = {"schema": "qwen38_tbptt_session_v2", "plan_sha256": plan.sha256,
             "policy": asdict(policy), "history_tokens": history_tokens, "backward_mode": backward_mode,
             "query_batch_size": query_batch_size, "clip_norm": float(clip_norm), "include_cuda_rng": include_cuda_rng,
             "gradient_history": "cut_after_each_completed_update", "state_lifetime": "entire_frozen_plan",
@@ -271,7 +288,7 @@ class LongStreamTrainingSession:
         self._manifest = json.loads(json.dumps(bound, sort_keys=True, allow_nan=False))
         self.backward_mode, self.query_batch_size = backward_mode, query_batch_size
         self.clip_norm, self.include_cuda_rng = float(clip_norm), include_cuda_rng
-        self._completed_updates, self._states = 0, {}
+        self._completed_updates, self._states, self._expected = 0, {}, {}
         self._busy = self._failed = False
 
     @property
@@ -291,8 +308,7 @@ class LongStreamTrainingSession:
         """Read-only mapping; tensor contents are read-only by API."""
         return MappingProxyType(self._states)
 
-    def _validate_states(self, states, completed_updates):
-        expected = self.plan.expected_owners(completed_updates, self.history_tokens)
+    def _validate_states(self, states, expected):
         if set(states) != set(expected):
             raise ValueError("persistent owner set differs from the committed plan")
         for name, (owner, count, history) in expected.items():
@@ -322,10 +338,13 @@ class LongStreamTrainingSession:
                 raise ValueError("backend policy/framing differs from the persistent-state contract")
             applied = run_optimizer_update(window, backend, self.optimizer, backward=backward, clip_norm=self.clip_norm)
             result = applied.execution
+            changed = {name: detach_trajectory_state(state) for name, state in result.final_states}
+            expected_changes = self.plan.expected_owner_changes(self.completed_updates, self._expected,
+                                                                  self.history_tokens)
+            self._validate_states(changed, expected_changes)
             states = dict(self._states)
-            states.update({name: detach_trajectory_state(state) for name, state in result.final_states})
+            states.update(changed)
             following = self.completed_updates + 1
-            self._validate_states(states, following)
             def scalar(value):
                 return float(value.detach()) if isinstance(value, Tensor) else float(value)
             summary = StepSummary(following, window.kind, scalar(result.loss_sum), result.target_count,
@@ -333,6 +352,7 @@ class LongStreamTrainingSession:
                 applied.gradient_norm, applied.optimizer_step_applied, result.write_blocks, result.written_tokens,
                 result.query_blocks, result.query_input_tokens)
             self.optimizer.zero_grad(set_to_none=True)
+            self._expected.update(expected_changes)
             self._states, self._completed_updates = states, following
             return summary
         except BaseException:
@@ -347,7 +367,7 @@ class LongStreamTrainingSession:
                 "completed_updates": self.completed_updates}
 
     def save(self, path):
-        self._validate_states(self._states, self.completed_updates)
+        self._validate_states(self._states, self._expected)
         return save_checkpoint(path, self.module, self.optimizer, boundary=self.boundary,
             manifest=self._manifest, data_cursor=self._cursor(), include_cuda_rng=self.include_cuda_rng,
             boundary_state={"schema": _STATE_SCHEMA, "completed_updates": self.completed_updates,
@@ -376,10 +396,13 @@ class LongStreamTrainingSession:
                 if state.owner_name in states:
                     raise ValueError("duplicate persistent owner")
                 states[state.owner_name] = state
-            self._validate_states(states, candidates["count"])
+            expected = self.plan.expected_owners(candidates["count"], self.history_tokens)
+            self._validate_states(states, expected)
             candidates["states"] = states
+            candidates["expected"] = expected
         result = restore_checkpoint(path, self.module, self.optimizer, expected_manifest=self._manifest,
             validate_cursor=validate_cursor, validate_boundary_state=validate_state, restore_cuda_rng=self.include_cuda_rng)
         self._states, self._completed_updates = candidates["states"], candidates["count"]
+        self._expected = candidates["expected"]
         self._failed = False
         return result

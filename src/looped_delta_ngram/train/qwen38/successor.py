@@ -1,4 +1,4 @@
-"""Source-only successor observations for the explicit Qwen3.8 writer variants.
+"""Source-only successor observations for the Qwen3.8 two-layer writer.
 
 The V7.5 feature rule is reused, but the count namespace is deliberately not
 called exact-key equivalent: native counts belong to physical PLE buckets;
@@ -21,8 +21,8 @@ class SuccessorConfig:
     embedding_width: int = 2560
 
     def __post_init__(self):
-        if self.mode not in ("none", "v75_hidden", "wide_residual"):
-            raise ValueError("successor mode must be none, v75_hidden or wide_residual")
+        if self.mode not in ("none", "v75_hidden"):
+            raise ValueError("successor mode must be none or v75_hidden; widen the MLP instead of adding a bypass")
         if type(self.embedding_width) is not int or self.embedding_width != 2560:
             raise ValueError("native successor embedding_width must be 2560")
 
@@ -38,12 +38,11 @@ class SuccessorConfig:
                 "pruning": "first-write follows the active bank count, not the independent exposure ledger",
                 "native_path": "none" if self.mode == "none" else "zero bias-free 2561-to-target-hidden before SiLU",
                 "unigram_path": ("none" if self.mode == "none" else
-                    "zero bias-free 2561-to-target-hidden before SiLU" if self.mode == "v75_hidden" else
-                    "zero bias-free 2561-to-2560 direct residual before cap, bypassing target hidden"),
+                    "zero bias-free 2561-to-target-hidden before SiLU"),
                 "score": "no extra feature; indirect effect through capped target minus old row",
                 "gradient": "E/U observations detached; successor projection and original writer trainable",
                 "embedding_tables_registered": False, "embedding_memory_prior": False,
-                "exact_v75_isomorphism": False, "wide_is_optional_extension": self.mode == "wide_residual"}
+                "exact_v75_isomorphism": False, "direct_target_bypass": False}
 
     @property
     def sha256(self) -> str:
@@ -119,3 +118,41 @@ def event_successor_features(observation: SourceSuccessorObservation, batch: Ten
     selected = torch.where(valid[:, None], selected, 0.)
     bit = (first & valid).to(selected.dtype)[:, None]
     return torch.cat((selected, bit), -1)
+
+
+def project_headed_successors(observation: SourceSuccessorObservation, projection,
+                             batch: Tensor, positions: Tensor, pre_counts: Tensor) -> Tensor:
+    """Project E/U once per token, then select each native head's hidden vector.
+
+    A native block has sixteen events per source position. Gathering the raw
+    2561-wide successor for all of them makes Linear save sixteen repeated
+    copies for weight gradients. Two token-level projections preserve the
+    exact feature rule while bounding saved inputs to two copies per token.
+    The selected hidden vectors and projection weights remain differentiable.
+    """
+    if not isinstance(observation, SourceSuccessorObservation):
+        raise TypeError("successor projection requires source observations")
+    inputs, outputs, mask = observation.input_embeddings, observation.output_embeddings, observation.source_mask
+    if (not isinstance(projection, torch.nn.Linear) or projection.bias is not None
+            or projection.in_features != 2561 or projection.weight.dtype != torch.float32
+            or projection.weight.device != inputs.device):
+        raise ValueError("successor projection must be the bias-free FP32 2561-to-hidden layer")
+    if not isinstance(batch, Tensor) or batch.ndim != 1:
+        raise ValueError("successor batch indices must be a vector")
+    for name, value in (("batch", batch), ("positions", positions), ("pre_counts", pre_counts)):
+        if (not isinstance(value, Tensor) or value.layout != torch.strided or value.dtype != torch.long
+                or value.shape != batch.shape or value.device != inputs.device or bool((value < 0).any())):
+            raise ValueError(f"{name} must be nonnegative int64 [events] on the observation device")
+    if bool(((batch >= mask.shape[0]) | (positions >= mask.shape[1])).any()):
+        raise ValueError("successor event position is outside the source observation")
+    if not bool(mask[batch, positions].all()):
+        raise ValueError("successor events must address current source write positions")
+    first = inputs.new_zeros((*mask.shape, 2561))
+    repeated = torch.zeros_like(first)
+    adjacent = mask[:, :-1] & mask[:, 1:]
+    first[:, :-1, :-1] = torch.where(adjacent[..., None], inputs.detach()[:, 1:], 0.)
+    first[:, :-1, -1] = adjacent
+    repeated[:, :-1, :-1] = torch.where(adjacent[..., None], outputs.detach()[:, 1:], 0.)
+    projected_first, projected_repeated = projection(first), projection(repeated)
+    return torch.where((pre_counts == 0)[:, None], projected_first[batch, positions],
+                       projected_repeated[batch, positions])

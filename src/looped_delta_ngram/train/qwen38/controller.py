@@ -12,15 +12,18 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 import math
 
+import numpy as np
 import torch
 from torch import Tensor
 
 from .budget import WriteBudgetResult, solve_budget
-from .frequency import Address, ExposureLedger, FrequencyEstimate, _addresses
+from .frequency import Address, BatchAddresses, ExposureLedger, FrequencyEstimate, _addresses
+from .exposure_index import batch_arrays
 
 
 _SCHEMA = "qwen38_block_budget_controller_v1"
 _STATE_KEYS = {"schema", "ledger", "budget", "last_q"}
+_TENSOR_SCHEMA = "qwen38_block_budget_controller_int64_v2"
 
 
 def _number(name: str, value: float) -> float:
@@ -38,7 +41,7 @@ def _number(name: str, value: float) -> float:
 @dataclass(frozen=True)
 class BudgetApplication:
     controller: BudgetController
-    addresses: tuple[Address, ...]
+    addresses: tuple[Address, ...] | BatchAddresses
     frequencies: FrequencyEstimate
     projection: WriteBudgetResult
 
@@ -102,7 +105,7 @@ class BudgetController:
         return BudgetApplication(following, addresses, frequencies, projection)
 
     def state_dict(self) -> dict:
-        """JSON-compatible metadata; active rows and writer graphs live elsewhere."""
+        """Legacy JSON export; production checkpoints use tensor_state_dict."""
         return {"schema": _SCHEMA, "ledger": self.ledger.state_dict(),
                 "budget": self.budget, "last_q": self.last_q}
 
@@ -120,4 +123,46 @@ class BudgetController:
         ledger = ExposureLedger.from_state_dict(state["ledger"],
             expected_contract_sha256=expected_contract_sha256,
             expected_kappa=expected_kappa)
+        return cls(ledger, budget, state["last_q"])
+
+    def apply_block_batch(self, exposure_banks, exposure_rows, candidate_banks, candidate_rows,
+                          scores: Tensor, priors: Tensor, *, block_index: int) -> BudgetApplication:
+        """Typed online path; no complete address tuple/list or mapping iteration.
+
+        Sorted per-bank candidates take a linear validation pass. Arbitrarily
+        ordered external candidate batches retain their order and use a slower
+        uniqueness check. CPU run lookup transfers only current IDs/results.
+        """
+        exposed_banks, exposed_rows = batch_arrays(exposure_banks, exposure_rows)
+        banks, rows = batch_arrays(candidate_banks, candidate_rows)
+        for code in (0, 1):
+            selected = rows[banks == code]
+            if len(selected) > 1 and not np.all(selected[1:] > selected[:-1]):
+                if len(np.unique(selected)) != len(selected):
+                    raise ValueError("candidate_addresses must be unique within the budget population")
+        if (not isinstance(scores, Tensor) or not isinstance(priors, Tensor)
+                or scores.shape != (len(rows),) or priors.shape != scores.shape
+                or scores.device != priors.device):
+            raise ValueError("scores and priors must align with candidates in shape and device")
+        ledger = self.ledger.observe_batch(exposed_banks, exposed_rows, block_index=block_index)
+        frequencies = ledger.estimate_batch(banks, rows, priors)
+        projection = solve_budget(scores, frequencies.effective, budget=self.budget, warm_start_q=self.last_q)
+        following = BudgetController(ledger, self.budget, float(projection.q.detach().cpu()))
+        return BudgetApplication(following, BatchAddresses(banks, rows), frequencies, projection)
+
+    def tensor_state_dict(self):
+        """Typed continuation metadata, compacted once at a saved boundary."""
+        return {"schema": _TENSOR_SCHEMA, "ledger": self.ledger.tensor_state_dict(),
+                "budget": self.budget, "last_q": self.last_q}
+
+    @classmethod
+    def from_tensor_state_dict(cls, state, *, expected_contract_sha256: str,
+                               expected_budget: float, expected_kappa: float = 1024.0):
+        if type(state) is not dict or set(state) != _STATE_KEYS or state["schema"] != _TENSOR_SCHEMA:
+            raise ValueError("invalid typed budget controller schema")
+        budget = _number("budget", state["budget"])
+        if budget != _number("expected_budget", expected_budget):
+            raise ValueError("controller budget identity mismatch")
+        ledger = ExposureLedger.from_tensor_state_dict(state["ledger"],
+            expected_contract_sha256=expected_contract_sha256, expected_kappa=expected_kappa)
         return cls(ledger, budget, state["last_q"])

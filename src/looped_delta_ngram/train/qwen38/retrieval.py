@@ -24,6 +24,7 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from .state import COMPLETE_ROW_EMA, ZERO_BASE_BIAS_CORRECTED_EMA, StateCapConfig, _clip_state_delta
+from .row_index import positions_in_sorted_pairs, merge_sorted_pairs
 
 
 _SCHEMA = "qwen38_v75_retrieval_state_v1"
@@ -111,6 +112,32 @@ class V75ReadoutGate(nn.Module):
                 or not features.is_floating_point() or features.device != self.code_projection.weight.device):
             raise ValueError("routing features must align with code_projection")
         return self.normalize(self.code_projection(features.to(self.code_projection.weight.dtype)))
+
+    def encode_events(self, features, batch, positions, head_features):
+        """Project token features once before gathering native head events.
+
+        This is the same linear code as encode(cat(token, head)), without
+        materializing and retaining [events,feature_dim+head_dim] for backward.
+        Both token pooling and head embeddings keep their full gradients.
+        """
+        weight = self.code_projection.weight
+        if (not isinstance(features, Tensor) or features.ndim != 3
+                or not features.is_floating_point() or features.device != weight.device
+                or not isinstance(head_features, Tensor) or head_features.ndim != 2
+                or not head_features.is_floating_point() or head_features.device != weight.device
+                or features.shape[-1] + head_features.shape[-1] != weight.shape[1]):
+            raise ValueError("token and head features must partition the bound code input width")
+        for name, value in (("batch", batch), ("positions", positions)):
+            if (not isinstance(value, Tensor) or value.dtype != torch.int64
+                    or value.shape != (len(head_features),) or value.device != weight.device):
+                raise ValueError(f"{name} must be aligned int64 event indices on the code device")
+        if bool(((batch < 0) | (batch >= features.shape[0])
+                 | (positions < 0) | (positions >= features.shape[1])).any()):
+            raise ValueError("routing event indices exceed the source feature frame")
+        width = features.shape[-1]
+        shared = F.linear(features.to(weight.dtype), weight[:, :width])
+        headed = F.linear(head_features.to(weight.dtype), weight[:, width:])
+        return self.normalize(shared[batch, positions] + headed)
 
     def probabilities(self, logits):
         shifted = logits - logits.max(dim=-1, keepdim=True).values
@@ -272,10 +299,7 @@ class RetrievalState:
         return torch.stack((owners, rows), 1)
 
     def _positions(self, keys):
-        unique, inverse = torch.unique(torch.cat((self._keys(), keys)), dim=0, sorted=True, return_inverse=True)
-        positions = self.row_ids.new_full((len(unique),), -1)
-        positions = positions.index_copy(0, inverse[:len(self)], torch.arange(len(self), device=self.device))
-        return positions[inverse[len(self):]]
+        return positions_in_sorted_pairs(self.owner_ids, self.row_ids, keys)
 
     def _gather(self, value, positions):
         if not len(self):
@@ -382,8 +406,7 @@ class RetrievalState:
                              torch.where(present[:, None], mean_codes, torch.zeros_like(mean_codes))), 1)
         ids = torch.stack((torch.where(present, previous_block, blocks),
                            torch.where(present, blocks, torch.full_like(blocks, -1))), 1)
-        union, placement = torch.unique(torch.cat((self._keys(), touched)), dim=0, sorted=True, return_inverse=True)
-        old_at, new_at = placement[:len(self)], placement[len(self):]
+        union, old_at, new_at = merge_sorted_pairs(self.owner_ids, self.row_ids, touched)
 
         def combine(old, new):
             return old.new_zeros((len(union), *old.shape[1:])).index_copy(0, old_at, old).index_copy(0, new_at, new)
@@ -427,10 +450,13 @@ class RetrievalState:
         return RetrievalState(self.bank, **{name: getattr(self, name)[keep] for name in _PAYLOAD_FIELDS})
 
     def prune_to(self, owner_ids: Tensor, row_ids: Tensor) -> RetrievalState:
-        """Keep exactly the post-budget active keys; unknown/duplicate keys fail."""
+        """Keep sorted post-budget active keys; unknown/duplicate keys fail."""
         keys = self._queries(owner_ids, row_ids)
-        if len(torch.unique(keys, dim=0)) != len(keys):
-            raise ValueError("post-prune active keys must be unique")
+        if len(keys) > 1:
+            increasing = ((keys[1:, 0] > keys[:-1, 0])
+                          | ((keys[1:, 0] == keys[:-1, 0]) & (keys[1:, 1] > keys[:-1, 1])))
+            if not bool(increasing.all()):
+                raise ValueError("post-prune active keys must be sorted and unique")
         positions = self._positions(keys)
         if bool((positions < 0).any()):
             raise ValueError("post-prune active key has no retrieval state")

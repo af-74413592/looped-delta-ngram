@@ -37,33 +37,29 @@ class V75Qwen38Addons(nn.Module):
     """Trainable additions with the V7.5 feature, target, score and read paths.
 
     The supplied feature producer must be a calibrated V75SourceFeatures.
-    Native complete targets use an explicitly chosen cap coordinate system;
-    unigram targets use the original smooth tanh cap. Caps themselves are
-    supplied by a separate calibrated provider, never inferred from 8B.
+    Native complete targets are uncapped; a mandatory post-write state bound
+    protects their residual about frozen T0. Unigram uses the original smooth
+    tanh target cap and no state projection. Target hidden widths follow native
+    row widths instead of copying the 8B bottleneck: native 256, unigram 2560.
     """
 
-    def __init__(self, features, *, vocab_size: int, native_cap_mode: str,
-                 accumulation: str, successor_mode: str = "v75_hidden", seed: int = 17):
+    def __init__(self, features, *, vocab_size: int, accumulation: str, seed: int = 17):
         super().__init__()
         from .source_features import V75SourceFeatures
         if not isinstance(features, V75SourceFeatures) or features.feature_dim != 4 * 2560:
             raise TypeError("the V7.5 counterpart requires calibrated [H,R4,p_forward,p_backward]")
-        if native_cap_mode not in ("complete_target", "residual_target"):
-            raise ValueError("choose the native target cap coordinate system explicitly")
-        if successor_mode not in ("v75_hidden", "wide_residual"):
-            raise ValueError("next-token observations are required; wide_residual is a separate extension")
         if seed != 17 or type(seed) is not int:
             raise ValueError("the V7.5 counterpart uses the declared seed 17")
         self.features = features
-        cfg = lambda mode: BankWriterConfig(128, 128, 1e-3, 1e-3,
+        cfg = lambda hidden, mode: BankWriterConfig(hidden, 128, 1e-3, 1e-3,
             math.log(.05 / .95), mode, cap_shape="tanh")
         # Restore caller RNG exactly, as the source V7.5 module constructors do.
         with torch.random.fork_rng(devices=[]):
             torch.default_generator.manual_seed(seed)
             self.writer = TwoBankWriter(feature_dim=4 * 2560, native_head_dim=32,
                 unigram_head_dim=32, vocab_size=vocab_size,
-                native=cfg(native_cap_mode), unigram=cfg("complete_target"),
-                successor=SuccessorConfig(successor_mode))
+                native=cfg(256, "none"), unigram=cfg(2560, "complete_target"),
+                successor=SuccessorConfig("v75_hidden"))
         self.native_readout = V75ReadoutGate(4 * 2560 + 32, 2560, code_dim=64, seed=seed)
         self.unigram_readout = V75ReadoutGate(4 * 2560 + 32, 2560, code_dim=64, seed=seed)
         # Gamma is the learned read gate. The model-specific broadcast itself
@@ -72,9 +68,8 @@ class V75Qwen38Addons(nn.Module):
             "broadcast", "fixed", (1., 1., 1., 1.), None, accumulation))
 
     def contract(self):
-        result = {"schema": "qwen38_v75_corresponding_method_v1",
-                "variant": ("v75_correspondence" if self.writer.successor_config.mode == "v75_hidden"
-                            else "wide_successor_extension"),
+        result = {"schema": "qwen38_v75_corresponding_method_v2",
+                "variant": "v75_structure_native_widths",
                 "source_features": self.features.contract(), "writer": self.writer.contract(),
                 "native_readout": self.native_readout.contract(),
                 "unigram_readout": self.unigram_readout.contract(), "fusion": self.fusion.contract(),
@@ -91,7 +86,12 @@ class V75Qwen38Addons(nn.Module):
                     "unigram_injection": "broadcast to four streams after native PLE convolution"},
                 "training_mix": "four QA optimizer updates then one raw-text optimizer update",
                 "long_stream": "separate explicit continuation/TBPTT and kappa-frequency contract",
-                "state_cap": "optional separately bound extension; not original V7.5"}
+                "target_hidden_widths": {"native": 256, "unigram": 2560},
+                "score_hidden_widths": {"native": 128, "unigram": 128},
+                "target_caps": {"native": "none", "unigram": "smooth_tanh"},
+                "state_caps": {"native": "required c*norm(T0), including occurrence residuals",
+                               "unigram": "none; bias-corrected convex mixture of capped targets"},
+                "direct_target_bypass": False}
         # All nested configuration is directly accepted by the strict JSON
         # checkpoint manifest, including dataclass tuples in generic modules.
         return json.loads(json.dumps(result, allow_nan=False, sort_keys=True))
@@ -129,6 +129,8 @@ def validate_runtime_method(addons: V75Qwen38Addons, policy: OnlinePolicy, frami
         raise ValueError("retokenized fixed source prefix is required")
     if policy.kappa != 1024.:
         raise ValueError("the Qwen3.8 long-stream extension keeps frequency kappa=1024")
+    if policy.state_caps.native.mode != "native_relative" or policy.state_caps.unigram.mode != "none":
+        raise ValueError("main Qwen3.8 method requires native post-write relative state cap and no unigram state cap")
     if not addons.features.pool.rho_forward.requires_grad or not addons.features.pool.rho_backward.requires_grad:
         raise ValueError("both V7.5 attention pooling scalars must remain trainable")
 
@@ -140,15 +142,15 @@ def make_v75_backend(addons: V75Qwen38Addons, model, adapter, *, attention_captu
 
     Use this in an update-local backend factory. The caller owns the native
     model, attention capture lifetime, optimizer and immutable corpus priors.
-    Native target-cap coordinates and calibrated per-event radii are explicit;
-    the optional state projection remains separately identified in policy.
+    Native state-cap coefficient c is explicit in policy. The cap provider
+    supplies native_caps=None and calibrated unigram target radii only.
     No full-model loading or implicit numerical calibration occurs here.
     """
     from .backend import NativeTrainingBackend
     framing = source_framing(tokenizer)
     validate_runtime_method(addons, policy, framing)
     if not callable(caps_provider):
-        raise TypeError("V7.5 target caps require an explicit calibrated cap provider")
+        raise TypeError("unigram target caps require an explicit calibrated cap provider")
     binding, scope, observer = addons.bind(model, adapter,
         attention_capture=attention_capture, vocab_size=addons.writer.vocab_size)
     return NativeTrainingBackend(adapter=adapter, output_layer=binding.output_layer,

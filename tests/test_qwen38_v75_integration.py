@@ -7,6 +7,7 @@ fixtures. The production addon dimensions and every bound method are real.
 from contextlib import contextmanager
 import copy
 from dataclasses import replace
+import gc
 import json
 import random
 
@@ -32,6 +33,7 @@ from looped_delta_ngram.train.qwen38.schedule import (
 from looped_delta_ngram.train.qwen38.source_features import (
     NativeAttentionContract, NativeAttentionSite, NativeAttentionSumCapture, V75SourceFeatures,
 )
+from looped_delta_ngram.train.qwen38.state import StateCapConfig, StateCapPolicy
 from looped_delta_ngram.train.qwen38.v75 import SOURCE_PREFIX, V75Qwen38Addons, make_v75_backend
 from test_qwen38_model_binding import TinyFourStreamPLE, TinyMcore, TinyOutputLayer
 from test_qwen38_native_bridge import adapter_context
@@ -46,6 +48,12 @@ def one_cpu_thread():
     torch.set_num_threads(1)
     yield
     torch.set_num_threads(previous)
+
+
+@pytest.fixture(autouse=True)
+def release_full_width_cpu_graphs():
+    yield
+    gc.collect()
 
 
 class FixtureTokenizer:
@@ -153,13 +161,13 @@ def capture_contract():
 def new_addons():
     features = V75SourceFeatures(torch.zeros(16, 16), .2, .3,
         calibration_identity_sha256=CALIBRATION_ID, capture_identity_sha256=CAPTURE_ID)
-    return V75Qwen38Addons(features, vocab_size=4, native_cap_mode="complete_target", accumulation="float32")
+    return V75Qwen38Addons(features, vocab_size=4, accumulation="float32")
 
 
 def fixture_caps(source):
     # Explicit fixture radii, not a proposed Qwen3.8 calibration.
     count = int(source.frame.write_mask.sum())
-    return {"native_caps": torch.full((16 * count,), 3., dtype=torch.float32),
+    return {"native_caps": None,
             "unigram_caps": torch.full((count,), 3., dtype=torch.float32)}
 
 
@@ -174,7 +182,8 @@ def bound_stack(*, addons=None, model=None, bridge=None, host=False, policy=None
     addons = new_addons() if addons is None else addons
     capture = NativeAttentionSumCapture(model, capture_contract())
     policy = policy or OnlinePolicy(FREQUENCY_ID,
-        (BudgetPopulation("shared", ("native", "unigram"), .3),), readout="v75_slots")
+        (BudgetPopulation("shared", ("native", "unigram"), .3),), readout="v75_slots",
+        state_caps=StateCapPolicy(native=StateCapConfig("native_relative", .1)))
     priors = {**{("native", row): .01 for row in range(1, 65)},
               **{("unigram", row): .01 for row in range(4)}}
     ple = model.decoder.layers[1].ple
@@ -216,7 +225,7 @@ def assert_tensors_equal(left, right):
 
 
 @pytest.mark.parametrize("host", [False, True])
-def test_builder_source_features_successor_head_score_and_raw_slots_are_connected(host):
+def test_builder_source_features_successor_head_score_and_raw_slots_are_connected(host, monkeypatch):
     with bound_stack(host=host) as (model, addons, adapter, backend, capture):
         frozen = copy.deepcopy(model.state_dict())
         assert backend.framing.prefix_ids == (3,) and backend.framing.suffix_ids == ()
@@ -225,14 +234,27 @@ def test_builder_source_features_successor_head_score_and_raw_slots_are_connecte
         assert method["source_features"]["features"] == ["H", "R4", "p_forward", "p_backward"]
         assert method["writer"]["native_head_dim"] == method["writer"]["unigram_head_dim"] == 32
         assert method["native_readout"]["code_dim"] == method["unigram_readout"]["code_dim"] == 64
+        assert method["target_hidden_widths"] == {"native": 256, "unigram": 2560}
+        assert method["score_hidden_widths"] == {"native": 128, "unigram": 128}
+        assert addons.writer.native.config.cap_mode == "none"
+        assert addons.writer.unigram.config.cap_mode == "complete_target"
+        assert addons.writer.native.successor_projection.weight.shape == (256, 2561)
+        assert addons.writer.unigram.successor_projection.weight.shape == (2560, 2561)
+        assert method["direct_target_bypass"] is False
+        assert backend.policy.state_caps.native == StateCapConfig("native_relative", .1)
+        assert backend.policy.state_caps.unigram.mode == "none"
         extras, features, event_sets, code_inputs = {"native": [], "unigram": []}, [], [], {"native": [], "unigram": []}
         handles = [addons.features.register_forward_hook(lambda module, args, out: features.append(out)),
                    addons.writer.register_forward_hook(lambda module, args, out: event_sets.append(out))]
         for name in ("native", "unigram"):
             handles.append(getattr(addons.writer, name).successor_projection.register_forward_pre_hook(
                 lambda module, args, name=name: extras[name].append(args[0].detach().clone())))
-            handles.append(getattr(addons, name + "_readout").code_projection.register_forward_pre_hook(
-                lambda module, args, name=name: code_inputs[name].append(args[0].detach().clone())))
+            gate = getattr(addons, name + "_readout")
+            original = gate.encode_events
+            def record_code_inputs(*args, name=name, original=original):
+                code_inputs[name].append(tuple(value.detach().clone() for value in args))
+                return original(*args)
+            monkeypatch.setattr(gate, "encode_events", record_code_inputs)
         state = backend.create_state("same-owner")
         try:
             for block_index, tokens in enumerate(((0, 1, 2), (0, 2, 1))):
@@ -257,7 +279,8 @@ def test_builder_source_features_successor_head_score_and_raw_slots_are_connecte
                     previous = rows.lookup(event.owner_ids, event.row_ids)
                     dense = (addons.writer.native_event_features(current, base_observation) if name == "native"
                              else addons.writer.unigram_event_features(current, base_observation))
-                    assert torch.equal(code_inputs[name][-1], dense.detach())
+                    token_features, batch, positions, headed = code_inputs[name][-1]
+                    assert torch.equal(torch.cat((token_features[batch, positions], headed), -1), dense.detach())
                     assert dense.shape == (len(tokens) * (16 if name == "native" else 1), 10272)
                     head = (addons.writer.head_embedding(torch.arange(16).repeat(len(tokens))) if name == "native"
                             else addons.writer.unigram_head_embedding(torch.zeros(len(tokens), dtype=torch.long)))
@@ -267,8 +290,19 @@ def test_builder_source_features_successor_head_score_and_raw_slots_are_connecte
                     expected[:-1, :2560] = table[torch.tensor(tokens[1:])]
                     expected[:-1, -1] = 1. if block_index == 0 else 0.
                     if name == "native":
-                        expected = expected.repeat_interleave(16, dim=0)
-                    assert torch.equal(extras[name][-1], expected)
+                        # Native projects both E and U per token, before the
+                        # bank-count selection and sixteen-head expansion.
+                        first, repeated = extras[name][-2:]
+                        assert first.shape == repeated.shape == (1, 4, 2561)
+                        assert first[0, 0].count_nonzero() == repeated[0, 0].count_nonzero() == 0
+                        chosen = first if block_index == 0 else repeated
+                        assert torch.equal(chosen[0, 1:], expected)
+                        assert torch.equal(first[0, 1:-1, -1], torch.ones(len(tokens) - 1))
+                        assert repeated[..., -1].count_nonzero() == 0
+                        assert torch.equal(first[0, 1:-1, :-1], model.embedding.word_embeddings.weight[torch.tensor(tokens[1:])])
+                        assert torch.equal(repeated[0, 1:-1, :-1], model.output_layer.weight[torch.tensor(tokens[1:])])
+                    else:
+                        assert torch.equal(extras[name][-1], expected)
                     assert torch.equal(previous.counts, torch.full_like(previous.counts, block_index))
                     old_complete = (event.base_rows + previous.delta).detach()
                     score_input = torch.cat((dense, old_complete, event.targets - old_complete,
@@ -280,8 +314,16 @@ def test_builder_source_features_successor_head_score_and_raw_slots_are_connecte
                     retrieval = getattr(state.memory, name + "_retrieval")
                     at = retrieval._positions(torch.stack((event.owner_ids, event.row_ids), 1))
                     raw = event.targets - event.base_rows
+                    if name == "native":
+                        raw = event.targets.double() - event.base_rows.double()
+                        radii = event.base_rows.double().norm(dim=-1) * .1
+                        raw = (raw * (radii / raw.norm(dim=-1)).clamp_max(1.)[:, None]).float()
                     torch.testing.assert_close(retrieval.occurrence_values[at, block_index], raw)
+                    if name == "native":
+                        assert bool((retrieval.occurrence_values[at, block_index].double().norm(dim=-1) <= radii).all())
                     assert retrieval.occurrence_codes.shape[-1] == 64
+                    torch.testing.assert_close(retrieval.occurrence_codes[at, block_index],
+                        getattr(addons, name + "_readout").encode(dense), rtol=2e-5, atol=2e-7)
                     assert torch.equal(retrieval.occurrence_block_ids[at, block_index], torch.full_like(at, block_index))
                     assert ((getattr(state.memory, name).masks > 0) & (getattr(state.memory, name).masks < 1)).all()
                 assert state.source_history == ()
