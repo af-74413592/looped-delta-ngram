@@ -9,9 +9,11 @@ The P1 implementation supports historical checkpoints and a full-table associati
 | Version | Entry and status |
 | --- | --- |
 | **Qwen3-8B V7.5** | [Training and data guide](docs/v75_8b.md), with the explicit `scripts/train_v75.py` entry. Fixed .99 bias-corrected EMA, first-input-then-output successor features, paired R/X readouts and the slim QA/raw recipe. |
+| **Qwen3-0.6B V7.5 (planned)** | [Reserved adaptation](docs/v75_06b.md). Implementation and training follow completion of the current 8B V7.5 run; no 0.6B V7.5 run is launched. |
 | **Qwen3.8** | [Training components](docs/qwen38_training.md): separate native/unigram priors, causal batching, active-row state, adjoints and evaluation handoff. Full native model integration remains pending. |
 
-The `ldn` commands and P1 configurations below retain the historical 0.6B workflow.
+The `ldn` commands and P1 configurations below retain the historical 0.6B P1 workflow;
+the planned 0.6B V7.5 adaptation has not been implemented or validated yet.
 Use the 8B guide for V7.5; its frozen input/calibration contracts and 4096-dimensional
 memory are distinct from the Qwen3.8 native interface.
 
