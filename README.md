@@ -40,6 +40,10 @@ In PowerShell, set `$env:LDN_EXPERIMENT_ROOT = 'C:\path\to\experiment-artifacts'
 
 `python -m looped_delta_ngram` is equivalent to `ldn`. Add `--print-config` to validate a configuration and inspect resolved paths without running it.
 
+## Writer design and training cost
+
+See [the capacity and cost analysis](docs/writer_design/README.md) for the historical native writer baseline, token-embedding compatibility constraints, and the CPU-only cost calculator.
+
 ## Layout
 
 ```text
