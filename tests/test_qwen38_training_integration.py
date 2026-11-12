@@ -10,9 +10,10 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from looped_delta_ngram.train.qwen38.adjoint import MultiTensorAdjointBridge
+from looped_delta_ngram.train.qwen38.adjoint import AdjointBackward, MultiTensorAdjointBridge
 from looped_delta_ngram.train.qwen38.schedule import (
     QueryResult, UpdatePlan, execute_update, make_qa_trajectory, make_raw_trajectory,
+    run_optimizer_update,
 )
 from looped_delta_ngram.train.qwen38.state import (
     ActiveRowBank, COMPLETE_ROW_EMA, ZERO_BASE_BIAS_CORRECTED_EMA,
@@ -190,3 +191,34 @@ def test_four_qa_then_raw_direct_bridge_and_saved_resume_are_equivalent():
     assert_equal(expected, actual, exact=True)
     assert_equal(bridged.state_dict(), resumed.state_dict(), exact=True)
     assert_equal(bridge_optimizer.state_dict(), resumed_optimizer.state_dict(), exact=True)
+
+
+def test_managed_adjoint_matches_full_graph_with_all_memory_fields_and_reader_gradients():
+    torch.manual_seed(91)
+    reference = ToyModel()
+    managed = copy.deepcopy(reference)
+    reference_optimizer = torch.optim.Adam(reference.parameters(), lr=.001, foreach=False)
+    managed_optimizer = torch.optim.Adam(managed.parameters(), lr=.001, foreach=False)
+    for plan in (plans()[0], plans()[4]):
+        rng = torch.get_rng_state()
+        expected_loss, expected_count, _ = step(plan, reference, reference_optimizer, False)
+        next_rng = torch.get_rng_state()
+        torch.set_rng_state(rng)
+        backend = Backend(managed, True)
+        result = run_optimizer_update(plan, backend, managed_optimizer,
+                                      backward=AdjointBackward(backend.bridge))
+        assert result.optimizer_step_applied
+        assert result.backward_report["query_backward_calls"] == 1
+        assert result.backward_report["history_backward_calls"] == 1
+        assert_equal(float(result.execution.loss_sum.detach()), expected_loss)
+        assert result.execution.target_count == expected_count
+        torch.testing.assert_close(torch.get_rng_state(), next_rng, rtol=0, atol=0)
+        # Values, differentiable masks/codes and occurrence slots all contribute
+        # through the same writer, while reader/gate gradients remain direct.
+        assert backend.history[0][0].grad.abs().sum() > 0
+        assert backend.history[0][1].grad.abs().sum() > 0
+        assert all(ticket.released for ticket in backend.tickets)
+        assert_equal({name: value.grad for name, value in reference.named_parameters()},
+                     {name: value.grad for name, value in managed.named_parameters()})
+        assert_equal(reference.state_dict(), managed.state_dict())
+        assert_equal(reference_optimizer.state_dict(), managed_optimizer.state_dict())

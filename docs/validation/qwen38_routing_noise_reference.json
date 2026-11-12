@@ -1,0 +1,85 @@
+{
+  "schema": "qwen38_routing_noise_historical_reference_v1",
+  "review_date": "2026-11-12",
+  "scope": "Read-only provenance review of a previous experiment; no new GPU measurement.",
+  "measurement": {
+    "quantity": "reader leaf cotangent relative L2, not final writer parameter gradient",
+    "relative_L2": 0.3155838328146285,
+    "reference_L2": 0.07915611727002528,
+    "difference_L2": 0.024980390878798785,
+    "changed_patch_max_abs_approx": 1.862645149e-09,
+    "changed_routing_rank_layer_maps": 188,
+    "original_value_repeat_cotangent_relative_L2_approx": [
+      0.01847,
+      0.01826
+    ]
+  },
+  "conditions": {
+    "legacy_update_mode": "alpha100_rmsnorm",
+    "legacy_alpha": 1.0,
+    "checkpoint_step": 47,
+    "query_wave": "first query wave of the next step-48 group",
+    "target_tokens": 5632,
+    "optimizer_updates_in_control": 0,
+    "held_fixed": [
+      "B3 inputs",
+      "RNG",
+      "reader entry",
+      "same leaf for value toggle"
+    ],
+    "attention_dropout": 0.0,
+    "hidden_dropout": 0.0,
+    "router_jitter": null,
+    "router_capacity": null
+  },
+  "interpretation": [
+    "Last-bit patch differences can change MoE routes and query cotangents.",
+    "The paper appendix describes about 31.6% as writer-gradient sensitivity; the original control receipt names leaf cotangents.",
+    "The historical adoption receipt did not prove numerical equivalence, zero-mean noise, harmlessness, or equal schedule noise distributions.",
+    "Neither 10% nor 31.6% is an acceptance threshold for the new banks or batching implementation.",
+    "Measure workload-matched repeat controls, NLL, leaf cotangents, routes and preclip writer gradients separately on the actual topology."
+  ],
+  "sources": [
+    {
+      "workspace_relative_path": "cl/paper2/sections/A_appendix.tex",
+      "sha256": "8193df9ec6ebc4ce0bd15ff6c26bb5b80bcdb7046d5fbc1336bc299d0c46bffb",
+      "relevant_line_span": [
+        7,
+        22
+      ]
+    },
+    {
+      "workspace_relative_path": "cl/artifacts/qwen38_closeout_backup_20261022/git_docs_v1/old/docs/experiments/qwen38_native_20261020/qwen38_native_reader_value_toggle_20261020.json",
+      "sha256": "e4e78e429904bdc7414292e8019aed5fb2e9df6ba2d9fde53e43b3c241b84db3",
+      "relevant_line_span": [
+        388,
+        434
+      ]
+    },
+    {
+      "workspace_relative_path": "cl/artifacts/qwen38_closeout_backup_20261022/git_docs_v1/old/docs/experiments/qwen38_native_20261020/qwen38_native_staged_schedule_20261020.md",
+      "sha256": "56f137eaf44363767bd31f7e518ca82766aeeb1af9f0a4f447432869d1e3899c",
+      "relevant_line_span": [
+        89,
+        113
+      ]
+    },
+    {
+      "workspace_relative_path": "cl/artifacts/qwen38_closeout_backup_20261022/git_docs_v1/old/docs/experiments/qwen38_native_20261020/qwen38_native_staged_adoption_20261020.json",
+      "sha256": "e3690abb2da122a72f27b41e9e2f44b961fda55fe7e7615d17785c0cb5f369ce",
+      "relevant_line_span": [
+        31,
+        43
+      ]
+    },
+    {
+      "workspace_relative_path": "delta-ngram/scripts/native_qwen38/qwen38_native_reader_value_toggle_diagnostic.py",
+      "sha256": "123f861b761baa88f75f80134c5dab353d399f4a99f3209c76382117fb3cf5df",
+      "relevant_line_span": [
+        29,
+        410
+      ]
+    }
+  ],
+  "source_availability": "Source paths identify the original sibling workspace archives; those large historical artifacts are not copied into this repository."
+}

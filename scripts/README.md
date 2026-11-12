@@ -27,3 +27,8 @@ result collection and experiment launch scripts are not part of this release.
 The existing offline P1 plotting/analysis tools also remain here. Qwen3.8's
 new code lives in [`train/qwen38`](../src/looped_delta_ngram/train/qwen38);
 it does not yet provide a full-model training command.
+
+`benchmark_qwen38_row_lookup.py` measures the current Qwen3.8 row-index,
+lookup and read paths on CPU or an explicitly selected CUDA device. It loads
+no model. See the [training guide](../docs/qwen38_training.md) for its scope
+and the full-update profiling still needed before a performance claim.

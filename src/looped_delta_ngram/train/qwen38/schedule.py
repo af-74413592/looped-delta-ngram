@@ -185,6 +185,9 @@ class TrainingBackend(Protocol):
     not implied by WriteBlock. Source features must align only to its new tokens.
     A native runtime expecting pre-shifted labels needs an explicit conversion
     from QueryBlock's HF labels; it must not shift them a second time.
+    For run_optimizer_update, declare DirectBackward() or AdjointBackward(bridge)
+    explicitly. Adjoint query_batch must use only that registered bridge and
+    must not perform its own backward/flush. Direct backends cannot use tickets.
     """
     def create_state(self, owner_id: str) -> Any: ...
     def source_batch(self, inputs: tuple[SourceInput, ...]) -> Sequence[Any]: ...
@@ -290,39 +293,52 @@ class AppliedUpdate:
     execution: UpdateResult
     gradient_norm: float
     optimizer_step_applied: bool
+    backward_report: dict[str, int | str]
 
 
 def run_optimizer_update(plan: UpdatePlan, backend: TrainingBackend, optimizer, *,
-                         clip_norm: float = 1.0) -> AppliedUpdate:
+                         backward, clip_norm: float = 1.0) -> AppliedUpdate:
     """One local optimizer boundary; never performs distributed reduction.
 
     No target or zero total gradient means no Adam momentum/decay/step change.
-    Distributed callers should use execute_update and own the reduction order.
-    This helper supports only direct full-graph backends. An adjoint backend
-    must instead call execute_update, backpropagate the query objective, flush
-    all writer cotangents, perform its declared reduction, then clip/step.
+    ``backward`` must explicitly be DirectBackward() or AdjointBackward(bridge)
+    from .adjoint. The latter owns a fresh bridge and flushes every registered
+    writer cotangent before clipping or step. Actual ticket use is checked in
+    the optimizer scope, including private/wrong bridges and cached reader
+    leaves. No backend attributes are guessed. Backend-created manual detach
+    operations are unsupported; this helper cannot inspect arbitrary graphs.
+
+    Distributed callers should use execute_update and own the reduction order:
+    query backward, history flush, reduction, clipping, then optimizer step.
+    A failed forward/backward clears this update's parameter gradients and
+    releases its owned tickets; the helper does not retry or step on failure.
     """
     if not isinstance(plan, UpdatePlan):
         raise TypeError("run_optimizer_update accepts exactly one UpdatePlan")
     torch = _torch_if_available()
     if torch is None:
         raise RuntimeError("run_optimizer_update requires torch")
+    from .adjoint import _OptimizerBackwardScope
     if (isinstance(clip_norm, bool) or not isinstance(clip_norm, Real)
             or not math.isfinite(clip_norm) or clip_norm <= 0):
         raise ValueError("clip_norm must be positive and finite")
     parameters = [p for group in optimizer.param_groups for p in group["params"]]
     if not parameters or len({id(p) for p in parameters}) != len(parameters):
         raise ValueError("optimizer must contain a nonempty set of unique parameters")
-    optimizer.zero_grad(set_to_none=True)
-    result = execute_update(plan, backend)
-    if result.normalized_loss is None:
-        return AppliedUpdate(result, 0.0, False)
-    if not isinstance(result.normalized_loss, torch.Tensor):
-        raise ValueError("optimizer execution requires a tensor loss")
-    if result.normalized_loss.requires_grad:
-        result.normalized_loss.backward()
-    norm = float(torch.nn.utils.clip_grad_norm_(parameters, clip_norm, error_if_nonfinite=True))
-    applied = norm > 0
-    if applied:
-        optimizer.step()
-    return AppliedUpdate(result, norm, applied)
+    with _OptimizerBackwardScope(backward) as scope:
+        optimizer.zero_grad(set_to_none=True)
+        try:
+            result = execute_update(plan, backend)
+            if result.normalized_loss is not None and not isinstance(result.normalized_loss, torch.Tensor):
+                raise ValueError("optimizer execution requires a tensor loss")
+            report = scope.backward(result.normalized_loss)
+            if result.normalized_loss is None:
+                return AppliedUpdate(result, 0.0, False, report)
+            norm = float(torch.nn.utils.clip_grad_norm_(parameters, clip_norm, error_if_nonfinite=True))
+            applied = norm > 0
+            if applied:
+                optimizer.step()
+            return AppliedUpdate(result, norm, applied, report)
+        except BaseException:
+            optimizer.zero_grad(set_to_none=True)
+            raise

@@ -34,6 +34,12 @@ not installed. The Looped training package itself does not import or require
 that reference package. No full Qwen3.8 model was loaded or GPU run launched.
 The later combined repository check is recorded in the
 [V7.5 publication receipt](validation/v75_publication.json).
+After the optimizer/queue review below, the combined offline CPU suite passed
+**900 tests**, with one optional local 0.6B tokenizer test skipped. Managed
+direct/adjoint parity includes gradients, clipping and Adam state for QA/raw
+updates; queue coverage includes concurrent first publication, numeric repeats
+and restart. The 160/2560-width lookup microbenchmark also passed a CPU harness
+check. See the [review receipt](validation/qwen38_training_review.json).
 
 ## Training semantics that must remain explicit
 
@@ -41,7 +47,9 @@ The later combined repository check is recorded in the
 
 - A QA update contains the same four independently initialized question
   trajectories as the frozen input stream. Two questions about one `world_id`
-  still receive different owners and fresh state. Batching must not merge them.
+  still receive different logical owners and fresh initial state. The current
+  reference scheduler executes their writes separately. World identity alone
+  does not authorize sharing a stateful trajectory.
 - Sum the actual target-token losses, then divide once by the total target
   count of that optimizer update. Do not average per-world means.
 - The existing four-QA/one-raw ratio is a ratio of optimizer updates. It does
@@ -54,6 +62,32 @@ The later combined repository check is recorded in the
   score before subsequent writes, and no write after the final scored block.
   A dataset adapter must preserve article boundaries rather than concatenate
   articles through this helper.
+
+Identical source prefixes can share an immutable writer graph in principle.
+For deterministic `S = F_theta(source, initial_state)`, differentiating
+`L1(S) + L2(S)` gives the same writer gradient as two identical executions of
+`F_theta`; the two query cotangents add before the writer VJP. Preserve both
+questions and their target-token denominator. This is computation reuse, not
+combining their losses into one question or carrying one question's writes into
+another. Fork state before any question-dependent mutation, pruning or write.
+
+Such reuse requires equal initial state, tokenized/framed source blocks,
+context, source masks, model/writer parameters and precision, plus matching
+stochastic execution. Even identical text can produce different MoE features
+under a different batch layout. Reusing one realization changes the realized
+update and gradient correlations if the reference sampled independent
+realizations. With unchanged marginals, the expected sum of losses can still
+agree; that does not make the sampled optimizer trajectories identical.
+The reference scheduler therefore has no implicit `world_id` cache. A future
+shared-prefix backend must bind these conditions and validate losses, writer
+and reader gradients, optimizer state and owner isolation before enabling reuse.
+
+Memory-aware source encoding still serializes the writes of each trajectory.
+The four-question QA update exposes at most four trajectory lanes; a one-article
+raw update exposes one. This limits available inter-trajectory parallelism,
+not a measured end-to-end speedup. Kernel utilization, reader batching, source
+reuse and serial costs also affect elapsed time. Never batch across optimizer
+boundaries merely to fill more lanes.
 
 The plan carries **unframed new source tokens**. A model adapter must explicitly
 bind source framing, readable context, write masks and feature cropping.
@@ -115,6 +149,49 @@ but a full-model empty-memory identity check must also cover the reader and
 precision path. In particular, changing native PLE arithmetic to FP32 is not
 automatically identical to the original empty-memory forward.
 
+Both rules can be expressed as a normalized, exponentially discounted sum:
+
+\[
+Z_n=\alpha Z_{n-1}+1,\qquad
+A_n=\alpha A_{n-1}+\overline{\widehat T}_n,\qquad T_n=A_n/Z_n.
+\]
+
+For the native bank, set `Z_0 = 1/(1-alpha) = 100` and `A_0 = Z_0*T0`.
+Then `Z_n = 100` and the new target always has weight .01. The old prior's
+remaining mass is `100*alpha**n`: this is a *discounted* prior, not 100
+undiscounted observations in an ordinary running mean. For the zero-base
+unigram bank, `Z_0 = A_0 = 0`, giving the corrected weights above and a first
+write weight of one. Actual row counts still count arrived write blocks only;
+the native prior does not add 100 to stored counts.
+
+The drift claim depends on what is held fixed. For a constant native target
+offset `d = target - T0`,
+
+\[
+\Delta_n=(1-\alpha^n)d,\qquad
+\frac{\|\Delta_n\|}{\|\Delta_1\|}
+=\frac{1-\alpha^n}{1-\alpha}\quad(d\ne0).
+\]
+
+At alpha .99 this ratio is about 63.4 after 100 writes, 95.1 after 300, and
+approaches 100. It is a ratio to the *first patch*, not to the target offset;
+the patch remains bounded by that constant target offset. Producing a specified
+first patch requires a 100-times-larger target offset, but the update rule does
+not itself require every target to have that scale. Varying directions or
+state-dependent targets need a separate bound.
+
+If every native target offset has norm at most C, the recurrence guarantees
+`norm(delta_n) <= (1-alpha**n)*C`; the first patch is at most .01*C. Bounding
+the absolute complete target instead gives a bound involving `norm(T0)` too.
+For bounded zero-base targets, the unigram state is a convex combination and
+has norm at most C. A raw-state cap is another policy and changes the recurrence.
+A mask in [0,1] alone does not establish an absolute drift bound for unbounded
+rows. A budget solver must explicitly constrain a quantity such as the weighted
+norm of `m*delta` if that is the intended read-drift guarantee. Cap placement and
+budget units remain choices to fix before full-model integration. A bound on
+row/read perturbations alone does not bound downstream hidden states or NLL;
+that also needs the readout mapping and model-sensitivity assumptions or data.
+
 Before a full-model run, specify cap placement, writer output initialization,
 and per-bank writer feature/width choices. A zero initial memory does not by
 itself imply that the writer's output weights should all be zero. See
@@ -123,27 +200,43 @@ cannot become a complete-row-target writer merely by changing a flag.
 
 ### Gradient and distributed accounting
 
-Use two different execution paths deliberately:
+The local `run_optimizer_update` requires an explicit backward recipe from
+`qwen38.adjoint`; omitting it is an error:
 
-1. `run_optimizer_update` is the local **direct full-graph** reference. It
-   performs one normalization, backward, clipping and optimizer step. Empty
-   targets or zero total gradient do not advance Adam state or weight decay.
-2. An adjoint backend uses `execute_update`, creates immutable query tickets,
-   backpropagates the intended query objective, calls
-   `MultiTensorAdjointBridge.backward_to_history()`, and only then performs
-   the declared distributed reduction, clipping and optimizer step.
+1. `backward=DirectBackward()` uses the complete loss graph and forbids adjoint
+   query tickets inside that update.
+2. `backward=AdjointBackward(bridge)` owns a fresh `MultiTensorAdjointBridge`
+   that the backend must also use. It backpropagates the normalized query
+   objective, returns all registered cotangents to writer history once, and
+   only then clips and steps the optimizer. The helper reports both phases.
+
+The managed scope rejects a private/wrong bridge, a pre-used bridge, cached
+reader leaves from a different bridge, or a backend flushing history early.
+A failed forward/backward clears this update's optimizer-parameter gradients
+and releases its owned tickets without stepping. Empty targets and zero total
+gradient still leave Adam momentum, weight decay and step counters unchanged.
+This protects the supported bridge API; arbitrary manual `detach()` operations
+inside a custom backend remain outside that contract.
+
+Distributed callers still use the low-level `execute_update` interface and
+explicitly order query backward, `backward_to_history()`, their declared
+distributed reduction, clipping and optimizer step. The local helper performs
+no distributed reduction.
 
 `execute_update` currently retains each query loss graph until the caller's
 backward. The adjoint parity test validates cotangents, not bounded reader
 activation memory. A production backend must add and verify per-query backward
 and release before claiming memory or throughput savings. The direct optimizer
-helper does not detect an adjoint backend or flush its bridge automatically;
-using it for an adjoint backend would omit the writer-history backward.
+and adjoint optimizer recipes both currently retain the query graphs until
+the managed backward; automatic history flushing is not reader-graph streaming.
 
 The bridge treats all differentiable snapshot tensors equally. Supplying only
 row values while omitting masks, codes or occurrence slots would miss trained
 paths. Readout gate parameters used directly by the reader retain their query
 gradients. Reader leaves must never replace the original state of later writes.
+Its first-order equivalence is to the declared training graph, including the
+detached source-encoder observations; it does not restore derivatives through
+an encoder execution deliberately performed under `no_grad`.
 
 The existing native EP4 runtime uses a global target-token denominator and
 writer-gradient **SUM** across its data-parallel ranks. The local helper has no
@@ -152,6 +245,27 @@ still participate in matching MoE collectives. Before deployment, verify this
 scaling, native dummy lanes, owner isolation and the new token-bank gradient on
 the actual topology; do not reuse an old TP2 proof for a different interface.
 
+GPU acceptance must separate exact accounting from numerical MoE behavior.
+Owner isolation, source/query boundaries, target counts, masks, gradient
+connectivity and distributed SUM/denominator rules remain strict requirements.
+Deterministic CPU fixtures still require tight forward/gradient/optimizer
+parity. For the actual MoE runtime, first repeat the same schedule and compare
+near-identical states with fixed checkpoint, data, precision, RNG, topology and
+batch layout. Then compare serial versus batched execution on matched cases.
+Measure loss/NLL, leaf cotangents, writer gradients and routing changes
+separately; do not infer one gradient metric from another.
+
+The earlier paper reports roughly 31.6% gradient sensitivity. The
+[historical provenance record](validation/qwen38_routing_noise_reference.json)
+identifies the exact 0.3155838 relative difference in the original control as a
+**reader leaf cotangent** measurement under last-bit patch changes, using the
+old `alpha100_rmsnorm` setup at step 47 and the next query wave. It is not a
+measurement of these new EMA banks or a universal acceptable writer-gradient
+error. Neither the former 10% cutoff nor 31.6% is a new fixed acceptance
+threshold. Establish a repeated, workload-matched noise distribution and
+predeclare the comparison rule before judging the new schedule; investigate
+systematic shifts even when individual differences resemble the old noise.
+
 ### Evaluation and measured cost
 
 The evaluation queue is bound persistently to one training-contract SHA256.
@@ -159,8 +273,16 @@ A changed contract must use a new queue. Publish only a fully saved checkpoint;
 the queue copies and hashes it before exposing a job. The job also binds the
 validation data, evaluator, decoding/selection protocol and condition. A result
 for an old step selects that immutable old checkpoint. Identical retries are
-idempotent; conflicting results or identities fail. Diagnostic results never
-select the training checkpoint, and held-out test evaluation is excluded.
+idempotent. Different finite metrics for the same valid job are retained as
+observations with per-metric differences from the first valid result, including
+added/missing auxiliary metrics. Checkpoint/evaluation identity conflicts still
+fail. The atomically published first result remains the checkpoint-selection
+baseline across retries, concurrent workers and restarts; a lucky reevaluation
+does not replace it. `observations(job_id)` returns the baseline followed by
+distinct result contents. Content-based deduplication means its length is not
+the number of independent evaluation attempts. A fixed-repeat mean would need
+a separately declared evaluation protocol. Diagnostic results never select
+the training checkpoint, and held-out test evaluation is excluded.
 
 This is a handoff API, not a launched evaluator service. Delayed early-stopping
 decisions and queue resource limits still need a run-specific policy. Extra
@@ -174,6 +296,27 @@ forward/backward/optimizer time, peak memory, checkpoint time and evaluation
 charges. The current CPU checks and linear MAC counts are not throughput data.
 Plain warmup, reduced raw-text exposure and early stopping remain separate
 recipe decisions; none is enabled as an alleged equivalent speed optimization.
+
+The current row index concatenates all active `(owner,row)` pairs with each
+query and performs a two-dimensional unique/sort. A full `read` also groups
+query bases and invokes the index for both consistency validation and lookup.
+This can be costly; its share of H200 update time has not been measured. Use
+the [lookup microbenchmark](../scripts/benchmark_qwen38_row_lookup.py) to
+separate index, lookup and complete-read wall latency at observed bank sizes:
+
+```bash
+python scripts/benchmark_qwen38_row_lookup.py --device cuda:0 \
+  --owners 4 --rows-per-owner 256 1024 4096 --widths 160 2560 \
+  --queries 512 --warmup 5 --repeats 20 \
+  --out tmp/qwen38_row_lookup_h200.json
+```
+
+The output records the actual device, synchronized timing samples and extra
+CUDA allocated-memory peaks. It validates repeated/missing-address results
+before timing and refuses to overwrite a report. CPU mode is a harness check;
+the benchmark loads no model and measures no training backward. Follow it with
+full-update profiling, including validation-induced host/device synchronization,
+before changing the index or claiming an end-to-end gain.
 
 ## Deferred inference work: budget mask m and expert codes
 
