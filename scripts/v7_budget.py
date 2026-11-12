@@ -1,0 +1,233 @@
+"""Differentiable V7 shifted-score write budget with a nonnegative multiplier.
+
+Only the budget uses z_prime = z - stopgrad(min(z)) + stopgrad(T). Every
+nonempty table uses the same clipped mask formula, including q=0 when F<=B.
+Binding masks are located without autograd; q is then rebuilt from the
+shifted-score active-set formula. All reductions and root search use FP64.
+The detached population standard deviation has a fixed lower bound of 1.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+
+import torch
+from torch import Tensor
+
+
+SCHEMA = "v7_shifted_score_nonnegative_budget_v4"
+TEMPERATURE_FLOOR = 1.
+
+
+@dataclass(frozen=True)
+class WriteBudgetResult:
+    m: Tensor
+    q: Tensor
+    T: Tensor
+    active: Tensor
+    upper: Tensor
+    weighted_sum: Tensor
+    bound: bool
+    frequency_sum: Tensor
+    rounding_deficit: Tensor
+    degenerate: str | None
+    precision_corrected: bool
+    native_weighted_sum: Tensor
+    score_min: Tensor
+    shifted_scores: Tensor
+
+
+def _temperature(scores: Tensor) -> Tensor:
+    with torch.no_grad():
+        z = scores.double()
+        if z.numel() < 2 or bool(torch.all(z == z[0])):
+            return z.new_tensor(TEMPERATURE_FLOOR)
+        value = z.std(unbiased=False)
+        if not bool(torch.isfinite(value)):
+            raise FloatingPointError("nonconstant scores have an unrepresentable population std")
+        return value.clamp_min(TEMPERATURE_FLOOR)
+
+
+def _locate(scores: Tensor, p: Tensor, T: Tensor, budget: float):
+    """Return a locally valid active set, or an explicit saturated plateau."""
+    with torch.no_grad():
+        z = scores.detach()
+        lower, upper = z.new_zeros(()), (z / p).max()
+        if not bool(torch.isfinite(lower) & torch.isfinite(upper)) or not bool(lower < upper):
+            raise FloatingPointError("write-budget root cannot be represented in FP64")
+        # No per-iteration host synchronization; search only q >= 0.
+        for _ in range(80):
+            middle = lower + (upper - lower) * .5
+            mass = (p * ((z - middle * p) / T).clamp(0., 1.)).sum()
+            too_large = mass > budget
+            lower = torch.where(too_large, middle, lower)
+            upper = torch.where(too_large, upper, middle)
+        q = upper
+        for _ in range(8):
+            raw = (z - q * p) / T
+            active, full = (raw > 0) & (raw < 1), raw >= 1
+            if not bool(active.any()):
+                mass = p[full].sum()
+                if float(mass) != budget:
+                    raise FloatingPointError("empty active set does not exactly fill the budget")
+                low = (z[~full] / p[~full]).max().clamp_min(0.)
+                high = ((z[full] - T) / p[full]).min()
+                if not bool(low <= high):
+                    raise FloatingPointError("invalid saturated root interval")
+                return active, full, low + (high - low) * .5, "saturated_plateau"
+            denominator = p[active].square().sum()
+            if not bool(torch.isfinite(denominator) & (denominator > 0)):
+                raise FloatingPointError("active-set denominator cannot be represented")
+            next_q = ((p[active] * z[active]).sum() + T * (p[full].sum() - budget)) / denominator
+            if not bool(torch.isfinite(next_q)) or bool(next_q < 0):
+                raise FloatingPointError("nonnegative write-budget multiplier cannot be represented")
+            next_raw = (z - next_q * p) / T
+            if torch.equal(active, (next_raw > 0) & (next_raw < 1)) and torch.equal(full, next_raw >= 1):
+                return active, full, next_q, None
+            q = next_q
+        raise FloatingPointError("active-set classification did not stabilize at a numerical boundary")
+
+
+def _conservative_round(ideal: Tensor, p: Tensor, original_p: Tensor, dtype, budget: float,
+                        active: Tensor, *, target_mass: float | None = None):
+    """Round only downward; preserve the smooth projection derivative elsewhere.
+
+For FP32, a cast that rounded upward is moved one representable value toward
+zero. A final scalar correction handles reduction error and checks both the
+FP64 reference sum and the native input-dtype reduction. The amount removed
+is returned explicitly, never silently counted as an exactly filled budget.
+"""
+    with torch.no_grad():
+        value = ideal.detach().to(dtype)
+        zero = torch.zeros_like(value)
+        upward = value.double() > ideal.detach()
+        value = torch.where(upward, torch.nextafter(value, zero), value)
+        corrected = bool(upward.any())
+        tolerance = 32 * torch.finfo(dtype).eps * max(1., abs(budget))
+        for _ in range(8):
+            reference_sum = (p * value.double()).sum()
+            native_sum = (original_p * value).sum()
+            excess = max(float(reference_sum) - budget, float(native_sum) - budget, 0.)
+            if excess <= 0:
+                break
+            if excess > tolerance:
+                raise FloatingPointError("write-budget residual exceeds the declared rounding tolerance")
+            eligible = active & (value > 0)
+            if not bool(eligible.any()):
+                # An exactly saturated equality may have only upper rows.
+                eligible = value > 0
+            if not bool(eligible.any()):
+                raise FloatingPointError("cannot repair a positive budget residual")
+            index = torch.argmax(torch.where(eligible, p, torch.zeros_like(p)))
+            margin = 8 * torch.finfo(native_sum.dtype).eps * max(1., abs(budget))
+            target = (value[index].double() - (excess + margin) / p[index]).clamp_min(0.)
+            value[index] = torch.nextafter(target.to(dtype), zero[index])
+            corrected = True
+        reference_sum = (p * value.double()).sum()
+        native_sum = (original_p * value).sum()
+        if bool(reference_sum > budget) or bool(native_sum > budget):
+            raise FloatingPointError("conservative rounding failed to enforce the budget")
+        deficit = ideal.new_tensor(budget if target_mass is None else target_mass) - reference_sum
+        if float(deficit) > tolerance:
+            raise FloatingPointError("write-budget rounding deficit exceeds the declared tolerance")
+    # Numerical directed rounding has the cast's identity derivative. This
+    # does not detach q or replace its cross-row projection derivative.
+    rounded = ideal.to(dtype)
+    m = rounded + (value - rounded).detach()
+    return m, corrected
+
+
+def _solve_fixed_temperature(scores: Tensor, frequencies: Tensor, budget: float, T: Tensor,
+                             score_min: Tensor | None = None) -> WriteBudgetResult:
+    """Fixed detached T/min form for the prescribed local derivative checks.
+
+Finite differences must hold both observed T and min fixed. Recomputing min
+tests the forward shift invariance, not the specified stop-gradient path.
+"""
+    raw, p = scores.double(), frequencies.detach().double()
+    T = T.detach().to(device=scores.device, dtype=torch.float64)
+    if score_min is None:
+        score_min = raw.detach().min() if raw.numel() else raw.new_zeros(())
+    else:
+        score_min = score_min.detach().to(device=scores.device, dtype=torch.float64)
+    z = raw - score_min + T
+    if not bool(torch.isfinite(z).all()):
+        raise FloatingPointError("shifted write-budget scores cannot be represented in FP64")
+    total = p.sum()
+    zero_graph = (raw * 0.).sum()
+    empty_mask = torch.zeros_like(scores, dtype=torch.bool)
+    if not raw.numel():
+        return WriteBudgetResult(scores * 0., zero_graph, T, empty_mask, empty_mask, total,
+            False, total, total, "empty", False, (frequencies * scores).sum(), score_min, z)
+    bound = bool(total > budget)
+    if not bound:
+        q, active, upper, degenerate = zero_graph, empty_mask, ~empty_mask, "unbound"
+    elif budget == 0:
+        q = (z.detach() / p).max().clamp_min(0.) + zero_graph
+        active, upper, degenerate = empty_mask, empty_mask, "zero_budget"
+    else:
+        active, upper, q_value, degenerate = _locate(z, p, T, budget)
+        if degenerate is not None:
+            # The finite saturated plateau uses its midpoint and the existing
+            # zero subgradient convention, including a collapsed interval.
+            q = q_value + zero_graph
+        else:
+            # Algebraically sum_A(p*z_prime/T)+sum_U(p)-B divided by
+            # sum_A(p^2/T). q remains differentiable through raw scores.
+            q = ((p[active] * z[active]).sum() + T * (p[upper].sum() - budget)) / p[active].square().sum()
+    if not bool(torch.isfinite(q.detach())) or bool(q.detach() < 0):
+        raise FloatingPointError("nonnegative write-budget multiplier cannot be represented")
+    # One forward formula, also for the nonbinding q=0 solution. In that case
+    # the ordinary clamp boundary derivative is retained: there is no m=ones
+    # shortcut. For binding saturated rows retain the active-set convention.
+    ideal = ((z - q * p) / T).clamp(0., 1.)
+    if bound:
+        ideal = torch.where(active, ideal, ideal.detach() + zero_graph)
+    target_mass = budget if bound else float(total)
+    m, corrected = _conservative_round(ideal, p, frequencies, scores.dtype, budget, active,
+                                       target_mass=target_mass)
+    mass = (p * m.double()).sum()
+    return WriteBudgetResult(m, q, T, active, upper, mass, bound, total,
+        mass.new_tensor(target_mass) - mass, degenerate, corrected, (frequencies * m).sum(), score_min, z)
+
+
+def solve_write_budget(scores: Tensor, frequencies: Tensor, budget: float = 10.) -> WriteBudgetResult:
+    """Solve the protocol's full-table mask, preserving score gradients.
+
+    Inputs are one-dimensional finite FP32/FP64 tensors on one device. The
+    frequency estimates are fixed data in (0, 1]. Budget is finite and >= 0.
+    ``weighted_sum`` is the authoritative FP64 sum over the returned masks.
+    ``bound`` means F>B. Nonbinding tables use q=0 in the same shifted-score
+    clamp formula; its boundary derivative is not replaced by zero. min(z)
+    and the population std are detached, while z and binding q retain their
+    gradients. T=max(population_std(scores),1), including T=1 for equal,
+    singleton and empty scores. Empty tables return empty masks
+    and use zero as an inert score_min convention.
+
+    Returned FP32 masks are conservatively rounded; the
+    disclosed deficit is at most 32*eps(dtype)*max(1,B). A nonrepresentable
+    root or an excessive residual raises rather than returning a bad budget.
+    This is rounding loss from min(F,B), not unused budget when F<B. The
+    ideal multiplier/masks satisfy q>=0, S<=B and q*(S-B)=0; directed rounding
+    may leave the explicitly reported tiny slack on a binding solve.
+
+    The reported active/upper masks are the active set used for the q
+    derivative, before the disclosed numerical rounding correction. Exact
+    saturation plateaus and B=0 use a zero score subgradient. Binding
+    saturated rows retain the prior zero boundary-subgradient convention.
+    """
+    if not isinstance(scores, Tensor) or not isinstance(frequencies, Tensor):
+        raise TypeError("scores and frequencies must be tensors")
+    if scores.ndim != 1 or frequencies.shape != scores.shape or frequencies.device != scores.device:
+        raise ValueError("scores and frequencies must have the same one-dimensional shape and device")
+    if scores.dtype not in (torch.float32, torch.float64) or frequencies.dtype not in (torch.float32, torch.float64):
+        raise TypeError("write-budget inputs must be FP32 or FP64")
+    if frequencies.requires_grad:
+        raise ValueError("frequencies are fixed data and must not require gradients")
+    if isinstance(budget, bool) or not isinstance(budget, (int, float)) or not math.isfinite(budget) or budget < 0:
+        raise ValueError("budget must be a finite nonnegative scalar")
+    if not bool(torch.isfinite(scores).all()) or not bool(torch.isfinite(frequencies).all()):
+        raise ValueError("write-budget inputs must be finite")
+    if not bool(((frequencies > 0) & (frequencies <= 1)).all()):
+        raise ValueError("frequencies must lie in (0, 1]")
+    return _solve_fixed_temperature(scores, frequencies, float(budget), _temperature(scores))

@@ -26,11 +26,14 @@ multi-tensor adjoint, and continuation versus checkpoint restoration of a
 small interface model. These tests validate the training components; they do
 not validate the distributed Qwen3.8 forward or the new unigram read path.
 
-Local verification on 2026-11-12: `python -m pytest -q` passed **496 tests**,
+Initial verification on 2026-11-12, before the 8B V7.5 publication:
+`python -m pytest -q` passed **496 tests**,
 including all four optional native adapter/split-precision CPU boundary checks.
 Those four tests skip when the separate `delta_ngram` reference package is
 not installed. The Looped training package itself does not import or require
 that reference package. No full Qwen3.8 model was loaded or GPU run launched.
+The later combined repository check is recorded in the
+[V7.5 publication receipt](validation/v75_publication.json).
 
 ## Training semantics that must remain explicit
 

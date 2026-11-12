@@ -8,11 +8,12 @@ version = "0.1.0"
 description = "Sparse n-gram delta memory with conversational read/write feedback"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["torch>=2.5,<3", "transformers>=4.57,<6", "PyYAML>=6,<7"]
+dependencies = ["torch>=2.5,<3", "transformers>=4.57,<6", "PyYAML>=6,<7", "numpy>=1.24,<3"]
 
 [project.optional-dependencies]
 plots = ["matplotlib>=3.7"]
 test = ["pytest>=8"]
+v75-data = ["pyarrow>=14"]
 
 [project.scripts]
 ldn = "looped_delta_ngram.cli:main"

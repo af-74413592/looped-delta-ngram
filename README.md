@@ -2,12 +2,23 @@
 
 Sparse, per-episode delta memory around a frozen language model. Facts and questions share one conversational execution path; memory reads and writes carry information between turns.
 
-The package supports historical P1 checkpoints and a new full-table association reader. New runs default to all **2 × 16,384 = 32,768 physical slots**, including never-written and zero-valued slots. Historical P1 v1/v2 runs searched only registered rows; their results do not establish full-space retrieval. **Looped** describes feedback from memory to the model and back into memory. There is one association read per eligible turn, not repeated internal reasoning iterations.
+The P1 implementation supports historical checkpoints and a full-table association reader. New P1 runs default to all **2 × 16,384 = 32,768 physical slots**, including never-written and zero-valued slots. Historical P1 v1/v2 runs searched only registered rows; their results do not establish full-space retrieval. **Looped** describes feedback from memory to the model and back into memory. P1 has one association read per eligible turn, not repeated internal reasoning iterations.
+
+## Current model versions
+
+| Version | Entry and status |
+| --- | --- |
+| **Qwen3-8B V7.5** | [Training and data guide](docs/v75_8b.md), with the explicit `scripts/train_v75.py` entry. Fixed .99 bias-corrected EMA, first-input-then-output successor features, paired R/X readouts and the slim QA/raw recipe. |
+| **Qwen3.8** | [Training components](docs/qwen38_training.md): separate native/unigram priors, causal batching, active-row state, adjoints and evaluation handoff. Full native model integration remains pending. |
+
+The `ldn` commands and P1 configurations below retain the historical 0.6B workflow.
+Use the 8B guide for V7.5; its frozen input/calibration contracts and 4096-dimensional
+memory are distinct from the Qwen3.8 native interface.
 
 ## Quick start
 
 ```bash
-python -m pip install -e '.[test]'
+python -m pip install -e '.[test,plots]'
 ldn --help
 ldn train --config configs/p1_controlled80anneal.yaml --print-config
 python -m pytest -q
@@ -15,7 +26,7 @@ python -m pytest -q
 
 For an already provisioned experiment environment, install with `python -m pip install -e . --no-deps` to keep its existing Torch and Transformers versions.
 
-Training requires the locally cached **Qwen/Qwen3-0.6B** model at revision `c1899de289a04d12100db370d81485cdf75e47ca` and the checksum-pinned M1 release bundle. Model weights, generated datasets, and run artifacts live outside this repository.
+The P1 configurations require the locally cached **Qwen/Qwen3-0.6B** model at revision `c1899de289a04d12100db370d81485cdf75e47ca` and the checksum-pinned M1 release bundle. Model weights, generated datasets, and run artifacts live outside this repository.
 
 The example configurations use the sibling `looped-delta-ngram-p1` artifact directory. Override it when working elsewhere:
 
@@ -61,7 +72,8 @@ src/looped_delta_ngram/
 configs/        declarative experiments
 tests/          CPU contracts and isolated GPU regression harness
 docs/           protocol, compatibility, and validation receipts
-scripts/        offline plotting, report analysis, and source archiving
+scripts/        V7.5 training/data/evaluation entrypoints and their required helpers;
+                offline plotting, report analysis, and source archiving
 ```
 
 ## Experiment stages
@@ -91,7 +103,9 @@ The unified CLI also passed an end-to-end comparison against the old training sc
 
 All six evaluation conditions also reproduced the historical metrics and predictions exactly on that four-episode subset; see [the condition regression](docs/validation/evaluation_conditions_comparison.json).
 
-The local CPU suite passed **496 tests**, including the new Qwen3.8 training-component tests and four optional checks against the installed native adapter/precision package. Coverage includes full-table candidate and gradient contracts, historical memory parity, canonical and Hotpot answer scoring, checkpoint loading, optimizer migration, sampler restoration, conditions, and diagnostic boundaries. The frozen legacy code exists only as a hashed test fixture; it is excluded from the installed package. These CPU results do not establish full-model Qwen3.8 training or throughput.
+The local CPU suite passed **869 tests**, with one optional 0.6B tokenizer test skipped because its local model cache was absent. The suite includes V7.5 runtime/training/data checks, Qwen3.8 training-component tests and four optional checks against the installed native adapter/precision package. A separate V7.5 CPU comparison against the frozen experiment source matched both R/X arms exactly through four QA updates and one raw update, including all writer gradients/weights, AdamW state, RNG and memory fingerprints. See the [publication receipt](docs/validation/v75_publication.json). These CPU results do not establish full-model Qwen3.8 training or throughput.
+
+Historical coverage also includes full-table candidate and gradient contracts, memory parity, canonical and Hotpot answer scoring, checkpoint loading, optimizer migration, sampler restoration, conditions, and diagnostic boundaries. The frozen legacy code exists only as a hashed test fixture; it is excluded from the installed package.
 
 A bounded 12-update full-table diagnostic reduced zero-valued rows' mean QA read mass from 99.287% to 6.356% on the same training reference episode. This shows that AdamW can escape the initial dilution in that probe; it does not establish held-out QA accuracy. Its weights are diagnostic artifacts, not a formal training initialization or resumable checkpoint.
 
