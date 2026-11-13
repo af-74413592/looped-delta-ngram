@@ -158,10 +158,10 @@ def capture_contract():
         ("decoder.layers.0.self_attention",), CAPTURE_ID)
 
 
-def new_addons():
+def new_addons(*, writer_variant="compact_bypass"):
     features = V75SourceFeatures(torch.zeros(16, 16), .2, .3,
         calibration_identity_sha256=CALIBRATION_ID, capture_identity_sha256=CAPTURE_ID)
-    return V75Qwen38Addons(features, vocab_size=4, accumulation="float32")
+    return V75Qwen38Addons(features, vocab_size=4, accumulation="float32", writer_variant=writer_variant)
 
 
 def fixture_caps(source):
@@ -234,13 +234,20 @@ def test_builder_source_features_successor_head_score_and_raw_slots_are_connecte
         assert method["source_features"]["features"] == ["H", "R4", "p_forward", "p_backward"]
         assert method["writer"]["native_head_dim"] == method["writer"]["unigram_head_dim"] == 32
         assert method["native_readout"]["code_dim"] == method["unigram_readout"]["code_dim"] == 64
-        assert method["target_hidden_widths"] == {"native": 256, "unigram": 2560}
+        assert method["target_hidden_widths"] == {"native": 256, "unigram": 128}
         assert method["score_hidden_widths"] == {"native": 128, "unigram": 128}
         assert addons.writer.native.config.cap_mode == "none"
         assert addons.writer.unigram.config.cap_mode == "complete_target"
         assert addons.writer.native.successor_projection.weight.shape == (256, 2561)
-        assert addons.writer.unigram.successor_projection.weight.shape == (2560, 2561)
-        assert method["direct_target_bypass"] is False
+        assert addons.writer.unigram.successor_projection.weight.shape == (128, 2561)
+        assert method["direct_target_bypass"] is True
+        assert method["initialization"]["mode"] == "fresh_addons"
+        assert method["initialization"]["paper2_d1_warm_start"] is False
+        assert addons.writer.unigram.direct_coefficient.item() == 0.
+        # Exercise a learned nonzero bypass through real source lookup, the
+        # shared capped target, online EMA, score and occurrence storage.
+        with torch.no_grad():
+            addons.writer.unigram.direct_coefficient.fill_(.025)
         assert backend.policy.state_caps.native == StateCapConfig("native_relative", .1)
         assert backend.policy.state_caps.unigram.mode == "none"
         extras, features, event_sets, code_inputs = {"native": [], "unigram": []}, [], [], {"native": [], "unigram": []}
@@ -319,6 +326,14 @@ def test_builder_source_features_successor_head_score_and_raw_slots_are_connecte
                         radii = event.base_rows.double().norm(dim=-1) * .1
                         raw = (raw * (radii / raw.norm(dim=-1)).clamp_max(1.)[:, None]).float()
                     torch.testing.assert_close(retrieval.occurrence_values[at, block_index], raw)
+                    if name == "unigram":
+                        # Each token occurs once per block here. The first
+                        # bias-corrected EMA is exactly the capped target; the
+                        # second retains the old target with weight .99/1.99.
+                        weight = 1. if block_index == 0 else 1. / 1.99
+                        expected_mixed = (1. - weight) * previous.delta + weight * event.targets
+                        actual_mixed = state.memory.unigram.rows.lookup(event.owner_ids, event.row_ids).delta
+                        torch.testing.assert_close(actual_mixed, expected_mixed)
                     if name == "native":
                         assert bool((retrieval.occurrence_values[at, block_index].double().norm(dim=-1) <= radii).all())
                     assert retrieval.occurrence_codes.shape[-1] == 64
@@ -448,6 +463,7 @@ def test_full_v75_direct_streaming_gradients_and_frozen_backbone_match(tmp_path)
                          "writer.native.target.2.weight", "writer.unigram.target.2.weight",
                          "writer.native.score.2.weight", "writer.unigram.score.2.weight",
                          "writer.native.successor_projection.weight", "writer.unigram.successor_projection.weight",
+                         "writer.unigram.direct_coefficient",
                          "native_readout.code_projection.weight", "unigram_readout.code_projection.weight",
                          "native_readout.query_projection.weight", "unigram_readout.query_projection.weight",
                          "native_readout.rho_a", "unigram_readout.rho_a",

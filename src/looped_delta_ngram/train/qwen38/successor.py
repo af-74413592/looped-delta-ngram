@@ -19,15 +19,20 @@ from torch import Tensor
 class SuccessorConfig:
     mode: str = "none"
     embedding_width: int = 2560
+    unigram_direct_bypass: bool = False
 
     def __post_init__(self):
         if self.mode not in ("none", "v75_hidden"):
-            raise ValueError("successor mode must be none or v75_hidden; widen the MLP instead of adding a bypass")
+            raise ValueError("successor mode must be none or v75_hidden")
         if type(self.embedding_width) is not int or self.embedding_width != 2560:
             raise ValueError("native successor embedding_width must be 2560")
+        if type(self.unigram_direct_bypass) is not bool:
+            raise ValueError("unigram_direct_bypass must be a boolean")
+        if self.unigram_direct_bypass and self.mode == "none":
+            raise ValueError("unigram direct bypass requires v75_hidden successor observations")
 
     def contract(self) -> dict:
-        return {"schema": "qwen38_source_successor_v1", **asdict(self),
+        return {"schema": "qwen38_source_successor_v2", **asdict(self),
                 "selection": "E[next] when pre-block bank row count is zero; U[next] otherwise",
                 "feature": "one selected 2560-vector plus first-write bit; raw FP32 observations",
                 "alignment": "adjacent t+1 within this lane's current source write block only",
@@ -40,9 +45,11 @@ class SuccessorConfig:
                 "unigram_path": ("none" if self.mode == "none" else
                     "zero bias-free 2561-to-target-hidden before SiLU"),
                 "score": "no extra feature; indirect effect through capped target minus old row",
-                "gradient": "E/U observations detached; successor projection and original writer trainable",
+                "gradient": "E/U observations detached; successor projection, enabled direct scalar and original writer trainable",
                 "embedding_tables_registered": False, "embedding_memory_prior": False,
-                "exact_v75_isomorphism": False, "direct_target_bypass": False}
+                "exact_v75_isomorphism": False, "direct_target_bypass": self.unigram_direct_bypass,
+                "direct_target_rule": ("unigram only: shared unconstrained FP32 scalar initialized zero times selected E/U[next], before target cap; first-write bit excluded"
+                                       if self.unigram_direct_bypass else "none")}
 
     @property
     def sha256(self) -> str:

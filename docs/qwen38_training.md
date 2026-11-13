@@ -10,8 +10,10 @@ features, first-input-then-output successors, K=2/code-64/gamma and fixed
 framing. Persistent numerical memory with update-boundary TBPTT and kappa=1024
 is the new 3.8 extension. Generic components and historical fixture recipes
 below remain available, but the three-feature or mixed-only path is not the
-selected counterpart. Target hidden widths are native 256 and unigram 2560,
-with no direct-target bypass. The main method requires a calibrated native
+selected counterpart. Target hidden widths are native 256 and unigram 128,
+with a shared zero-initialized scalar E/U-next bypass before the unigram target
+cap. Add-ons are initialized from scratch; Paper 2 D1 is not imported. Explicit
+`compact` and `wide` controls remain available. The main method requires a calibrated native
 post-write state cap and uses only a target cap for zero-base unigram EMA.
 
 The Paper 2 reference code supplies a reusable native adapter; the mcore
@@ -139,7 +141,7 @@ The [native integration receipt](validation/qwen38_native_fusion_retention_revie
 records the tested source hashes and the Paper 2/native source references.
 No complete model, actual corpus pass or GPU run was performed.
 
-The current native-width and scaling revision is recorded separately in the
+The preceding native-width and scaling revision is recorded separately in the
 [width/scaling review](validation/qwen38_native_widths_scaling_review.json).
 It covers full-width 256/2560 direct/streaming and resume parity, native state
 caps, factorized head projections, batch/cached priors, immutable exposure
@@ -147,6 +149,15 @@ arrays, typed checkpoints and external corpus-prior construction. Its CPU
 parameter/row census and synthetic million-address checks are described in
 [the scaling contract](qwen38_v75_correspondence.md#scaling-changes-and-measured-boundaries).
 Earlier receipts retain their historical source identities and results.
+
+The current fresh compact-bypass revision passed **1893 tests, 1 skipped**
+in the complete offline CPU suite. The skip is the optional unavailable local
+Qwen tokenizer. The [compact-bypass receipt](validation/qwen38_compact_bypass_review.json)
+records zero-scalar parity, trainable scalar and MLP gradients, shared capped
+score/EMA/occurrence targets, direct/streaming parity, exact checkpoint
+continuation, cross-variant rejection and the 10,269,389-parameter census.
+All 84 frozen V7.5 source hashes still match. This is CPU component and
+tiny-backbone integration evidence; no full-model GPU training was started.
 
 ## Training semantics that must remain explicit
 
@@ -1097,7 +1108,7 @@ complete model/data launcher and formal evaluation are still unfinished.
 
 | Open work | What exists now | What is still required |
 | --- | --- | --- |
-| 1. Qwen3.8 writer | Main V7.5 counterpart fixes H/R4/p_forward/p_backward, head embeddings and E/U-next; target hidden widths 256/2560, no bypass, native state cap and unigram target cap | Produce native attention calibration and cap values; load actual weights/data and validate the full-model path. Native complete-row EMA and physical collisions remain declared adaptations. |
+| 1. Qwen3.8 writer | Main V7.5 counterpart fixes H/R4/p_forward/p_backward, head embeddings and E/U-next; fresh target hidden widths 256/128 plus zero-initialized unigram scalar bypass, native state cap and unigram target cap | Produce native attention calibration and cap values; load actual weights/data and validate the full-model path. Native complete-row EMA and physical collisions remain declared adaptations. |
 | 2. Training budget m and caps | Connected EMA/exposure/budget/mask/pruning chain; array-based physical-bucket DF priors, cached p0, leveled exposure counts and typed boundary snapshots | Run the real frozen corpus through the actual model to build and verify the prior artifact; select B, bank allocation, smoothing and cap values, then validate full-stream feasibility and behavior. Tiny fixture frequencies are not the real corpus prior. |
 | 3. Unigram readout and fusion | Main counterpart uses K=2 occurrences, code-64 routing and gamma in both banks; zero-base unigram broadcast with unit fusion gates after native PLE convolution; source mixed reads and query contextual reads are wired | Validate the native mean-stream query representation, accumulation precision, full-model empty identity and learning. Generic alternative fusion modules remain available but are not the selected V7.5 counterpart. |
 | 4. Real native forward and multiple GPUs | Single-process backend plus audited public-mcore `Qwen38ModelBinding` for an already loaded frozen eval model; exact layer-number-2 PLE binding, one label shift, native token CE and bounded reader backward; combined CPU stack test | Implement actual weights/runtime loading and acceptance on the real checkpoint; add EP/TP/PP/CP/SP schedules, dummy collectives, global denominator and gradient SUM. Recompute/packing/CUDA graphs are unsupported. Validate native precision and measure H200 memory/throughput. |

@@ -18,7 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 
-def parameter_census(native_hidden=256, unigram_hidden=2560):
+def parameter_census(native_hidden=256, unigram_hidden=128, *, unigram_direct_bypass=True):
+    """Count the current compact-bypass recipe, or an explicitly chosen control."""
+    if type(unigram_direct_bypass) is not bool:
+        raise ValueError("unigram_direct_bypass must be a boolean")
     feature_dim, head_dim, code_dim, score_hidden = 10240, 32, 64, 128
     result = {}
     for name, hidden, width in (("native", native_hidden, 160), ("unigram", unigram_hidden, 2560)):
@@ -28,6 +31,7 @@ def parameter_census(native_hidden=256, unigram_hidden=2560):
             "successor_projection": 2561 * hidden,
             "score_with_bias": (feature_dim + head_dim + 2 * width + 2) * score_hidden + score_hidden + 1,
         }
+    result["unigram"]["direct_scalar"] = int(unigram_direct_bypass)
     result["head_embeddings"] = (16 + 1) * head_dim
     result["readouts"] = 2 * ((feature_dim + head_dim + 2560) * code_dim + 4)
     result["source_pool"] = 2
@@ -57,15 +61,21 @@ def persistent_row_components(width, code_dim=64):
 
 
 def analytic_report(tokens=128, native_rows=100_000, unigram_rows=100_000):
-    old, current = parameter_census(128, 128), parameter_census()
+    old = parameter_census(128, 128, unigram_direct_bypass=False)
+    compact = parameter_census(unigram_direct_bypass=False)
+    wide = parameter_census(256, 2560, unigram_direct_bypass=False)
+    current = parameter_census()
     native, unigram = row_census(160), row_census(2560)
     return {
-        "schema": "qwen38_scaling_census_v1",
+        "schema": "qwen38_scaling_census_v2",
         "units": "bytes are binary bytes; MiB = bytes / 1048576",
-        "old_hidden_128": old,
-        "current_hidden_native256_unigram2560": current,
-        "parameter_increase": current["total"] - old["total"],
-        "fp32_parameter_gradient_adam_byte_increase": current["fp32_parameter_gradient_adam_bytes"] - old["fp32_parameter_gradient_adam_bytes"],
+        "historical_native128_unigram128": old,
+        "main_native256_unigram128_bypass": current,
+        "compact_native256_unigram128": compact,
+        "wide_control_native256_unigram2560": wide,
+        "main_parameter_saving_vs_wide": wide["total"] - current["total"],
+        "main_fp32_parameter_gradient_adam_byte_saving_vs_wide": wide["fp32_parameter_gradient_adam_bytes"] - current["fp32_parameter_gradient_adam_bytes"],
+        "historical_width_expansion_parameter_increase": wide["total"] - old["total"],
         "row_payloads": {"native": native, "unigram": unigram},
         "persistent_row_components": {"native": persistent_row_components(160), "unigram": persistent_row_components(2560)},
         "example_active_rows": {"native": native_rows, "unigram": unigram_rows,
@@ -90,7 +100,7 @@ def analytic_report(tokens=128, native_rows=100_000, unigram_rows=100_000):
     }
 
 
-def actual_parameter_count(native_hidden=256, unigram_hidden=2560):
+def actual_parameter_count(native_hidden=256, unigram_hidden=128, *, unigram_direct_bypass=True):
     """Construct the real writer and gates on meta, allocating no full weights."""
     import torch
     from looped_delta_ngram.train.qwen38.retrieval import V75ReadoutGate
@@ -101,7 +111,7 @@ def actual_parameter_count(native_hidden=256, unigram_hidden=2560):
         writer = TwoBankWriter(feature_dim=10240, native_head_dim=32, unigram_head_dim=32, vocab_size=4,
             native=BankWriterConfig(native_hidden, 128, .001, .001, -3., "none"),
             unigram=BankWriterConfig(unigram_hidden, 128, .001, .001, -3., "complete_target"),
-            successor=SuccessorConfig("v75_hidden"))
+            successor=SuccessorConfig("v75_hidden", unigram_direct_bypass=unigram_direct_bypass))
         gates = [V75ReadoutGate(10272) for _ in range(2)]
     features = V75SourceFeatures(torch.zeros(16, 16), .2, .3,
         calibration_identity_sha256="b" * 64, capture_identity_sha256="a" * 64)

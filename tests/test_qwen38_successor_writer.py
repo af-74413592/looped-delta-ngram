@@ -277,7 +277,7 @@ def test_wider_hidden_generates_independent_directions_through_the_mlp_without_b
     assert inputs.grad is None and outputs.grad is None
     assert events.unigram.targets[-1].count_nonzero() == 0
     assert not module.contract()["successor"]["direct_target_bypass"]
-    with pytest.raises(ValueError, match="widen the MLP"):
+    with pytest.raises(ValueError, match="successor mode"):
         SuccessorConfig("wide_residual")
 
 

@@ -196,16 +196,24 @@ class _BankHead(nn.Module):
         nn.init.constant_(self.score[-1].bias, config.score_output_bias)
         self.successor_projection = None
         self.successor_path = "none"
+        self.register_parameter("direct_coefficient", None)
 
-    def configure_successor(self, path, embedding_width):
+    def configure_successor(self, path, embedding_width, *, direct_bypass=False):
         if path != "hidden" or self.successor_projection is not None:
             raise ValueError("successor projection must be configured exactly once")
+        if direct_bypass and self.width != embedding_width:
+            raise ValueError("direct successor bypass requires matching target and embedding widths")
         width = self.config.hidden_dim
         # Reuse V7.5's zero-projection helper, including its preservation of the
         # caller's RNG and the existing writer function at attachment.
         self.successor_projection = zero_projection(embedding_width, width,
             device=self.target[0].weight.device, dtype=torch.float32)
         self.successor_path = path
+        if direct_bypass:
+            # A linear zero-initialized scalar keeps the narrow writer's
+            # initial function and caller RNG unchanged, but learns at zero.
+            self.direct_coefficient = nn.Parameter(torch.zeros((),
+                device=self.target[0].weight.device, dtype=torch.float32))
 
     def forward(self, features, batch, token, head_features, base, old_delta, counts, caps,
                 successor_features=None, successor_hidden=None):
@@ -226,6 +234,12 @@ class _BankHead(nn.Module):
         elif self.successor_path == "hidden":
             h = h + self.successor_projection(successor_features)
         target = self.target[2](self.target[1](h)).float()
+        if self.direct_coefficient is not None:
+            if successor_features is None or successor_hidden is not None:
+                raise ValueError("direct bypass requires the selected raw successor observation")
+            # The final column is the first-write bit, not part of the E/U
+            # vector. Cap, score, EMA and occurrences share this final target.
+            target = target + self.direct_coefficient * successor_features[:, :self.width]
         mode = self.config.cap_mode
         if mode == "none":
             if caps is not None:
@@ -286,7 +300,8 @@ class TwoBankWriter(nn.Module):
             nn.init.normal_(self.unigram_head_embedding.weight, std=.02)
         if successor.mode != "none":
             self.native.configure_successor("hidden", successor.embedding_width)
-            self.unigram.configure_successor("hidden", successor.embedding_width)
+            self.unigram.configure_successor("hidden", successor.embedding_width,
+                direct_bypass=successor.unigram_direct_bypass)
 
     def contract(self):
         return {"schema": "qwen38_two_bank_complete_target_writer_v1", "feature_dim": self.feature_dim,

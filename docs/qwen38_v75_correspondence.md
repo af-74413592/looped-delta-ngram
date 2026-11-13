@@ -7,18 +7,23 @@ calibration, corpus priors and calibrated cap values. CPU fixtures establish
 component behavior; they are not full-model training or quality evidence.
 
 The [original integration receipt](validation/qwen38_v75_long_stream_review.json)
-records the preceding implementation. The current method widens the MLPs,
-requires a native state cap and removes the direct-target bypass. It also
-uses array-based frequencies and factorized writer projections. The current
+records an earlier implementation. The current method uses a freshly
+initialized compact unigram writer plus a shared scalar E/U-next bypass,
+and requires a native state cap. It also uses array-based frequencies and
+factorized writer projections. The historical
 [width and scaling review](validation/qwen38_native_widths_scaling_review.json)
-records its validation. All 84 published V7.5 source files remain separate.
+records the preceding wide writer's validation. All 84 published V7.5 source files remain separate.
+The [compact-bypass review](validation/qwen38_compact_bypass_review.json)
+records the current configuration: 1893 offline CPU tests passed, one optional
+tokenizer test skipped. It includes exact zero-scalar parity, live gradients,
+native-adapter integration and checkpoint continuation, not full-model quality evidence.
 
 ## V7.5 correspondence and native adaptations
 
 | Part | Implemented method | Explicit Qwen3.8 adaptation |
 | --- | --- | --- |
 | Source features | `[H, R4, p_forward, p_backward]` plus a learned 32-wide head embedding; two trainable attention-pool scalars | H is 2560 wide. Capture actual normalized, post-RoPE Q/K at softmax attention sites; exclude GDN layers explicitly. Bind a native full-position baseline to the capture identity. |
-| Target | Two-layer SiLU MLP, small output initialization; next-token feature enters before SiLU | Native row 160 uses hidden 256 and an uncapped complete target followed by mandatory state projection. Unigram row 2560 uses hidden 2560 and a smooth tanh target cap. Score heads remain 128 because they output a scalar. |
+| Target | Two-layer SiLU MLP, small output initialization; next-token feature enters before SiLU | Native row 160 uses hidden 256 and an uncapped complete target followed by mandatory state projection. Unigram row 2560 uses hidden 128, a shared scalar E/U-next bypass, then a smooth tanh target cap. Score heads remain 128 because they output a scalar. |
 | Next token | `first_input_then_output`: E[next] on first active-row write, U[next] thereafter; first-write bit; zero-initialized projection into target hidden layer | Native counts belong to physical PLE buckets, unigram counts to token IDs. Same-block events use pre-block counts. No query/answer lookup or next-block lookahead. |
 | Score | Four source features + head embedding + detached old row + target-minus-old + log1p count | Native old row is T0+delta; unigram old row is zero-base state. The score's target path remains differentiable. |
 | Online update | One averaged update per touched row/block, fixed alpha=.99; independent budget m | Native uses complete-row EMA around frozen T0, without zero-base bias correction. Unigram uses the V7.5 bias-corrected rule. Native physical collisions are averaged; there is no exact-key collision replacement. |
@@ -47,14 +52,35 @@ capture and source framing.
 
 The correspondence follows the two-layer MLP structure, not the 8B hidden
 width. Native target hidden width is 256 for row 160; unigram target hidden
-width is 2560 for row 2560. Thus the last linear layer can have full row rank.
-This removes the architectural narrow-output subspace; it does not guarantee
-that training learns every possible direction or that arbitrary targets are
-reachable for every source input. No direct-target bypass remains. The raw
-E/U-next observation and first-write bit still enter through the zero-initialized
-hidden projection before SiLU. Widening both target heads, including their
-next-token projections, adds 39,101,440 parameters over the preceding 128-wide
-implementation, rather than counting only the unigram input matrix.
+width is 128 for row 2560. Both banks retain the zero-initialized hidden
+projection of raw E/U-next plus the first-write bit before SiLU. Unigram also
+adds `g * selected_E_or_U_next` to the MLP output before the smooth target cap;
+the first-write bit is excluded from this direct vector. A single FP32 linear
+parameter g starts at zero with a live gradient. The capped target is used by
+the score, EMA and occurrence paths. There is no native direct bypass.
+
+`V75Qwen38Addons(..., writer_variant="compact_bypass")` is the default.
+`compact` selects the same narrow writer without a bypass; `wide` selects
+unigram hidden 2560 without a bypass. The main configuration has 10,269,389
+add-on parameters, compared with 10,269,388 for compact and 47,707,596 for
+wide. The shared scalar provides a token-dependent embedding direction, not
+an arbitrary full-rank target map; alignment with the injection space still
+needs full-model validation.
+
+All variants initialize new writer/readout parameters with declared seed 17;
+no Paper 2 D1 weights or optimizer state are loaded. Writer hidden layers use
+the standard Linear initializer, head embeddings have std .02, target/score
+output weights std .001, target bias zero and score bias log(.05/.95).
+Successor hidden projections and the enabled direct scalar start at zero.
+Routing projections and gamma use their declared fresh defaults. The caller
+supplies a newly constructed calibrated `V75SourceFeatures` for a fresh run;
+the addon constructor does not reset caller-owned pooling parameters.
+Frozen backbone weights, native T0 and native readout are reused.
+
+The method contract is v3 and records the variant and fresh initialization.
+Completed-boundary resume remains explicit and requires matching manifests
+and tensor/optimizer signatures. An old wide or D1 checkpoint is not silently
+converted into the new main configuration.
 
 The main method requires a hard radial projection after native event
 averaging and EMA. `StateCapConfig("native_relative", c)` enforces
@@ -135,7 +161,8 @@ the same target/routing computation and gradients without saving sixteen
 copies of the wide token input. EBAP attention already accumulates layers
 into one running sum; it does not retain all layers' probability tensors.
 
-The CPU scale checks record these concrete quantities:
+The historical wide-writer CPU scale checks record these concrete quantities
+(the parameter and optimizer-byte rows below do not describe today's compact default):
 
 | Measurement | Result | Scope |
 | --- | --- | --- |

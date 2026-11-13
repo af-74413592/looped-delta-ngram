@@ -36,20 +36,28 @@ def source_framing(tokenizer) -> SourceFraming:
 class V75Qwen38Addons(nn.Module):
     """Trainable additions with the V7.5 feature, target, score and read paths.
 
-    The supplied feature producer must be a calibrated V75SourceFeatures.
+    A fresh run supplies a newly constructed calibrated V75SourceFeatures;
+    this constructor does not reset caller-owned pooling parameters.
     Native complete targets are uncapped; a mandatory post-write state bound
     protects their residual about frozen T0. Unigram uses the original smooth
-    tanh target cap and no state projection. Target hidden widths follow native
-    row widths instead of copying the 8B bottleneck: native 256, unigram 2560.
+    tanh target cap and no state projection. Fresh initialization is the main
+    path: native hidden 256, unigram hidden 128 plus a zero-initialized shared
+    scalar E/U-next bypass. Compact and wide controls are explicit variants.
     """
 
-    def __init__(self, features, *, vocab_size: int, accumulation: str, seed: int = 17):
+    def __init__(self, features, *, vocab_size: int, accumulation: str, seed: int = 17,
+                 writer_variant: str = "compact_bypass"):
         super().__init__()
         from .source_features import V75SourceFeatures
         if not isinstance(features, V75SourceFeatures) or features.feature_dim != 4 * 2560:
             raise TypeError("the V7.5 counterpart requires calibrated [H,R4,p_forward,p_backward]")
         if seed != 17 or type(seed) is not int:
             raise ValueError("the V7.5 counterpart uses the declared seed 17")
+        if writer_variant not in ("compact_bypass", "compact", "wide"):
+            raise ValueError("writer_variant must be compact_bypass, compact or wide")
+        self.writer_variant, self.initialization_seed = writer_variant, seed
+        unigram_hidden = 2560 if writer_variant == "wide" else 128
+        direct_bypass = writer_variant == "compact_bypass"
         self.features = features
         cfg = lambda hidden, mode: BankWriterConfig(hidden, 128, 1e-3, 1e-3,
             math.log(.05 / .95), mode, cap_shape="tanh")
@@ -58,8 +66,8 @@ class V75Qwen38Addons(nn.Module):
             torch.default_generator.manual_seed(seed)
             self.writer = TwoBankWriter(feature_dim=4 * 2560, native_head_dim=32,
                 unigram_head_dim=32, vocab_size=vocab_size,
-                native=cfg(256, "none"), unigram=cfg(2560, "complete_target"),
-                successor=SuccessorConfig("v75_hidden"))
+                native=cfg(256, "none"), unigram=cfg(unigram_hidden, "complete_target"),
+                successor=SuccessorConfig("v75_hidden", unigram_direct_bypass=direct_bypass))
         self.native_readout = V75ReadoutGate(4 * 2560 + 32, 2560, code_dim=64, seed=seed)
         self.unigram_readout = V75ReadoutGate(4 * 2560 + 32, 2560, code_dim=64, seed=seed)
         # Gamma is the learned read gate. The model-specific broadcast itself
@@ -68,8 +76,18 @@ class V75Qwen38Addons(nn.Module):
             "broadcast", "fixed", (1., 1., 1., 1.), None, accumulation))
 
     def contract(self):
-        result = {"schema": "qwen38_v75_corresponding_method_v2",
-                "variant": "v75_structure_native_widths",
+        result = {"schema": "qwen38_v75_corresponding_method_v3",
+                "variant": "v75_structure_" + self.writer_variant,
+                "initialization": {"mode": "fresh_addons", "seed": self.initialization_seed,
+                    "paper2_d1_warm_start": False,
+                    "writer_hidden": "PyTorch Linear defaults; head embeddings normal std=.02",
+                    "writer_outputs": "normal std=.001; target bias zero; score bias log(.05/.95)",
+                    "successor_hidden_projections": "zero bias-free weights",
+                    "direct_scalar": "zero when enabled; unconstrained linear parameter",
+                    "readouts": "fresh seeded routing projections and declared gamma defaults",
+                    "feature_pool": "caller-supplied native calibration initialization",
+                    "frozen_model": "reuse existing backbone, native T0 and native readout",
+                    "resume": "explicit matching-method checkpoint only"},
                 "source_features": self.features.contract(), "writer": self.writer.contract(),
                 "native_readout": self.native_readout.contract(),
                 "unigram_readout": self.unigram_readout.contract(), "fusion": self.fusion.contract(),
@@ -86,12 +104,12 @@ class V75Qwen38Addons(nn.Module):
                     "unigram_injection": "broadcast to four streams after native PLE convolution"},
                 "training_mix": "four QA optimizer updates then one raw-text optimizer update",
                 "long_stream": "separate explicit continuation/TBPTT and kappa-frequency contract",
-                "target_hidden_widths": {"native": 256, "unigram": 2560},
+                "target_hidden_widths": {"native": 256, "unigram": self.writer.unigram.config.hidden_dim},
                 "score_hidden_widths": {"native": 128, "unigram": 128},
                 "target_caps": {"native": "none", "unigram": "smooth_tanh"},
                 "state_caps": {"native": "required c*norm(T0), including occurrence residuals",
                                "unigram": "none; bias-corrected convex mixture of capped targets"},
-                "direct_target_bypass": False}
+                "direct_target_bypass": self.writer.successor_config.unigram_direct_bypass}
         # All nested configuration is directly accepted by the strict JSON
         # checkpoint manifest, including dataclass tuples in generic modules.
         return json.loads(json.dumps(result, allow_nan=False, sort_keys=True))
