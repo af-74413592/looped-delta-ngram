@@ -244,6 +244,16 @@ For a pretrained complete-row target, the explicit update is
 \qquad T_j=T_j^0+\Delta_j.
 \]
 
+The main V7.5 counterpart parameterizes the complete target as
+`T_hat = T0 + f`, with the final native output weight and bias initialized
+exactly to zero. The score's complete-row error is still
+`T_hat - (T0 + delta)`, and the EMA above is unchanged. Starting with empty
+native memory, f=0 gives zero mixed and occurrence residuals on first and
+repeated writes. This does not assert that the separately initialized unigram
+writer or the full native model has zero perturbation.
+See the [native initialization review](validation/qwen38_native_zero_init_review.json)
+for component, gradient and checkpoint validation.
+
 Events addressing the same `(owner,row)` within the current block are averaged
 before one update and one count increment. Untouched rows stay unchanged in
 this row-local implementation. It does not also apply the old native global
@@ -311,15 +321,18 @@ row/read perturbations alone does not bound downstream hidden states or NLL;
 that also needs the readout mapping and model-sensitivity assumptions or data.
 
 Before a full-model run, specify cap placement, writer output initialization,
-and per-bank writer feature/width choices. A zero initial memory does not by
-itself imply that the writer's output weights should all be zero. See
-[the capacity analysis](writer_design/README.md). An old patch-target writer
-cannot become a complete-row-target writer merely by changing a flag.
+and per-bank writer feature/width choices. The main method now explicitly
+zeros only the native residual output layer, while retaining initialized
+hidden layers and the unigram/score output rules. Its output layer can learn
+from the first update; upstream target layers acquire value-path gradients
+after that layer moves. See [the capacity analysis](writer_design/README.md).
+Parameterizations and checkpoint identities must match; an old writer cannot
+be reinterpreted merely by changing a flag.
 
 ### Implemented writer, online state and native bridge
 
 [`TwoBankWriter`](../src/looped_delta_ngram/train/qwen38/writer.py) now emits
-native complete-row targets, zero-base unigram targets and one raw score per
+native complete-row targets (main method: `T0 + f`), zero-base unigram targets and one raw score per
 event. It has no learned EMA/beta output. `BankWriterConfig` requires target
 and score hidden widths, output initialization scales, score bias and cap
 mode; the writer also requires feature width, native head-embedding width

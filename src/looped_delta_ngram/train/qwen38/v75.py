@@ -38,7 +38,8 @@ class V75Qwen38Addons(nn.Module):
 
     A fresh run supplies a newly constructed calibrated V75SourceFeatures;
     this constructor does not reset caller-owned pooling parameters.
-    Native complete targets are uncapped; a mandatory post-write state bound
+    Native complete targets are T0 + f with an exactly zero-initialized f
+    output layer and no target cap; a mandatory post-write state bound
     protects their residual about frozen T0. Unigram uses the original smooth
     tanh target cap and no state projection. Fresh initialization is the main
     path: native hidden 256, unigram hidden 128 plus a zero-initialized shared
@@ -59,14 +60,16 @@ class V75Qwen38Addons(nn.Module):
         unigram_hidden = 2560 if writer_variant == "wide" else 128
         direct_bypass = writer_variant == "compact_bypass"
         self.features = features
-        cfg = lambda hidden, mode: BankWriterConfig(hidden, 128, 1e-3, 1e-3,
-            math.log(.05 / .95), mode, cap_shape="tanh")
+        native_cfg = BankWriterConfig(256, 128, 0., 1e-3, math.log(.05 / .95),
+            "none", cap_shape="tanh", target_parameterization="base_plus_residual")
+        unigram_cfg = BankWriterConfig(unigram_hidden, 128, 1e-3, 1e-3,
+            math.log(.05 / .95), "complete_target", cap_shape="tanh")
         # Restore caller RNG exactly, as the source V7.5 module constructors do.
         with torch.random.fork_rng(devices=[]):
             torch.default_generator.manual_seed(seed)
             self.writer = TwoBankWriter(feature_dim=4 * 2560, native_head_dim=32,
                 unigram_head_dim=32, vocab_size=vocab_size,
-                native=cfg(256, "none"), unigram=cfg(unigram_hidden, "complete_target"),
+                native=native_cfg, unigram=unigram_cfg,
                 successor=SuccessorConfig("v75_hidden", unigram_direct_bypass=direct_bypass))
         self.native_readout = V75ReadoutGate(4 * 2560 + 32, 2560, code_dim=64, seed=seed)
         self.unigram_readout = V75ReadoutGate(4 * 2560 + 32, 2560, code_dim=64, seed=seed)
@@ -75,13 +78,23 @@ class V75Qwen38Addons(nn.Module):
         self.fusion = UnigramResidualFusion(UnigramFusionConfig(
             "broadcast", "fixed", (1., 1., 1., 1.), None, accumulation))
 
+    def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict,
+                              missing_keys, unexpected_keys, error_msgs):
+        # Features precede writer in module traversal; reject an old writer
+        # before even those caller-owned pooling parameters can be changed.
+        self.writer._validate_target_semantics(state_dict, prefix + "writer.")
+        super()._load_from_state_dict(state_dict, prefix, local_metadata, strict,
+                                     missing_keys, unexpected_keys, error_msgs)
+
     def contract(self):
-        result = {"schema": "qwen38_v75_corresponding_method_v3",
+        result = {"schema": "qwen38_v75_corresponding_method_v4",
                 "variant": "v75_structure_" + self.writer_variant,
                 "initialization": {"mode": "fresh_addons", "seed": self.initialization_seed,
                     "paper2_d1_warm_start": False,
                     "writer_hidden": "PyTorch Linear defaults; head embeddings normal std=.02",
-                    "writer_outputs": "normal std=.001; target bias zero; score bias log(.05/.95)",
+                    "native_target_output": "T0 + f; f final weight and bias exactly zero",
+                    "unigram_target_output": "normal std=.001; bias zero",
+                    "writer_score_outputs": "normal std=.001; bias log(.05/.95)",
                     "successor_hidden_projections": "zero bias-free weights",
                     "direct_scalar": "zero when enabled; unconstrained linear parameter",
                     "readouts": "fresh seeded routing projections and declared gamma defaults",
@@ -99,6 +112,7 @@ class V75Qwen38Addons(nn.Module):
                     "native_addressing": "16 observed physical bucket heads; no exact-key replacement",
                     "unigram_addressing": "native token IDs; zero base, no E prior",
                     "native_ema": "ordinary complete-row alpha=.99 about frozen T0",
+                    "native_target": "T0 + learned residual; strict zero residual at fresh initialization",
                     "unigram_ema": "fixed alpha=.99 with per-row block-count bias correction",
                     "query_hidden": "mean of four pre-PLE residual streams",
                     "unigram_injection": "broadcast to four streams after native PLE convolution"},

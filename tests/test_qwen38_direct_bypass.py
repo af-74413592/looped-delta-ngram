@@ -1,5 +1,6 @@
 """Compact E/U-next bypass behavior and fresh-method checkpoint isolation."""
 import copy
+from dataclasses import replace
 
 import pytest
 import torch
@@ -52,6 +53,26 @@ def test_zero_scalar_preserves_compact_function_rng_and_all_other_parameters():
         assert torch.equal(getattr(before, bank).targets, getattr(after, bank).targets)
         assert torch.equal(getattr(before, bank).scores, getattr(after, bank).scores)
     assert control.contract_sha256 != candidate.contract_sha256
+
+
+def test_native_zero_output_preserves_rng_and_other_writer_initialization():
+    cfg = config()
+    def build(native):
+        return TwoBankWriter(feature_dim=8, native_head_dim=3, vocab_size=8,
+            native=native, unigram=cfg, unigram_head_dim=3,
+            successor=SuccessorConfig("v75_hidden", unigram_direct_bypass=True))
+    torch.manual_seed(17)
+    complete = build(cfg)
+    expected_rng = torch.get_rng_state()
+    torch.manual_seed(17)
+    residual = build(replace(cfg, target_output_std=0.,
+                             target_parameterization="base_plus_residual"))
+    assert torch.equal(torch.get_rng_state(), expected_rng)
+    assert residual.native.target[-1].weight.count_nonzero() == 0
+    assert residual.native.target[-1].bias.count_nonzero() == 0
+    for name, parameter in complete.state_dict().items():
+        if name not in ("native.target.2.weight", "native._target_semantics"):
+            assert torch.equal(residual.state_dict()[name], parameter), name
 
 
 def test_scalar_learns_at_zero_with_hidden_projection_and_original_writer_gradients():
@@ -161,7 +182,7 @@ def test_main_builder_fresh_variants_are_repeatable_and_preserve_shared_initiali
     assert torch.equal(state, torch.get_rng_state())
     control = new_addons(writer_variant="compact")
     assert torch.equal(state, torch.get_rng_state())
-    assert main.contract()["schema"] == "qwen38_v75_corresponding_method_v3"
+    assert main.contract()["schema"] == "qwen38_v75_corresponding_method_v4"
     assert main.contract()["initialization"]["mode"] == "fresh_addons"
     assert main.contract()["initialization"]["paper2_d1_warm_start"] is False
     assert main.contract()["target_hidden_widths"] == {"native": 256, "unigram": 128}

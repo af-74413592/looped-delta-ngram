@@ -14,9 +14,13 @@ factorized writer projections. The historical
 [width and scaling review](validation/qwen38_native_widths_scaling_review.json)
 records the preceding wide writer's validation. All 84 published V7.5 source files remain separate.
 The [compact-bypass review](validation/qwen38_compact_bypass_review.json)
-records the current configuration: 1893 offline CPU tests passed, one optional
+records the preceding initialization: 1893 offline CPU tests passed, one optional
 tokenizer test skipped. It includes exact zero-scalar parity, live gradients,
 native-adapter integration and checkpoint continuation, not full-model quality evidence.
+The [native residual initialization review](validation/qwen38_native_zero_init_review.json)
+records the current T0+f method, exact native zero-write behavior, two-step
+direct/streaming learning parity and rejection of old parameter semantics.
+Its full offline regression passed 2005 tests with no skips.
 The subsequent [expert-code extension](qwen38_expert_codes.md) adds a separate
 frozen address branch; the code-64 routing projections below retain their
 existing role. The extension is disabled by default and is conditioned on
@@ -27,7 +31,7 @@ positive 8B evidence plus native calibration before the sole formal 3.8 run.
 | Part | Implemented method | Explicit Qwen3.8 adaptation |
 | --- | --- | --- |
 | Source features | `[H, R4, p_forward, p_backward]` plus a learned 32-wide head embedding; two trainable attention-pool scalars | H is 2560 wide. Capture actual normalized, post-RoPE Q/K at softmax attention sites; exclude GDN layers explicitly. Bind a native full-position baseline to the capture identity. |
-| Target | Two-layer SiLU MLP, small output initialization; next-token feature enters before SiLU | Native row 160 uses hidden 256 and an uncapped complete target followed by mandatory state projection. Unigram row 2560 uses hidden 128, a shared scalar E/U-next bypass, then a smooth tanh target cap. Score heads remain 128 because they output a scalar. |
+| Target | Two-layer SiLU MLP; next-token feature enters before SiLU | Native row 160 uses hidden 256 and complete target `T0 + f`, with the final weight and bias of f exactly zero initially, followed by mandatory state projection. Unigram row 2560 keeps small random output initialization, hidden 128, a shared scalar E/U-next bypass, then a smooth tanh target cap. Score heads remain 128 because they output a scalar. |
 | Next token | `first_input_then_output`: E[next] on first active-row write, U[next] thereafter; first-write bit; zero-initialized projection into target hidden layer | Native counts belong to physical PLE buckets, unigram counts to token IDs. Same-block events use pre-block counts. No query/answer lookup or next-block lookahead. |
 | Score | Four source features + head embedding + detached old row + target-minus-old + log1p count | Native old row is T0+delta; unigram old row is zero-base state. The score's target path remains differentiable. |
 | Online update | One averaged update per touched row/block, fixed alpha=.99; independent budget m | Native uses complete-row EMA around frozen T0, without zero-base bias correction. Unigram uses the V7.5 bias-corrected rule. Native physical collisions are averaged; there is no exact-key collision replacement. |
@@ -73,18 +77,36 @@ needs full-model validation.
 
 All variants initialize new writer/readout parameters with declared seed 17;
 no Paper 2 D1 weights or optimizer state are loaded. Writer hidden layers use
-the standard Linear initializer, head embeddings have std .02, target/score
-output weights std .001, target bias zero and score bias log(.05/.95).
+the standard Linear initializer and head embeddings have std .02. Native
+predicts the residual f and returns the complete target `T0 + f`; its final
+output weight and bias are exactly zero. Unigram target and both score
+output weights retain std .001, target bias zero and score bias log(.05/.95).
 Successor hidden projections and the enabled direct scalar start at zero.
 Routing projections and gamma use their declared fresh defaults. The caller
 supplies a newly constructed calibrated `V75SourceFeatures` for a fresh run;
 the addon constructor does not reset caller-owned pooling parameters.
 Frozen backbone weights, native T0 and native readout are reused.
 
-The method contract is v3 and records the variant and fresh initialization.
+The method contract is v4 and records the variant, residual parameterization
+and fresh initialization.
 Completed-boundary resume remains explicit and requires matching manifests
 and tensor/optimizer signatures. An old wide or D1 checkpoint is not silently
-converted into the new main configuration.
+converted into the new main configuration. The writer's semantic identity
+also guards raw parameter loading, including non-strict loading; a missing
+or mismatched identity cannot reinterpret old complete-target parameters as f.
+
+For native, the score still sees the complete-row error
+`(T0 + f) - (T0 + delta)`, and the mixed update remains
+`delta_next = .99 * delta + .01 * (mean(T0 + f) - T0)` before the state cap.
+Occurrence values remain `mean(T0 + f) - T0` before their state cap. Thus an
+empty native bank stays exactly at zero residual through first and repeated
+writes while f is zero, including the pending and public occurrence slots.
+This statement concerns native memory: unigram has its own random target
+initialization, and real-model arithmetic still needs independent validation.
+Only the final native output layer starts at zero; it has a learning gradient.
+The upstream native target layers initially have zero value-path gradient and
+can receive it after the output layer moves. This is not a claim that every
+writer parameter has a nonzero gradient on the first update.
 
 An enabled expert provider also binds its code/capture/calibration identity to
 the backend/session contract and carries its active-row index in long-stream

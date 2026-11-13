@@ -1,0 +1,65 @@
+{
+  "schema": "qwen38_native_zero_residual_initialization_review_v1",
+  "date": "2026-11-13",
+  "baseline_commit": "a5bfd79caebd71c79f280dbb810dcceba6d9d86c",
+  "scope": "Native target parameterization and initialization, method identity and checkpoint loading. CPU component and synthetic native-adapter tests only.",
+  "method": {
+    "schema": "qwen38_v75_corresponding_method_v4",
+    "writer_schema": "qwen38_two_bank_target_writer_v2",
+    "native_target_parameterization": "base_plus_residual",
+    "complete_target": "T0 + f",
+    "initialization": "native final output weight and bias exactly zero; hidden initialization unchanged",
+    "variants": [
+      "compact_bypass",
+      "compact",
+      "wide"
+    ],
+    "generic_writer_default": "complete_target remains explicit; it is not the main V75 configuration",
+    "score": "detached old complete row, complete target minus old, log1p count",
+    "native_ema": "unchanged: .99*delta + .01*(mean(complete_target)-T0), then native-relative state projection",
+    "native_occurrence": "unchanged: mean(complete_target)-T0, then native-relative state projection",
+    "unigram": "unchanged parameters and RNG draw sequence; small random zero-base targets and optional zero-scalar bypass",
+    "state_and_retrieval_source_modified": false
+  },
+  "behavior_verified": [
+    "Exact native targets equal T0 before optimization across all three factory variants.",
+    "First and repeated mixed/occurrence writes stay exactly zero, with duplicate physical rows, two owners and decimal, tiny and zero FP32 bases.",
+    "Source native reads equal base; contextual mixed and occurrence reads are zero with the read gate open.",
+    "Final native output layer learns on the first step and upstream target value-path gradients open after that output changes.",
+    "Nonzero learned f still satisfies the complete-row score, EMA and occurrence reference calculations.",
+    "Only the native final output weight and semantic marker differ from the matched old initialization; RNG and other writer parameters match.",
+    "New raw, complete-boundary and long-stream checkpoint roundtrips succeed.",
+    "Missing or mismatched semantic markers reject old writer/bank/V75 state even with strict=False and assign=True.",
+    "Formal checkpoint rejection preserves parameters, Adam, RNG and live continuation state, including when a caller passes the old manifest."
+  ],
+  "full_regression": {
+    "tests": 2005,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "passed": 2005,
+    "seconds": 314.801
+  },
+  "regression_command": "HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python -m pytest -q -ra --junitxml=tmp/qwen38_native_zero_regression_20261113.xml",
+  "junit_sha256": "a64a766d87fb41302a083834a21213c86c4751b893fdb5c0b9ab93041e410653",
+  "source_sha256": {
+    "src/looped_delta_ngram/train/qwen38/writer.py": "8e049a09aed9666a740d31d4426d2fee42e2813105127ba5517053c9c7fce5d6",
+    "src/looped_delta_ngram/train/qwen38/v75.py": "bcf65745eedacff10d9e721addd7ec7275d3fce1da3711086a2083ed61bee26e",
+    "src/looped_delta_ngram/train/qwen38/state.py": "86d378c8c0dbe3aee5c9cfee726fedec8245adae4cd3c161b6112856ba88715a",
+    "src/looped_delta_ngram/train/qwen38/retrieval.py": "6fd523cd8c399253d8dc6f77730488e13ae0561ce636f834b5fbac6038b353ec",
+    "tests/test_qwen38_native_zero_init.py": "9b7825d8eda90ae3ac6563fbff62d35e10568e2e488ff1f5ee40113b627d0411",
+    "tests/test_qwen38_native_identity.py": "f3444afffd8260b3cb39eb007c050e90cd866ff63ba1982f3ba5c984b7547da1",
+    "tests/test_qwen38_direct_bypass.py": "1c77b4a08c58a15a91b21cda0505baed842dc2b374184277a42aef713ce102fc",
+    "tests/test_qwen38_v75_integration.py": "ddcb90581b814afedeb0f098be51cebc8be03f869c834de907f0fc305d90e5c4"
+  },
+  "frozen_v75_reference_files_verified": 84,
+  "frozen_v75_reference_differences": 0,
+  "limits": [
+    "Zero perturbation applies to the fresh native branch while f is zero, not the randomly initialized unigram branch or a full-model numeric identity claim.",
+    "Exact repeated-write tests use the mandatory native state cap and existing FP64 aggregation of the main method; generic uncapped FP32 aggregation is not covered by this exact-zero guarantee.",
+    "Output can learn from the first step; native upstream target value-path gradients start at zero. Shared budget coupling can still provide native score gradients through unigram effects.",
+    "Bare loading into an arbitrary external parent module is not globally transactional for sibling modules copied before the writer; formal restore_checkpoint provides rollback.",
+    "No old-checkpoint migration is performed. No actual backbone or GPU quality/drift/cost run was launched."
+  ],
+  "formal_training_started": false
+}

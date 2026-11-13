@@ -1,8 +1,9 @@
 """Two-bank target/score writer with explicit architecture and cap choices.
 
 This is a configurable training component, not a frozen Qwen3.8 recipe. A
-native writer emits a complete 160-dimensional target; a unigram writer emits
-a 2560-dimensional zero-base target. There is no learned EMA/beta output.
+native writer emits a complete 160-dimensional target, either directly or as
+frozen T0 plus a learned residual; a unigram writer emits a 2560-dimensional
+zero-base target. There is no learned EMA/beta output.
 Feature width, hidden widths, initialization and cap placement are required
 constructor arguments. No old patch-target checkpoint is migrated implicitly.
 """
@@ -57,6 +58,7 @@ class BankWriterConfig:
     score_output_bias: float
     cap_mode: str
     cap_shape: str = "hypot"
+    target_parameterization: str = "complete_target"
 
     def __post_init__(self):
         _positive_int("hidden_dim", self.hidden_dim)
@@ -68,6 +70,8 @@ class BankWriterConfig:
             raise ValueError("cap_mode must be none, complete_target or residual_target")
         if self.cap_shape not in ("hypot", "tanh"):
             raise ValueError("cap_shape must explicitly be hypot or tanh")
+        if self.target_parameterization not in ("complete_target", "base_plus_residual"):
+            raise ValueError("target_parameterization must be complete_target or base_plus_residual")
 
 
 @dataclass(frozen=True)
@@ -186,6 +190,10 @@ class _BankHead(nn.Module):
     def __init__(self, feature_dim, head_dim, width, config):
         super().__init__()
         self.feature_dim, self.head_dim, self.width, self.config = feature_dim, head_dim, width, config
+        # A tensor-only marker also protects bare state_dict loads, which do
+        # not pass through the checkpoint manifest's method identity check.
+        self.register_buffer("_target_semantics", torch.tensor(
+            (2, int(config.target_parameterization == "base_plus_residual")), dtype=torch.int64))
         self.target = nn.Sequential(nn.Linear(feature_dim + head_dim, config.hidden_dim, dtype=torch.float32),
                                    nn.SiLU(), nn.Linear(config.hidden_dim, width, dtype=torch.float32))
         self.score = nn.Sequential(nn.Linear(feature_dim + head_dim + 2 * width + 1, config.score_hidden_dim, dtype=torch.float32),
@@ -197,6 +205,23 @@ class _BankHead(nn.Module):
         self.successor_projection = None
         self.successor_path = "none"
         self.register_parameter("direct_coefficient", None)
+
+    def _validate_target_semantics(self, state_dict, prefix):
+        key = prefix + "_target_semantics"
+        marker = state_dict.get(key)
+        expected = torch.tensor((2, int(self.config.target_parameterization == "base_plus_residual")),
+                                dtype=torch.int64, device="cpu")
+        if (not isinstance(marker, Tensor) or marker.layout != torch.strided
+                or marker.dtype != expected.dtype or marker.shape != expected.shape
+                or marker.device.type == "meta" or not torch.equal(marker.detach().cpu(), expected)):
+            raise RuntimeError(f"{key}: missing or incompatible target semantics; "
+                               "legacy or different-parameterization writer checkpoints cannot be loaded implicitly")
+
+    def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict,
+                              missing_keys, unexpected_keys, error_msgs):
+        self._validate_target_semantics(state_dict, prefix)
+        super()._load_from_state_dict(state_dict, prefix, local_metadata, strict,
+                                     missing_keys, unexpected_keys, error_msgs)
 
     def configure_successor(self, path, embedding_width, *, direct_bypass=False):
         if path != "hidden" or self.successor_projection is not None:
@@ -240,6 +265,11 @@ class _BankHead(nn.Module):
             # The final column is the first-write bit, not part of the E/U
             # vector. Cap, score, EMA and occurrences share this final target.
             target = target + self.direct_coefficient * successor_features[:, :self.width]
+        if self.config.target_parameterization == "base_plus_residual":
+            # Complete rows remain the sole score/EMA/occurrence interface.
+            # In the native V7.5 recipe the output layer starts exactly zero,
+            # so every initial complete target is the observed frozen T0.
+            target = base + target
         mode = self.config.cap_mode
         if mode == "none":
             if caps is not None:
@@ -303,8 +333,21 @@ class TwoBankWriter(nn.Module):
             self.unigram.configure_successor("hidden", successor.embedding_width,
                 direct_bypass=successor.unigram_direct_bypass)
 
+    def _validate_target_semantics(self, state_dict, prefix=""):
+        # Check both banks before PyTorch starts copying child parameters.
+        # Raising here (rather than appending error_msgs) also fails closed
+        # with strict=False and leaves a rejected standalone writer unchanged.
+        self.native._validate_target_semantics(state_dict, prefix + "native.")
+        self.unigram._validate_target_semantics(state_dict, prefix + "unigram.")
+
+    def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict,
+                              missing_keys, unexpected_keys, error_msgs):
+        self._validate_target_semantics(state_dict, prefix)
+        super()._load_from_state_dict(state_dict, prefix, local_metadata, strict,
+                                     missing_keys, unexpected_keys, error_msgs)
+
     def contract(self):
-        return {"schema": "qwen38_two_bank_complete_target_writer_v1", "feature_dim": self.feature_dim,
+        return {"schema": "qwen38_two_bank_target_writer_v2", "feature_dim": self.feature_dim,
                 "native_head_dim": self.head_embedding.embedding_dim, "vocab_size": self.vocab_size,
                 "unigram_head_dim": self.unigram.head_dim,
                 "head_namespaces": "sixteen native order-major heads; one explicitly configured unigram head",
@@ -312,6 +355,8 @@ class TwoBankWriter(nn.Module):
                 "successor": self.successor_config.contract(),
                 "native_rows": "observed physical IDs; native global ID plus one; no rehash",
                 "unigram_rows": "token IDs including zero; no embedding prior",
+                "target_interface": "complete rows; base_plus_residual adds frozen base before cap and score",
+                "state_dict_semantics": "required per-bank tensor markers; reject missing or incompatible markers even with strict=False",
                 "score_state": "detached old complete row, target-old, log1p write count",
                 "head_embedding_init_std": .02, "ema_output": False}
 

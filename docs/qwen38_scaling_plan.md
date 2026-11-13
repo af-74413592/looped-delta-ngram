@@ -23,12 +23,17 @@
 | --- | --- |
 | 冻结骨干、原生 T0 与原生读出 | 同一模型身份下继续复用 |
 | native 与 unigram 隐层、head embedding | 新的随机权重，head embedding 标准差 .02 |
-| target 与 score 输出层 | 小随机权重，标准差 .001；target bias 为零，score bias 为 log(.05/.95) |
+| native target 输出层 | 预测残差 f，最后一层权重与偏置严格为零；完整目标为 T0+f |
+| unigram target 与两路 score 输出层 | 小随机权重，标准差 .001；target bias 为零，score bias 为 log(.05/.95) |
 | 双向 EBAP | 使用调用方提供的新原生校准及其初始 pool 参数，不导入论文 2 learned pool |
 | E/U 隐层投影与 unigram 直通 | 投影权重为零；共享直通 scalar 为零；二者保持可训练 |
 | routing code 与 gamma | 新的 seeded 投影与既定 gamma/路由初值 |
 
-论文 2 热启动留作后续可选实验，目前没有实现迁移器。若以后使用，旧补丁 target 到完整行 target、learned-beta 到固定 .99 EMA、旧 pool 与 gate 到新模块的语义差异均需单独处理。第一轮不把论文 2 的已训练收益算作新模型的起点。方法配置升级为 v3，包含结构与初始化规则，旧宽头或其他方法的检查点不能当作当前配置直接恢复。
+论文 2 热启动留作后续可选实验，目前没有实现迁移器。若以后使用，残差输出的尺度与特征、learned-beta 到固定 .99 EMA、旧 pool 与 gate 到新模块的语义差异均需单独处理。第一轮不把论文 2 的已训练收益算作新模型的起点。方法配置升级为 v4，明确 native 完整目标 T0+f 与 f 的严格零初始化，旧直接预测整行的参数不能当作新 f 静默恢复。
+
+整行误差仍为 `(T0+f)−(T0+Δ)`；mixed 仍先做 `.99Δ+.01(mean(T0+f)−T0)` 再截状态，occurrence 仍先取 `mean(T0+f)−T0` 再截状态。空 native 状态在 f 尚为零时，首次与重复写入均没有初始残差；这不意味着 unigram 初始写入或真实模型全路径也严格无扰动。native 仅最后一层置零，它在第一步有梯度，上游 target 层的值路径梯度在最后一层离开零后才打开。
+
+[初始化验证记录](validation/qwen38_native_zero_init_review.json)覆盖精确零写入、两步 direct/streaming 学习与旧语义拒载。
 
 ## 本轮能回答的问题
 

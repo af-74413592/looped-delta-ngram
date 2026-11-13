@@ -385,6 +385,10 @@ def test_source_reads_old_mixed_memory_ignores_slots_gamma_and_does_not_write():
 
 def test_query_actual_slot_routing_current_mask_and_gamma_apply_once_at_native_boundary():
     with bound_stack() as (model, addons, adapter, backend, capture):
+        # A nonzero learned-residual fixture makes single versus double mask
+        # application observable. Fresh native outputs are exactly zero now.
+        with torch.no_grad():
+            addons.writer.native.target[-1].bias.fill_(.025)
         state = backend.create_state("owner")
         state, _ = write(backend, state, (0, 1, 2))
         state, _ = write(backend, state, (0, 2, 1))
@@ -443,56 +447,74 @@ def test_full_v75_direct_streaming_gradients_and_frozen_backbone_match(tmp_path)
     modules = {"direct": new_addons()}
     modules["streaming"] = copy.deepcopy(modules["direct"])
     reports, optimizers = {}, {}
-    for mode, addons in modules.items():
-        bridge = None if mode == "direct" else MultiTensorAdjointBridge()
-        backward = DirectBackward() if bridge is None else StreamingAdjointBackward(bridge, query_batch_size=1)
-        optimizer = torch.optim.SGD(addons.parameters(), lr=.002)
-        optimizers[mode] = optimizer
-        with bound_stack(addons=addons, bridge=bridge) as (model, _, adapter, backend, capture):
-            frozen = copy.deepcopy(model.state_dict())
-            result = run_optimizer_update(training_plan(), backend, optimizer, backward=backward, clip_norm=10.)
-            reports[mode] = result
-            assert result.optimizer_step_applied and result.gradient_norm > 0
-            assert result.execution.target_count == 6
-            assert result.execution.write_blocks == 2 and result.execution.query_blocks == 3
-            state = dict(result.execution.final_states)["retained-owner"]
-            for name in ("native", "unigram"):
-                assert (getattr(state.memory, name + "_retrieval").counts == 2).all()
-            for name in ("features.pool.rho_forward", "features.pool.rho_backward",
-                         "writer.head_embedding.weight", "writer.unigram_head_embedding.weight",
-                         "writer.native.target.2.weight", "writer.unigram.target.2.weight",
-                         "writer.native.score.2.weight", "writer.unigram.score.2.weight",
-                         "writer.native.successor_projection.weight", "writer.unigram.successor_projection.weight",
-                         "writer.unigram.direct_coefficient",
-                         "native_readout.code_projection.weight", "unigram_readout.code_projection.weight",
-                         "native_readout.query_projection.weight", "unigram_readout.query_projection.weight",
-                         "native_readout.rho_a", "unigram_readout.rho_a",
-                         "native_readout.tau", "unigram_readout.tau",
-                         "native_readout.bias_mixed", "unigram_readout.bias_mixed"):
-                gradient = dict(addons.named_parameters())[name].grad
-                assert gradient is not None and torch.isfinite(gradient).all() and gradient.abs().sum() > 0, name
-            assert all(p.grad is None and not p.requires_grad for p in model.parameters())
-            assert_tensors_equal(frozen, model.state_dict())
-            if bridge is not None:
-                assert result.backward_report["query_backward_calls"] == 3
-                assert result.backward_report["history_backward_calls"] == 1
-                assert not bridge._tickets and bridge._flushed
-        if mode == "streaming":
-            assert result.gradient_norm == pytest.approx(reports["direct"].gradient_norm, rel=3e-5)
-            torch.testing.assert_close(result.execution.loss_sum, reports["direct"].execution.loss_sum, rtol=1e-6, atol=1e-6)
-            for name, parameter in addons.named_parameters():
-                other = dict(modules["direct"].named_parameters())[name]
-                if parameter.grad is None:
-                    assert other.grad is None, name
+    deferred_native = {"writer.native.target.0.weight", "writer.native.successor_projection.weight",
+                      "native_readout.code_projection.weight", "native_readout.query_projection.weight",
+                      "native_readout.rho_a", "native_readout.tau", "native_readout.bias_mixed"}
+    # First learn the zero output layer, then exercise the now-active hidden
+    # and native readout gradients. The shared budget can give native score
+    # parameters nonzero gradients even in the first, zero-residual update.
+    for step in range(2):
+        for mode, addons in modules.items():
+            bridge = None if mode == "direct" else MultiTensorAdjointBridge()
+            backward = DirectBackward() if bridge is None else StreamingAdjointBackward(bridge, query_batch_size=1)
+            if step == 0:
+                optimizers[mode] = torch.optim.SGD(addons.parameters(), lr=.002)
+            optimizer = optimizers[mode]
+            with bound_stack(addons=addons, bridge=bridge) as (model, _, adapter, backend, capture):
+                frozen = copy.deepcopy(model.state_dict())
+                result = run_optimizer_update(training_plan(), backend, optimizer, backward=backward, clip_norm=10.)
+                reports[mode] = result
+                assert result.optimizer_step_applied and result.gradient_norm > 0
+                assert result.execution.target_count == 6
+                assert result.execution.write_blocks == 2 and result.execution.query_blocks == 3
+                state = dict(result.execution.final_states)["retained-owner"]
+                for name in ("native", "unigram"):
+                    assert (getattr(state.memory, name + "_retrieval").counts == 2).all()
+                if step == 0:
+                    assert state.memory.native.rows.delta.count_nonzero() == 0
+                    assert state.memory.native_retrieval.occurrence_values.count_nonzero() == 0
                 else:
-                    torch.testing.assert_close(parameter.grad, other.grad, rtol=3e-4, atol=3e-7, msg=name)
-                torch.testing.assert_close(parameter, other, rtol=1e-6, atol=1e-7, msg=name)
+                    assert state.memory.native.rows.delta.count_nonzero() > 0
+                for name in ("features.pool.rho_forward", "features.pool.rho_backward",
+                             "writer.head_embedding.weight", "writer.unigram_head_embedding.weight",
+                             "writer.native.target.0.weight", "writer.native.target.2.weight",
+                             "writer.unigram.target.2.weight",
+                             "writer.native.score.2.weight", "writer.unigram.score.2.weight",
+                             "writer.native.successor_projection.weight", "writer.unigram.successor_projection.weight",
+                             "writer.unigram.direct_coefficient",
+                             "native_readout.code_projection.weight", "unigram_readout.code_projection.weight",
+                             "native_readout.query_projection.weight", "unigram_readout.query_projection.weight",
+                             "native_readout.rho_a", "unigram_readout.rho_a",
+                             "native_readout.tau", "unigram_readout.tau",
+                             "native_readout.bias_mixed", "unigram_readout.bias_mixed"):
+                    gradient = dict(addons.named_parameters())[name].grad
+                    assert gradient is not None and torch.isfinite(gradient).all(), name
+                    if step == 0 and name in deferred_native:
+                        assert gradient.count_nonzero() == 0, name
+                    else:
+                        assert gradient.abs().sum() > 0, name
+                assert all(p.grad is None and not p.requires_grad for p in model.parameters())
+                assert_tensors_equal(frozen, model.state_dict())
+                if bridge is not None:
+                    assert result.backward_report["query_backward_calls"] == 3
+                    assert result.backward_report["history_backward_calls"] == 1
+                    assert not bridge._tickets and bridge._flushed
+            if mode == "streaming":
+                assert result.gradient_norm == pytest.approx(reports["direct"].gradient_norm, rel=3e-5)
+                torch.testing.assert_close(result.execution.loss_sum, reports["direct"].execution.loss_sum, rtol=1e-6, atol=1e-6)
+                for name, parameter in addons.named_parameters():
+                    other = dict(modules["direct"].named_parameters())[name]
+                    if parameter.grad is None:
+                        assert other.grad is None, name
+                    else:
+                        torch.testing.assert_close(parameter.grad, other.grad, rtol=3e-4, atol=3e-7, msg=name)
+                    torch.testing.assert_close(parameter, other, rtol=1e-6, atol=1e-7, msg=name)
     # The actual tensor-only checkpoint accepts the complete builder, including
     # calibration bytes, and restores all addon state without frozen E/U tables.
     addons = modules["streaming"]
     manifest = {"fixture": "native-v75-cpu", "method": addons.contract()}
     path = save_checkpoint(tmp_path / "v75-boundary.pt", addons, optimizers["streaming"],
-        boundary=CheckpointBoundary(1), manifest=manifest, data_cursor={"completed_updates": 1})
+        boundary=CheckpointBoundary(2), manifest=manifest, data_cursor={"completed_updates": 2})
     payload = torch.load(path, map_location="cpu", weights_only=True)
     assert set(payload["module"]) == set(addons.state_dict())
     assert all(isinstance(value, torch.Tensor) for value in payload["module"].values())
