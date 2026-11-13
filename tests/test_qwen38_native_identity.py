@@ -112,10 +112,11 @@ def test_writer_and_main_method_identify_residual_targets():
     assert residual.contract()["native"]["target_parameterization"] == "base_plus_residual"
     addons = new_addons()
     method = addons.contract()
-    assert method["schema"] == "qwen38_v75_corresponding_method_v4"
+    assert method["schema"] == "qwen38_v75_corresponding_method_v5"
     assert method["writer"]["native"]["target_parameterization"] == "base_plus_residual"
     assert method["writer"]["native"]["target_output_std"] == 0.
     assert method["writer"]["unigram"]["target_parameterization"] == "complete_target"
+    assert method["writer"]["unigram"]["target_output_std"] == 0.
 
 
 @pytest.mark.parametrize("strict", [True, False])

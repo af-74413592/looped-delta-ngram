@@ -18,9 +18,14 @@ records the preceding initialization: 1893 offline CPU tests passed, one optiona
 tokenizer test skipped. It includes exact zero-scalar parity, live gradients,
 native-adapter integration and checkpoint continuation, not full-model quality evidence.
 The [native residual initialization review](validation/qwen38_native_zero_init_review.json)
-records the current T0+f method, exact native zero-write behavior, two-step
+records the preceding v4 T0+f method, exact native zero-write behavior, two-step
 direct/streaming learning parity and rejection of old parameter semantics.
 Its full offline regression passed 2005 tests with no skips.
+The [v5 precision and two-bank initialization review](validation/qwen38_read_precision_zero_init_review.json)
+records the subsequent necessary fixes and their targeted validation; the v4
+full-suite count is not presented as a v5 full-model or full-suite result.
+The v5 related suite passed 70 tests with no skips, including actual BF16 base
+projections and FP32 selected-delta packets in CPU fixtures.
 The subsequent [expert-code extension](qwen38_expert_codes.md) adds a separate
 frozen address branch; the code-64 routing projections below retain their
 existing role. The extension is disabled by default and is conditioned on
@@ -31,7 +36,7 @@ positive 8B evidence plus native calibration before the sole formal 3.8 run.
 | Part | Implemented method | Explicit Qwen3.8 adaptation |
 | --- | --- | --- |
 | Source features | `[H, R4, p_forward, p_backward]` plus a learned 32-wide head embedding; two trainable attention-pool scalars | H is 2560 wide. Capture actual normalized, post-RoPE Q/K at softmax attention sites; exclude GDN layers explicitly. Bind a native full-position baseline to the capture identity. |
-| Target | Two-layer SiLU MLP; next-token feature enters before SiLU | Native row 160 uses hidden 256 and complete target `T0 + f`, with the final weight and bias of f exactly zero initially, followed by mandatory state projection. Unigram row 2560 keeps small random output initialization, hidden 128, a shared scalar E/U-next bypass, then a smooth tanh target cap. Score heads remain 128 because they output a scalar. |
+| Target | Two-layer SiLU MLP; next-token feature enters before SiLU | Native row 160 uses hidden 256 and complete target `T0 + f`, followed by mandatory state projection. Unigram row 2560 uses hidden 128, a shared scalar E/U-next bypass, then a smooth tanh target cap. Both final target weights and biases are exactly zero initially; score heads remain 128 because they output a scalar. |
 | Next token | `first_input_then_output`: E[next] on first active-row write, U[next] thereafter; first-write bit; zero-initialized projection into target hidden layer | Native counts belong to physical PLE buckets, unigram counts to token IDs. Same-block events use pre-block counts. No query/answer lookup or next-block lookahead. |
 | Score | Four source features + head embedding + detached old row + target-minus-old + log1p count | Native old row is T0+delta; unigram old row is zero-base state. The score's target path remains differentiable. |
 | Online update | One averaged update per touched row/block, fixed alpha=.99; independent budget m | Native uses complete-row EMA around frozen T0, without zero-base bias correction. Unigram uses the V7.5 bias-corrected rule. Native physical collisions are averaged; there is no exact-key collision replacement. |
@@ -79,15 +84,16 @@ All variants initialize new writer/readout parameters with declared seed 17;
 no Paper 2 D1 weights or optimizer state are loaded. Writer hidden layers use
 the standard Linear initializer and head embeddings have std .02. Native
 predicts the residual f and returns the complete target `T0 + f`; its final
-output weight and bias are exactly zero. Unigram target and both score
-output weights retain std .001, target bias zero and score bias log(.05/.95).
+output weight and bias are exactly zero. Unigram also initializes its final
+target weight and bias exactly to zero. Both score output weights retain
+std .001 and score bias log(.05/.95).
 Successor hidden projections and the enabled direct scalar start at zero.
 Routing projections and gamma use their declared fresh defaults. The caller
 supplies a newly constructed calibrated `V75SourceFeatures` for a fresh run;
 the addon constructor does not reset caller-owned pooling parameters.
 Frozen backbone weights, native T0 and native readout are reused.
 
-The method contract is v4 and records the variant, residual parameterization
+The method contract is v5 and records the variant, residual parameterization
 and fresh initialization.
 Completed-boundary resume remains explicit and requires matching manifests
 and tensor/optimizer signatures. An old wide or D1 checkpoint is not silently
@@ -101,12 +107,46 @@ For native, the score still sees the complete-row error
 Occurrence values remain `mean(T0 + f) - T0` before their state cap. Thus an
 empty native bank stays exactly at zero residual through first and repeated
 writes while f is zero, including the pending and public occurrence slots.
-This statement concerns native memory: unigram has its own random target
-initialization, and real-model arithmetic still needs independent validation.
-Only the final native output layer starts at zero; it has a learning gradient.
-The upstream native target layers initially have zero value-path gradient and
-can receive it after the output layer moves. This is not a claim that every
-writer parameter has a nonzero gradient on the first update.
+The unigram target and its direct scalar now also start at zero, so both banks
+have zero initial memory contribution after writing. Both final target layers
+can learn from the first update; the unigram scalar has gradient equal to the
+inner product of the target cotangent and the selected E/U vector. A nonzero
+feature alone does not guarantee that inner product is nonzero: unread rows,
+masking, orthogonality and cancellation can all yield zero gradients. Upstream
+target and value-dependent routing/score paths open after outputs move from
+zero. Real-model arithmetic still needs independent validation.
+
+## Required native read precision
+
+The main source/query reader owns a scoped split-precision path: frozen T0
+keeps its native BF16 projections, while the actual mixed or selected native
+delta is projected separately in FP32 with autocast/TF32 disabled for its
+forward and input-gradient GEMMs. The contextual delta never enters the BF16
+base embedding sum. Native state capture still observes unchanged T0.
+
+Simply nesting the historical split wrapper with the previous contextual
+overlay was unsafe: that wrapper captured a static mixed delta, while the
+overlay returned a base already modified by a possibly different occurrence.
+The integrated path supplies the selected delta exactly once to the split
+packet and its observers, and rejects conflicting external split wrappers.
+
+The PLE norm/gate/convolution also use the existing FP32 split implementation;
+the final output still casts to the hidden-state dtype. H200 preflight must
+measure projection and final-cast signal visibility separately. Zero bank
+values establish zero memory contribution relative to the same numerical
+reader; they do not prove bitwise equality to the historical all-BF16 model.
+The empty reference and attention/drift calibration must use the declared
+reader precision path.
+
+`backend.readout_contract` exposes the actual precision protocol and source
+hashes for the real runtime to include in its persistent manifest. This
+snapshot is not automatically added to every generic session checkpoint.
+The separate expert-code forward deliberately keeps the original no-memory
+native PLE path outside this scope; its provider identity says so and rejects
+external split wrappers. It does not claim the two branches share precision.
+Keep the addon computation in FP32 when assembling the real launcher: wrapping
+the entire update in global BF16 autocast can fail the existing successor
+hidden-state dtype checks, rather than silently losing a target residual.
 
 An enabled expert provider also binds its code/capture/calibration identity to
 the backend/session contract and carries its active-row index in long-stream

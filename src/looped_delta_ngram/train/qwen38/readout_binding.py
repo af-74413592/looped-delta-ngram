@@ -9,12 +9,15 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+import copy
 
 import torch
 from torch import Tensor
 
 from .fusion import UnigramResidualFusion
 from .expert_code import ExpertCodeIndex, expert_contextual_read, validate_codes
+from .online import _read_mask
+from .read_precision import make_contextual_precision
 
 
 class ScopedV75Readout:
@@ -41,17 +44,20 @@ class ScopedV75Readout:
         self.adapter, self.ple_module = adapter, ple_module
         self.native_gate, self.unigram_gate, self.fusion = native_gate, unigram_gate, fusion
         self.query_hidden = query_hidden
+        self.precision = make_contextual_precision(adapter)
+        self._precision_identity = self.precision.identity()
         self._bound = ContextVar("qwen38_v75_read_snapshot", default=None)
         self._running = False
 
     def contract(self):
-        return {"schema": "qwen38_v75_scoped_readout_v1", "slots": 2, "code_dim": 64,
+        return {"schema": "qwen38_v75_scoped_readout_v2", "slots": 2, "code_dim": 64,
                 "query_hidden": "mean of four pre-PLE streams; no detach",
                 "native_read": "T0 + gamma * current_m * selected_delta",
                 "unigram_read": "gamma * current_m * selected_zero_base_value",
                 "gamma_code": "mixed code regardless of routed candidate",
                 "source_read": "current_m * mixed_delta; no slot routing or gamma, matching V7.5",
-                "fusion": self.fusion.contract(), "recompute": "unsupported"}
+                "fusion": self.fusion.contract(), "native_precision": copy.deepcopy(self._precision_identity),
+                "recompute": "unsupported"}
 
     @contextmanager
     def bind(self, frame, view, *, expert_index=None, expert_codes=None, native_state_cap=None):
@@ -87,9 +93,6 @@ class ScopedV75Readout:
             raise ValueError("unigram placeholder and native frame differ")
         owners = torch.full_like(ids, frame.owner_id)
         captured = {}
-        prior_instance = self.adapter.__dict__.get("_overlay")
-        had_instance = "_overlay" in self.adapter.__dict__
-        previous_overlay = self.adapter._overlay
 
         def contextual(bank, row_ids, query, *, base=None):
             shape = row_ids.shape
@@ -127,23 +130,26 @@ class ScopedV75Readout:
             captured["unigram"] = torch.where(valid_mask[..., None],
                 result.reshape(*ids.shape, 2560), torch.zeros_like(query))
 
-        def overlay(native_ids, base):
-            # Invoke the existing chain once so native/base/precision observers
-            # see their original validation and T0. Its static delta is replaced.
-            original = previous_overlay(native_ids, base)
+        def selected_native_delta(native_ids, base):
             if "hidden" not in captured or "native" in captured:
                 raise RuntimeError("native read did not follow its unique PLE hidden capture")
             if frame.labels is None:
+                physical = self.adapter.layout.physical_rows(native_ids, valid_mask)
+                row_owners = owners[..., None].expand_as(physical).flatten()
+                rows = physical.flatten()
+                bank = view.native_rows
+                delta = bank.lookup(row_owners, rows).delta
+                delta = delta * _read_mask(bank, view.native_masks, row_owners, rows)[:, None]
+                delta = delta.reshape(*ids.shape, 16, 160)
                 captured["native"] = True
-                return original
-            physical = self.adapter.layout.physical_rows(native_ids, valid_mask)
-            query = captured["hidden"][:, :, None, :].expand(*ids.shape, 16, 2560)
-            delta = contextual("native", physical, query, base=base.detach().float().reshape(-1, 160))
-            delta = delta.reshape(*ids.shape, 16, 160)
+            else:
+                physical = self.adapter.layout.physical_rows(native_ids, valid_mask)
+                query = captured["hidden"][:, :, None, :].expand(*ids.shape, 16, 2560)
+                delta = contextual("native", physical, query, base=base.detach().float().reshape(-1, 160))
+                delta = delta.reshape(*ids.shape, 16, 160)
             delta = torch.where(valid_mask[..., None, None], delta, torch.zeros_like(delta))
             captured["native"] = True
-            # Retain the dtype returned by the existing precision wrapper.
-            return (base.detach().float().reshape_as(delta) + delta).reshape_as(base).to(original.dtype)
+            return delta.flatten(-2)
 
         def after_ple(module, args, kwargs, output):
             if self._bound.get() is not bound:
@@ -156,23 +162,17 @@ class ScopedV75Readout:
         handles = []
         self._running = True
         try:
-            self.adapter._overlay = overlay
+            self.precision.delta_provider = selected_native_delta
             handles.append(self.ple_module.register_forward_pre_hook(before_ple, with_kwargs=True))
             handles.append(self.ple_module.register_forward_hook(after_ple, with_kwargs=True))
-            result = model_call()
+            with self.precision:
+                result = model_call()
             if not captured.get("finished"):
                 raise RuntimeError("model forward did not complete its contextual PLE read")
             return result
         finally:
             for handle in handles:
                 handle.remove()
-            displaced = self.adapter.__dict__.get("_overlay") is not overlay
-            if not displaced:
-                if had_instance:
-                    self.adapter._overlay = prior_instance
-                else:
-                    delattr(self.adapter, "_overlay")
+            self.precision.delta_provider = None
             self._running = False
             captured.clear()
-            if displaced:
-                raise RuntimeError("native overlay was displaced during the scoped read")

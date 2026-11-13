@@ -40,8 +40,9 @@ class V75Qwen38Addons(nn.Module):
     this constructor does not reset caller-owned pooling parameters.
     Native complete targets are T0 + f with an exactly zero-initialized f
     output layer and no target cap; a mandatory post-write state bound
-    protects their residual about frozen T0. Unigram uses the original smooth
-    tanh target cap and no state projection. Fresh initialization is the main
+    protects their residual about frozen T0. Unigram also has an exactly zero
+    output layer, with the original smooth tanh cap and no state projection.
+    Fresh initialization is the main
     path: native hidden 256, unigram hidden 128 plus a zero-initialized shared
     scalar E/U-next bypass. Compact and wide controls are explicit variants.
     """
@@ -62,7 +63,7 @@ class V75Qwen38Addons(nn.Module):
         self.features = features
         native_cfg = BankWriterConfig(256, 128, 0., 1e-3, math.log(.05 / .95),
             "none", cap_shape="tanh", target_parameterization="base_plus_residual")
-        unigram_cfg = BankWriterConfig(unigram_hidden, 128, 1e-3, 1e-3,
+        unigram_cfg = BankWriterConfig(unigram_hidden, 128, 0., 1e-3,
             math.log(.05 / .95), "complete_target", cap_shape="tanh")
         # Restore caller RNG exactly, as the source V7.5 module constructors do.
         with torch.random.fork_rng(devices=[]):
@@ -87,13 +88,13 @@ class V75Qwen38Addons(nn.Module):
                                      missing_keys, unexpected_keys, error_msgs)
 
     def contract(self):
-        result = {"schema": "qwen38_v75_corresponding_method_v4",
+        result = {"schema": "qwen38_v75_corresponding_method_v5",
                 "variant": "v75_structure_" + self.writer_variant,
                 "initialization": {"mode": "fresh_addons", "seed": self.initialization_seed,
                     "paper2_d1_warm_start": False,
                     "writer_hidden": "PyTorch Linear defaults; head embeddings normal std=.02",
                     "native_target_output": "T0 + f; f final weight and bias exactly zero",
-                    "unigram_target_output": "normal std=.001; bias zero",
+                    "unigram_target_output": "final weight and bias exactly zero; direct scalar zero when enabled",
                     "writer_score_outputs": "normal std=.001; bias log(.05/.95)",
                     "successor_hidden_projections": "zero bias-free weights",
                     "direct_scalar": "zero when enabled; unconstrained linear parameter",
@@ -107,6 +108,12 @@ class V75Qwen38Addons(nn.Module):
                 "source_template": SOURCE_PREFIX, "source_history_tokens": 0,
                 "source_reads": "masked mixed state, no occurrence routing or gamma",
                 "query_reads": "K=2 occurrence routing and gamma with current m once",
+                "native_read_precision": {
+                    "required_protocol": "qwen38_contextual_split_native_base_fp32_delta_v1",
+                    "base": "unchanged native BF16 projection of effective T0",
+                    "delta": "source mixed or query selected residual projected separately in FP32 exactly once",
+                    "output": "explicit cast after FP32 PLE body; measure signal survival on the real model",
+                    "baseline": "same split numerical path; old native baseline/calibration is not assumed identical"},
                 "native_model_adaptations": {
                     "hidden_width": 2560, "native_row_width": 160, "unigram_row_width": 2560,
                     "native_addressing": "16 observed physical bucket heads; no exact-key replacement",
@@ -194,6 +201,6 @@ def make_v75_backend(addons: V75Qwen38Addons, model, adapter, *, attention_captu
         writer=addons.writer, feature_producer=addons.features, policy=policy,
         prior_probabilities=prior_probabilities, prior_contract_sha256=prior_contract_sha256,
         framing=framing, source_forward=binding.source_forward,
-        query_forward=binding.query_forward, fusion_identity="qwen38_v75_contextual_readout_v1",
+        query_forward=binding.query_forward, fusion_identity="qwen38_v75_contextual_split_readout_v2",
         execution_topology="single_process", bridge=bridge, caps_provider=caps_provider,
         source_observer=observer, read_scope=scope, expert_provider=expert_provider)

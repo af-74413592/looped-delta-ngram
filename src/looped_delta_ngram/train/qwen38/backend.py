@@ -210,6 +210,10 @@ class NativeTrainingBackend:
         self.source_forward, self.query_forward = source_forward, query_forward
         self.fusion_identity, self.caps_provider = fusion_identity, caps_provider
         self.source_observer, self.read_scope = source_observer, read_scope
+        # Expose the actually bound precision implementation, including source
+        # hashes, for the real runtime's frozen calibration/run manifest.
+        self.readout_contract = (None if read_scope is None else
+            json.loads(json.dumps(read_scope.contract(), sort_keys=True, allow_nan=False)))
         self.expert_provider = expert_provider
         self.expert_contract = None if expert_provider is None else expert_provider.contract()
         self.device = next(writer.parameters()).device

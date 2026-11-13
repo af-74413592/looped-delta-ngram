@@ -249,10 +249,13 @@ The main V7.5 counterpart parameterizes the complete target as
 exactly to zero. The score's complete-row error is still
 `T_hat - (T0 + delta)`, and the EMA above is unchanged. Starting with empty
 native memory, f=0 gives zero mixed and occurrence residuals on first and
-repeated writes. This does not assert that the separately initialized unigram
-writer or the full native model has zero perturbation.
-See the [native initialization review](validation/qwen38_native_zero_init_review.json)
-for component, gradient and checkpoint validation.
+repeated writes. In the v5 main method the unigram target output layer also
+starts exactly at zero, as does its direct scalar, so its first-write weight
+one does not introduce random memory. Zero memory contribution does not prove
+bitwise identity to a different full-model numerical path.
+See the [v4 native initialization review](validation/qwen38_native_zero_init_review.json)
+and the [v5 two-bank/precision review](validation/qwen38_read_precision_zero_init_review.json)
+for their respective component, gradient and checkpoint validation.
 
 Events addressing the same `(owner,row)` within the current block are averaged
 before one update and one count increment. Untouched rows stay unchanged in
@@ -322,10 +325,11 @@ that also needs the readout mapping and model-sensitivity assumptions or data.
 
 Before a full-model run, specify cap placement, writer output initialization,
 and per-bank writer feature/width choices. The main method now explicitly
-zeros only the native residual output layer, while retaining initialized
-hidden layers and the unigram/score output rules. Its output layer can learn
-from the first update; upstream target layers acquire value-path gradients
-after that layer moves. See [the capacity analysis](writer_design/README.md).
+zeros both final target output layers and the enabled unigram direct scalar,
+while retaining initialized hidden and score layers. Output layers and the
+scalar can learn from the first update when their loss gradients are nonzero;
+upstream target layers acquire value-path gradients after their output layer
+moves. See [the capacity analysis](writer_design/README.md).
 Parameterizations and checkpoint identities must match; an old writer cannot
 be reinterpreted merely by changing a flag.
 

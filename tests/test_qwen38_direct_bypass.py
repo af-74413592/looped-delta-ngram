@@ -182,7 +182,7 @@ def test_main_builder_fresh_variants_are_repeatable_and_preserve_shared_initiali
     assert torch.equal(state, torch.get_rng_state())
     control = new_addons(writer_variant="compact")
     assert torch.equal(state, torch.get_rng_state())
-    assert main.contract()["schema"] == "qwen38_v75_corresponding_method_v4"
+    assert main.contract()["schema"] == "qwen38_v75_corresponding_method_v5"
     assert main.contract()["initialization"]["mode"] == "fresh_addons"
     assert main.contract()["initialization"]["paper2_d1_warm_start"] is False
     assert main.contract()["target_hidden_widths"] == {"native": 256, "unigram": 128}

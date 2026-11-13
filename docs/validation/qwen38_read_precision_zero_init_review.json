@@ -1,0 +1,74 @@
+{
+  "schema": "qwen38_v5_read_precision_and_two_bank_zero_review_v1",
+  "date": "2026-11-13",
+  "baseline_commit": "7b48747b6d7d51f55ca25a4030d01367c7921545",
+  "scope": "Necessary corrections to fresh initialization and contextual native split reads. No actual backbone/GPU training or cost/quality measurement.",
+  "findings": {
+    "writer": "Already FP32: captured T0 and f after .float(), with FP32 event/state validation. No extra writer cast added.",
+    "old_readout": "Old scoped query overlay modified T0 while a separately installed old split wrapper retained a static mixed delta packet; base contamination and wrong/double contribution were possible.",
+    "unigram": "The former random target had a first-write weight of one; it did not satisfy zero written-memory initialization."
+  },
+  "method": {
+    "schema": "qwen38_v75_corresponding_method_v5",
+    "native_target": "T0 + f; final output weight and bias exactly zero",
+    "unigram_target": "zero final output weight and bias; enabled direct scalar g starts at zero",
+    "recurrences_and_caps_changed": false,
+    "readout_schema": "qwen38_v75_scoped_readout_v2",
+    "required_protocol": "qwen38_contextual_split_native_base_fp32_delta_v1",
+    "base": "unchanged effective T0 through native BF16 projections",
+    "delta": "actual source masked mixed or query selected/gated/masked delta, one FP32 packet, separate FP32 projection",
+    "fp32_body": "reuses audited frozen split projection/norm/gate/convolution mathematics; no changes to legacy runtime source",
+    "external_old_split": "rejected to prevent conflicting wrappers",
+    "clean_expert": "original no-memory native PLE path, explicitly outside owned memory split; provider identity updated and external split rejected",
+    "runtime_identity": "backend.readout_contract exposes actual protocol and implementation hashes for the real launcher manifest"
+  },
+  "behavior_verified": [
+    "Both banks retain exact zero values after first/repeated writes, including mixed/occurrence and four-stream unigram fusion.",
+    "Effective synthetic supervision gives first-step gradients to unigram output weight/bias and g; subsequent target hidden/successor gradients open.",
+    "Two-step direct/streaming native-adapter gradients and parameter updates agree with the backbone frozen.",
+    "A selected delta of 1e-6 that rounds away in a BF16 base sum is delivered unchanged to the actual FP32 packet; native base projection input remains T0.",
+    "Query packet follows contextual slot selection and differs from static mixed where required; masks/gamma are applied once.",
+    "Native delta gradients remain live; fresh/new checkpoint roundtrips and prior target-semantic rejection checks pass.",
+    "Failed forwards restore owned hooks, packets and providers; conflicting external wrappers are rejected and foreign hook/marker ownership is respected.",
+    "Expert clean forward identity and wrapper exclusion retain an independent no-memory address path."
+  ],
+  "targeted_regression": {
+    "tests": 70,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "passed": 70,
+    "seconds": 198.97
+  },
+  "regression_command": "HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python -m pytest -q -ra tests/test_qwen38_native_zero_init.py tests/test_qwen38_native_identity.py tests/test_qwen38_direct_bypass.py tests/test_qwen38_v75_integration.py tests/test_qwen38_read_precision.py tests/test_qwen38_expert_integration.py tests/test_qwen38_expert_benchmark.py --junitxml=tmp/qwen38_v5_precision_targeted_20261113.xml",
+  "junit_sha256": "72a515982d04632fe690e3130f090ea2d11193c5be74580a499ef9c65312ea76",
+  "source_sha256": {
+    "src/looped_delta_ngram/train/qwen38/v75.py": "4629ab0dbea9938380c8ba2ee93aa7e0a045ff77d8b1221eecb0fae1b3f867cc",
+    "src/looped_delta_ngram/train/qwen38/read_precision.py": "0fd60f057074350ac4c8b911eb9184dfc3bacf1d12dd2854efa83a96bd16364e",
+    "src/looped_delta_ngram/train/qwen38/readout_binding.py": "c189e25c67430abbfd919d1a982c6a773ac3164b4f6febeafc758741de3214de",
+    "src/looped_delta_ngram/train/qwen38/backend.py": "51088e988b54a6f8670492f55c564eb4d647c564117f3899342c9282a8ab7e2c",
+    "src/looped_delta_ngram/train/qwen38/expert_code.py": "af5d25540476453837827e3232bbf4ef8a152a2a93a800d72d451215e09b4e13",
+    "tests/test_qwen38_native_zero_init.py": "c77428afb2c80ef9407b43af8a59f1ce5669caca0a9aa9a24d2a3e1f886a3a69",
+    "tests/test_qwen38_native_identity.py": "0f03bd3084173cbc8286bb7f6e968478a4ba02a1590d50cee4fa43fe3beba549",
+    "tests/test_qwen38_direct_bypass.py": "ba0a210e652c89e57a5dde5316e2653b277ade297ad1a1faace81f91be521598",
+    "tests/test_qwen38_v75_integration.py": "a99ad8f404b0aa70bc63b0f3bc8cc331f1bf7a875869a3bc8b0d47cae7563753",
+    "tests/test_qwen38_read_precision.py": "6c73257f64ad369e5b11bbfa5af64373c9ae42b5f20f296c5a81fc0cb6673930",
+    "tests/test_qwen38_expert_integration.py": "c1212a1a01b2603ef671262449530abebcb9a601c7613155a2400272b5ff345d",
+    "tests/test_qwen38_expert_benchmark.py": "9281c80ff356da41bab5f6ad4fa602e5ee5f6b9117c59c1ce9ca2d27014d969e"
+  },
+  "legacy_split_runtime_sha256": "6a2a1a01dd23649fc15c31b9782f6bc5d7a9c8cd23608f675830595939c69c80",
+  "legacy_runtime_source_modified": false,
+  "frozen_v75_reference_files_verified": 84,
+  "frozen_v75_reference_differences": 0,
+  "limits": [
+    "These are CPU component and BF16 PLE fixture checks, not H200 acceptance. The old v4 2005-test full-suite result is not reused as a v5 result.",
+    "The final PLE output still casts to the hidden dtype. Actual projection/final-cast signal visibility and the new empty baseline must be measured on H200.",
+    "Zero memory contribution is relative to the same split numerical path; it does not prove equality to the historical all-BF16 model.",
+    "Structural learnability does not guarantee nonzero gradients on every batch: unread rows, masks, orthogonality or cancellation can give zero output/bypass gradients.",
+    "backend.readout_contract is an exposed snapshot, not an automatic addition to every session checkpoint. The real launcher must bind it to the persistent runtime/calibration manifest.",
+    "Keep addon computation FP32; whole-update BF16 autocast is not supported by existing successor hidden-state dtype checks.",
+    "No final 8B checkpoint/evaluation, three-arm gradient oracle, active-row expert generation comparison or four-H200 smoke was run in this change."
+  ],
+  "formal_training_started": false,
+  "new_gpu_jobs_started": false
+}

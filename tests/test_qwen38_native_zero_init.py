@@ -1,4 +1,4 @@
-"""Exact native no-op initialization through the real V7.5 addon factory.
+"""Exact two-bank no-op initialization through the real V7.5 addon factory.
 
 Synthetic source observations exercise production writer, block aggregation,
 EMA, occurrence storage, budget masks and contextual readout on CPU. These
@@ -89,15 +89,18 @@ def apply(module, state, events, fixture, block):
 
 
 @pytest.mark.parametrize("variant", ["compact_bypass", "compact", "wide"])
-def test_all_factory_variants_have_exact_noop_native_first_and_repeated_writes(variant):
+def test_all_factory_variants_have_exact_noop_two_bank_first_and_repeated_writes(variant):
     module, state, fixture = addons(variant), empty_state(), source_fixture()
     assert torch.count_nonzero(module.writer.native.target[-1].weight) == 0
     assert torch.count_nonzero(module.writer.native.target[-1].bias) == 0
     assert module.writer.native.config.target_parameterization == "base_plus_residual"
+    assert torch.count_nonzero(module.writer.unigram.target[-1].weight) == 0
+    assert torch.count_nonzero(module.writer.unigram.target[-1].bias) == 0
     with torch.no_grad():
         for block in range(4):
             events = emit(module, state, fixture)
             assert torch.equal(events.native.targets, events.native.base_rows)
+            assert torch.count_nonzero(events.unigram.targets) == 0
             state = apply(module, state, events, fixture, block)
             bank, slots = state.native.rows, state.native_retrieval
             assert len(bank) == 64  # two owners, 16 heads, two physical rows
@@ -120,9 +123,23 @@ def test_all_factory_variants_have_exact_noop_native_first_and_repeated_writes(v
             assert torch.equal(details["gamma"], torch.ones_like(details["gamma"]))
             assert bool((details["selected"] > 0).all()) == (block > 0)
             assert torch.count_nonzero(output) == 0
-    # The unrelated zero-base unigram branch retains its existing trainable
-    # random initialization; this is a native no-op guarantee only.
-    assert torch.count_nonzero(events.unigram.targets) > 0
+            unigram, unigram_slots = state.unigram.rows, state.unigram_retrieval
+            assert torch.count_nonzero(unigram.delta) == 0
+            assert torch.count_nonzero(unigram_slots.occurrence_values) == 0
+            assert torch.count_nonzero(state.read_unigram(unigram.owner_ids, unigram.row_ids)) == 0
+            candidates = unigram_slots.candidates(unigram.owner_ids, unigram.row_ids,
+                unigram.delta, mask=state.unigram.masks)
+            module.unigram_readout.bias_mixed.fill_(-10. if block else 10.)
+            module.unigram_readout.bias_occurrence.fill_(10. if block else -10.)
+            output, details = module.unigram_readout(candidates.values, candidates.codes,
+                torch.zeros(len(unigram), 2560), candidates.hits, candidates.available,
+                return_details=True)
+            assert torch.equal(details["gamma"], torch.ones_like(details["gamma"]))
+            assert torch.count_nonzero(output) == 0
+            native_output = torch.randn(len(unigram), 1, 10240)
+            fused = module.fusion(native_output, output[None],
+                torch.ones(1, len(unigram), dtype=torch.bool))
+            assert torch.equal(fused, native_output)
 
 
 @pytest.mark.parametrize("coefficient", [0., 1., 100.])
@@ -141,6 +158,36 @@ def project_reference(value, base, coefficient):
     radius = coefficient * torch.linalg.vector_norm(base.double())
     norm = torch.linalg.vector_norm(value)
     return value if norm <= radius else value * (radius / norm)
+
+
+def test_unigram_zero_output_and_scalar_have_live_first_step_with_nonzero_read_gradient():
+    module, state = addons(), empty_state()
+    tokens, observation, features, successor = source_fixture()
+    # A deliberately aligned nonzero loss derivative proves that both routes
+    # can learn at zero. It does not promise a nonzero scalar gradient for
+    # every batch: an orthogonal derivative or cancellation can make it zero.
+    successor = SourceSuccessorObservation(torch.ones_like(successor.input_embeddings),
+        torch.ones_like(successor.output_embeddings), successor.source_mask)
+    fixture = tokens, observation, features, successor
+    events = emit(module, state, fixture)
+    state = apply(module, state, events, fixture, 0)
+    assert state.unigram.rows.delta.count_nonzero() == 0
+    assert state.unigram_retrieval.occurrence_values.count_nonzero() == 0
+    state.unigram.rows.delta.sum().backward()
+    head = module.writer.unigram
+    for parameter in (head.target[-1].weight, head.target[-1].bias, head.direct_coefficient):
+        assert torch.isfinite(parameter.grad).all() and parameter.grad.count_nonzero() > 0
+    assert head.target[0].weight.grad.count_nonzero() == 0
+    assert head.successor_projection.weight.grad.count_nonzero() == 0
+    optimizer = torch.optim.SGD(module.writer.parameters(), lr=1e-4)
+    optimizer.step()
+    optimizer.zero_grad(set_to_none=True)
+    assert head.direct_coefficient.item() != 0.
+    later = emit(module, empty_state(), fixture)
+    assert later.unigram.targets.count_nonzero() > 0
+    later.unigram.targets.sum().backward()
+    assert head.target[0].weight.grad.count_nonzero() > 0
+    assert head.successor_projection.weight.grad.count_nonzero() > 0
 
 
 def test_zero_output_is_trainable_then_nonzero_targets_keep_complete_row_score_and_ema():

@@ -345,7 +345,8 @@ class FrozenRouterCodeProvider:
     def contract(self):
         means_hash = hashlib.sha256(self.means.cpu().contiguous().numpy().tobytes()).hexdigest()
         return {**self.config.contract(), "router_sites": [asdict(s) for s in self.sites],
-                "means_sha256": means_hash, "forward": "separate frozen no-memory full causal prefix; no KV cache"}
+                "means_sha256": means_hash, "forward": "separate frozen no-memory full causal prefix; no KV cache",
+                "clean_ple_precision": "original native PLE path, outside the owned memory split scope; no external split wrapper"}
 
     @property
     def identity_sha256(self):
@@ -396,6 +397,8 @@ class FrozenRouterCodeProvider:
             raise RuntimeError("expert router provider must bind the native model first")
         if self.adapter._read.get() is not None or self.binding.fusion_scope._bound.get() is not None:
             raise RuntimeError("expert address forward must run outside every online-memory scope")
+        if hasattr(self.adapter.ple_layer, "_delta_ngram_split_ple_precision"):
+            raise RuntimeError("clean expert forward requires the original native PLE precision without a split wrapper")
         binding = self.binding
         self._check_deterministic(binding)
         clean = replace(frame, labels=None)

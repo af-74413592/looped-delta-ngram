@@ -125,11 +125,55 @@ class GatedDeltaNet(nn.Module):
         return hidden_states.tanh() * .01
 
 
+class FixtureSplitLinear(nn.Module):
+    def __init__(self, outputs):
+        super().__init__()
+        self.weight = nn.Parameter(torch.full((1, 2560), 1 / 2560,
+            dtype=torch.bfloat16).expand(outputs, -1), requires_grad=False)
+
+    def forward(self, value):
+        return F.linear(value, self.weight), None
+
+
+class FixtureSplitNorm(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.group_size, self.eps = 2560, 1e-6
+        self.weight = nn.Parameter(torch.zeros(10240, dtype=torch.bfloat16), requires_grad=False)
+
+    def forward(self, value):
+        from delta_ngram.qwen38_precision import grouped_rms_fp32
+        return grouped_rms_fp32(value, self).to(value.dtype)
+
+
+class FixtureSplitPLE(TinyFourStreamPLE):
+    def __init__(self, host=False):
+        super().__init__(host)
+        self.ple_embedding.to(dtype=torch.bfloat16)
+        self.key_proj, self.value_proj = FixtureSplitLinear(10240), FixtureSplitLinear(2560)
+        self.norm_key, self.norm_query, self.norm_conv = (FixtureSplitNorm() for _ in range(3))
+        self.short_conv_state_len = 2
+        self.conv1d = nn.Conv1d(10240, 10240, 3, groups=10240, bias=False, dtype=torch.bfloat16)
+        with torch.no_grad():
+            self.conv1d.weight.fill_(.003)
+        self.requires_grad_(False)
+
+    def compute(self, hidden_states, input_ids):
+        from delta_ngram.qwen38_precision import _native_body_from_projections
+        base = self.ple_embedding(input_ids)
+        key, _ = self.key_proj(base)
+        value, _ = self.value_proj(base)
+        return _native_body_from_projections(hidden_states.to(base.dtype), key, value, self).to(hidden_states.dtype)
+
+    def _short_conv(self, value):
+        return F.silu(self.conv1d(F.pad(value.transpose(1, 2), (2, 0)))).transpose(1, 2)
+
+
 class FixtureLayer(nn.Module):
     def __init__(self, number, config, *, host=False):
         super().__init__()
         self.layer_number = number
-        self.ple = TinyFourStreamPLE(host) if number == 2 else None
+        self.ple = FixtureSplitPLE(host) if number == 2 else None
         self.self_attention = GatedDeltaNet() if number == 1 else FixtureSelfAttention(config)
 
     def forward(self, hidden_states, **kwargs):
@@ -356,6 +400,10 @@ def test_builder_source_features_successor_head_score_and_raw_slots_are_connecte
 
 def test_source_reads_old_mixed_memory_ignores_slots_gamma_and_does_not_write():
     with bound_stack() as (model, addons, adapter, backend, capture):
+        # This exercises nonzero learned memory; fresh two-bank values are zero.
+        with torch.no_grad():
+            addons.writer.native.target[-1].bias.fill_(.025)
+            addons.writer.unigram.target[-1].bias.fill_(.025)
         empty = backend.create_state("owner")
         state, _ = write(backend, empty, (0, 1, 2))
         state, _ = write(backend, state, (0, 2, 1))
@@ -389,6 +437,7 @@ def test_query_actual_slot_routing_current_mask_and_gamma_apply_once_at_native_b
         # application observable. Fresh native outputs are exactly zero now.
         with torch.no_grad():
             addons.writer.native.target[-1].bias.fill_(.025)
+            addons.writer.unigram.target[-1].bias.fill_(.025)
         state = backend.create_state("owner")
         state, _ = write(backend, state, (0, 1, 2))
         state, _ = write(backend, state, (0, 2, 1))
@@ -447,12 +496,12 @@ def test_full_v75_direct_streaming_gradients_and_frozen_backbone_match(tmp_path)
     modules = {"direct": new_addons()}
     modules["streaming"] = copy.deepcopy(modules["direct"])
     reports, optimizers = {}, {}
-    deferred_native = {"writer.native.target.0.weight", "writer.native.successor_projection.weight",
-                      "native_readout.code_projection.weight", "native_readout.query_projection.weight",
-                      "native_readout.rho_a", "native_readout.tau", "native_readout.bias_mixed"}
-    # First learn the zero output layer, then exercise the now-active hidden
-    # and native readout gradients. The shared budget can give native score
-    # parameters nonzero gradients even in the first, zero-residual update.
+    active_first_step = {"writer.native.target.2.weight", "writer.unigram.target.2.weight",
+                         "writer.unigram.direct_coefficient"}
+    # Both banks start at zero. This fixture supplies nonzero derivatives to
+    # their output layers and the scalar; value-dependent hidden, budget and
+    # readout gradients open after the values move. A scalar gradient is not
+    # guaranteed nonzero for every possible batch.
     for step in range(2):
         for mode, addons in modules.items():
             bridge = None if mode == "direct" else MultiTensorAdjointBridge()
@@ -473,6 +522,8 @@ def test_full_v75_direct_streaming_gradients_and_frozen_backbone_match(tmp_path)
                 if step == 0:
                     assert state.memory.native.rows.delta.count_nonzero() == 0
                     assert state.memory.native_retrieval.occurrence_values.count_nonzero() == 0
+                    assert state.memory.unigram.rows.delta.count_nonzero() == 0
+                    assert state.memory.unigram_retrieval.occurrence_values.count_nonzero() == 0
                 else:
                     assert state.memory.native.rows.delta.count_nonzero() > 0
                 for name in ("features.pool.rho_forward", "features.pool.rho_backward",
@@ -489,7 +540,7 @@ def test_full_v75_direct_streaming_gradients_and_frozen_backbone_match(tmp_path)
                              "native_readout.bias_mixed", "unigram_readout.bias_mixed"):
                     gradient = dict(addons.named_parameters())[name].grad
                     assert gradient is not None and torch.isfinite(gradient).all(), name
-                    if step == 0 and name in deferred_native:
+                    if step == 0 and name not in active_first_step:
                         assert gradient.count_nonzero() == 0, name
                     else:
                         assert gradient.abs().sum() > 0, name
@@ -612,7 +663,10 @@ def test_complete_v75_long_stream_resume_across_qa_raw_cycle_keeps_detached_memo
         expected_optimizer = copy.deepcopy(run.optimizer.state_dict())
         expected_states = {name: trajectory_state_dict(state) for name, state in run.states.items()}
         expected_rng = (random.random(), float(np.random.random()), torch.rand(4))
-        assert traces and all(read_old for _, read_old in traces)
+        # The first persisted write was made before the first optimizer step,
+        # when both banks were exactly zero. Later writes carry learned values.
+        assert traces and traces[0] == (1, False)
+        assert all(count >= 2 and read_old for count, read_old in traces[1:])
         assert any(count == 4 for count, _ in traces)
 
         for name, state in run.states.items():
