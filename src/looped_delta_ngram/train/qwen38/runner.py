@@ -55,7 +55,7 @@ class TrainingSession:
     """
     def __init__(self, module: nn.Module, optimizer, stream: TokenizedUpdateStream | RetentionUpdateStream, *,
                  backend_factory, manifest: dict, backward_mode: str,
-                 query_batch_size: int, clip_norm: float, include_cuda_rng: bool):
+                 query_batch_size: int, clip_norm: float, include_cuda_rng: bool, expert_contract: dict | None = None):
         if not isinstance(module, nn.Module) or type(stream) not in (TokenizedUpdateStream, RetentionUpdateStream):
             raise TypeError("session needs an nn.Module and a frozen tokenized or retention stream")
         if not callable(backend_factory):
@@ -91,6 +91,11 @@ class TrainingSession:
             "include_cuda_rng": include_cuda_rng, "checkpoint_boundary": "completed_update_empty_trajectories",
             "execution_topology": "single_process", "native_forward_cache": "disabled",
         }
+        if expert_contract is not None:
+            if type(expert_contract) is not dict or not expert_contract:
+                raise ValueError("expert_contract must be a complete frozen provider contract")
+            bound_manifest["local_training_session"]["expert_address"] = json.loads(
+                json.dumps(expert_contract, sort_keys=True, allow_nan=False))
         self.module, self.optimizer, self.stream = module, optimizer, stream
         self.backend_factory = backend_factory
         self._manifest = bound_manifest
@@ -121,6 +126,8 @@ class TrainingSession:
                         AdjointBackward(bridge) if self.backward_mode == "adjoint" else
                         StreamingAdjointBackward(bridge, self.query_batch_size))
             backend = self.backend_factory(bridge)
+            if getattr(backend, "expert_contract", None) != self._manifest["local_training_session"].get("expert_address"):
+                raise ValueError("backend expert provider differs from the checkpoint-bound session contract")
             applied = run_optimizer_update(plan, backend, self.optimizer,
                                            backward=backward, clip_norm=self.clip_norm)
             result = applied.execution

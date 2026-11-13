@@ -28,9 +28,11 @@ from .retrieval import RetrievalState
 from .runner import StepSummary
 from .schedule import Trajectory, UpdatePlan, WriteBlock, run_optimizer_update
 from .state import ActiveRowBank
+from .expert_code import ExpertCodeIndex
 
 
 _STATE_SCHEMA = "qwen38_detached_long_stream_state_v2"
+_EXPERT_STATE_SCHEMA = "qwen38_detached_long_stream_state_v3"
 
 
 def _hash(value):
@@ -70,7 +72,7 @@ def trajectory_state_dict(state: NativeTrajectoryState) -> dict:
     if not isinstance(state, NativeTrajectoryState):
         raise TypeError("persistent state must be NativeTrajectoryState")
     memory = state.memory
-    return {"schema": _STATE_SCHEMA, "policy": asdict(memory.policy),
+    result = {"schema": _STATE_SCHEMA, "policy": asdict(memory.policy),
             "owner_name": state.owner_name, "owner_id": state.owner_id,
             "source_history": list(state.source_history),
             "native": _bank_record(memory.native), "unigram": _bank_record(memory.unigram),
@@ -78,14 +80,20 @@ def trajectory_state_dict(state: NativeTrajectoryState) -> dict:
             "unigram_retrieval": _retrieval_record(memory.unigram_retrieval),
             "controllers": [{"owner": owner, "population": name, "state": controller.tensor_state_dict()}
                             for (owner, name), controller in sorted(memory.controllers.items())]}
+    if state.expert_index is not None:
+        state.expert_index.check_memory(memory)
+        result["schema"] = _EXPERT_STATE_SCHEMA
+        result["expert_index"] = state.expert_index.state_dict()
+    return result
 
 
 def restore_trajectory_state(record, *, policy: OnlinePolicy, history_tokens: int,
                              device="cpu") -> NativeTrajectoryState:
     """Validate into detached new storage; bind the actual backend afterwards."""
+    expert = type(record) is dict and record.get("schema") == _EXPERT_STATE_SCHEMA
     _exact(record, ("schema", "policy", "owner_name", "owner_id", "source_history", "native", "unigram",
-                    "native_retrieval", "unigram_retrieval", "controllers"), "trajectory state")
-    if record["schema"] != _STATE_SCHEMA or _hash(record["policy"]) != _hash(asdict(policy)):
+                    "native_retrieval", "unigram_retrieval", "controllers") + (("expert_index",) if expert else ()), "trajectory state")
+    if record["schema"] not in (_STATE_SCHEMA, _EXPERT_STATE_SCHEMA) or _hash(record["policy"]) != _hash(asdict(policy)):
         raise ValueError("long-stream state schema or policy differs")
     name, owner, history = record["owner_name"], record["owner_id"], record["source_history"]
     if (type(name) is not str or not name.strip() or type(owner) is not int or owner < 0
@@ -140,7 +148,12 @@ def restore_trajectory_state(record, *, policy: OnlinePolicy, history_tokens: in
             exposures = controller.ledger.lookup_counts_batch(codes, bank.rows.row_ids, device=bank.rows.device)
             if bool((exposures < bank.rows.counts).any()):
                 raise ValueError("active row count exceeds its full exposure history")
-    return NativeTrajectoryState(name, owner, memory, tuple(history), object())
+    expert_index = ExpertCodeIndex.from_state_dict(record["expert_index"], device=device) if expert else None
+    if expert_index is not None:
+        expert_index.check_memory(memory)
+        if policy.readout != "v75_slots":
+            raise ValueError("expert state requires occurrence readout")
+    return NativeTrajectoryState(name, owner, memory, tuple(history), object(), expert_index)
 
 
 def detach_trajectory_state(state: NativeTrajectoryState) -> NativeTrajectoryState:
@@ -157,7 +170,8 @@ def detach_trajectory_state(state: NativeTrajectoryState) -> NativeTrajectorySta
     memory = state.memory
     detached = OnlineMemory(memory.policy, bank(memory.native), bank(memory.unigram), memory.controllers,
                             retrieval(memory.native_retrieval), retrieval(memory.unigram_retrieval))
-    return replace(state, memory=detached, _binding=object())
+    return replace(state, memory=detached, _binding=object(),
+                   expert_index=None if state.expert_index is None else state.expert_index.clone())
 
 
 def split_trajectory(trajectory: Trajectory, *, max_write_blocks: int) -> tuple[Trajectory, ...]:
@@ -251,7 +265,7 @@ class LongStreamTrainingSession:
     """Single-process truncated-backprop session with one atomic resume bundle."""
     def __init__(self, module, optimizer, plan: FrozenLongStreamPlan, *, policy: OnlinePolicy,
                  history_tokens: int, backend_factory, manifest: dict, backward_mode: str,
-                 query_batch_size: int, clip_norm: float, include_cuda_rng: bool):
+                 query_batch_size: int, clip_norm: float, include_cuda_rng: bool, expert_contract: dict | None = None):
         if not isinstance(module, nn.Module) or type(plan) is not FrozenLongStreamPlan:
             raise TypeError("long stream needs a module and frozen window plan")
         if not isinstance(policy, OnlinePolicy) or not callable(backend_factory):
@@ -282,6 +296,11 @@ class LongStreamTrainingSession:
             "query_batch_size": query_batch_size, "clip_norm": float(clip_norm), "include_cuda_rng": include_cuda_rng,
             "gradient_history": "cut_after_each_completed_update", "state_lifetime": "entire_frozen_plan",
             "execution_topology": "single_process", "native_forward_cache": "disabled"}
+        if expert_contract is not None:
+            if type(expert_contract) is not dict or not expert_contract:
+                raise ValueError("expert_contract must be a complete frozen provider contract")
+            bound["long_stream_session"]["expert_address"] = json.loads(
+                json.dumps(expert_contract, sort_keys=True, allow_nan=False))
         self.module, self.optimizer, self.plan = module, optimizer, plan
         self.policy, self.history_tokens, self.device = policy, history_tokens, devices.pop()
         self.backend_factory = backend_factory
@@ -313,6 +332,15 @@ class LongStreamTrainingSession:
             raise ValueError("persistent owner set differs from the committed plan")
         for name, (owner, count, history) in expected.items():
             state = states[name]
+            expert_contract = self._manifest["long_stream_session"].get("expert_address")
+            if (state.expert_index is None) != (expert_contract is None):
+                raise ValueError("persistent expert mode differs from the session manifest")
+            if state.expert_index is not None:
+                if state.expert_index.provider_identity_sha256 != _hash(expert_contract):
+                    raise ValueError("persistent expert provider identity differs from the session manifest")
+                if any(expert_contract.get(key) != value for key, value in state.expert_index.config.contract().items()):
+                    raise ValueError("persistent expert configuration differs from the session manifest")
+                state.expert_index.check_memory(state.memory)
             if state.owner_name != name or state.owner_id != owner or state.source_history != history:
                 raise ValueError("persistent owner identity or source history differs from the plan")
             controllers = state.memory.controllers
@@ -333,6 +361,8 @@ class LongStreamTrainingSession:
             backward = (DirectBackward() if bridge is None else AdjointBackward(bridge)
                         if self.backward_mode == "adjoint" else StreamingAdjointBackward(bridge, self.query_batch_size))
             backend = self.backend_factory(bridge)
+            if getattr(backend, "expert_contract", None) != self._manifest["long_stream_session"].get("expert_address"):
+                raise ValueError("backend expert provider differs from the checkpoint-bound session contract")
             backend.set_initial_states(self._states)
             if backend.policy != self.policy or backend.framing.history_tokens != self.history_tokens:
                 raise ValueError("backend policy/framing differs from the persistent-state contract")

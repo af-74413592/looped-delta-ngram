@@ -1,0 +1,53 @@
+{
+  "schema": "qwen38_optional_expert_code_cpu_review_v1",
+  "date": "2026-11-13",
+  "baseline_commit": "ea1483e95c3629937df6502286996bef6fefed86",
+  "scope": "Offline CPU component, native-shaped fixture, gradient and boundary recovery validation. No GPU training/evaluation or remote process actions.",
+  "selected_training_policy": {
+    "formal_qwen38_runs": 1,
+    "writer": "compact_bypass",
+    "initialization_seed": 17,
+    "mix": "four QA optimizer updates then one raw update",
+    "expert_enabled_by_default": false,
+    "expert_condition": "Positive 8B zero-shot evidence plus distinct frozen native calibration and actual-model validation",
+    "training_started": false
+  },
+  "full_regression": {
+    "tests": 1913,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 1,
+    "passed": 1912,
+    "seconds": 407.983
+  },
+  "regression_command": "HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python -m pytest -q -ra --junitxml=tmp/qwen38_expert_code_regression.xml",
+  "junit_sha256": "3f5119231945706ba5f9255b33cd1982fc6327eb1da9c1491f263f5f9076e8f5",
+  "skip_reasons": [
+    "local Qwen tokenizer unavailable"
+  ],
+  "source_sha256": {
+    "src/looped_delta_ngram/train/qwen38/backend.py": "26c58b1d81a0859793d6c9b36d49a72dc8dfe4f1aefa5cc53609097b2d47af2b",
+    "src/looped_delta_ngram/train/qwen38/expert_code.py": "2b60e9a6d4043f18b68e8b3f4c0e4cbab6bc8524fa7673deb71b414933affbe6",
+    "src/looped_delta_ngram/train/qwen38/long_stream.py": "ada20b7f50cefe936b9aea0d0c819389c05eb8cc05b6c8983fe4f3e0d0b6f1e6",
+    "src/looped_delta_ngram/train/qwen38/readout_binding.py": "ec289ae0170f54e96ad9c424f37dff38db4b11129f283f817c37d4e423a59ba0",
+    "src/looped_delta_ngram/train/qwen38/runner.py": "7ffce6f6d7c07f1dad5f33fc8e8e53a7e657439bfdbbefe481774cef5f879ed7",
+    "src/looped_delta_ngram/train/qwen38/v75.py": "9876ac941836cdc9e4fac1e52b7d96ad9389f25181b9aec7c0aec6a923401f0e",
+    "tests/test_qwen38_expert_independent.py": "b512d886badd2a71fbec4baa9050cda72c0aae8be45ef19cfba3248547f6614c",
+    "tests/test_qwen38_expert_integration.py": "c1212a1a01b2603ef671262449530abebcb9a601c7613155a2400272b5ff345d"
+  },
+  "frozen_v75_reference_files_verified": 84,
+  "frozen_v75_reference_differences": 0,
+  "local_research_documents": {
+    "../cl/research/paper3_outline_20261105.md": "f0b75c04a246956b3d24747954b3a7481f08a66a788381a05d00b8a98fb581cc",
+    "../cl/research/paper3_progress_20261113.md": "901558ab19b3547f15c9790d97510b5a7649f98c6a5acab9bd8ed055c2e9514d",
+    "../cl/research/paper3_evidence_20261113.json": "ed7646b22bfe04c10c5491458897f30fe828f939a01792494cba4183627d4ab6",
+    "../cl/research/expert_code_address_derivation_20261104.md": "364b722147069c9cbcded685cd06713289aeb440ffea0ab03c2434fa4bb8e49e"
+  },
+  "remaining_native_work": [
+    "8B zero-shot generation/retrieval/drift evidence",
+    "Actual Qwen3.8 router-logit capture identity, means, thresholds, corpus/cap/drift calibration",
+    "Real weights/data loader, distributed MoE scheduling and GPU numerical/throughput acceptance",
+    "Generation with independent address/memory caches and formal evaluation executor",
+    "Freeze actual run data, target mode, stop rule, total GPU time and cost"
+  ]
+}

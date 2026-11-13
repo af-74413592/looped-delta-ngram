@@ -27,6 +27,7 @@ from .array_priors import ArrayPriorMapping
 from .schedule import QueryResult, _tokens
 from .writer import TwoBankWriter
 from .source_observer import V75SourceObservation, V75SourceObserver
+from .expert_code import ExpertCodeIndex, FrozenRouterCodeProvider, validate_codes
 
 
 @dataclass(frozen=True)
@@ -88,6 +89,7 @@ class NativeTrajectoryState:
     memory: OnlineMemory
     source_history: tuple[int, ...]
     _binding: object
+    expert_index: ExpertCodeIndex | None = None
 
 
 @dataclass(frozen=True)
@@ -97,6 +99,7 @@ class EncodedSource:
     frame: NativeForwardFrame
     observation: NativeSourceObservation
     v75_observation: V75SourceObservation | None = None
+    expert_codes: Tensor | None = None
 
 
 def pre_shifted_token_losses(logits: Tensor, frame: NativeForwardFrame, *, sequence_major: bool) -> Tensor:
@@ -139,7 +142,8 @@ class NativeTrainingBackend:
                  framing: SourceFraming, source_forward: Callable, query_forward: Callable,
                  fusion_identity: str, execution_topology: str,
                  bridge: MultiTensorAdjointBridge | None = None, caps_provider: Callable | None = None,
-                 source_observer: V75SourceObserver | None = None, read_scope=None):
+                 source_observer: V75SourceObserver | None = None, read_scope=None,
+                 expert_provider: FrozenRouterCodeProvider | None = None):
         if execution_topology != "single_process":
             raise ValueError("this backend has no distributed collective implementation")
         if not isinstance(fusion_identity, str) or not fusion_identity.strip():
@@ -168,6 +172,12 @@ class NativeTrainingBackend:
                 binding = getattr(callback, "__self__", None)
                 if getattr(binding, "fusion_scope", None) is not read_scope:
                     raise ValueError("both native callbacks must use the declared contextual read scope")
+        if expert_provider is not None:
+            if (not isinstance(expert_provider, FrozenRouterCodeProvider) or read_scope is None
+                    or expert_provider.adapter is not adapter
+                    or expert_provider.binding is not getattr(query_forward, "__self__", None)
+                    or policy.state_caps.native.mode != "native_relative"):
+                raise ValueError("expert fallback requires a bound clean provider, V7.5 scope and receiver-relative cap")
         if prior_contract_sha256 != policy.frequency_contract_sha256:
             raise ValueError("prior contract differs from the online policy")
         if not isinstance(prior_probabilities, Mapping):
@@ -200,6 +210,8 @@ class NativeTrainingBackend:
         self.source_forward, self.query_forward = source_forward, query_forward
         self.fusion_identity, self.caps_provider = fusion_identity, caps_provider
         self.source_observer, self.read_scope = source_observer, read_scope
+        self.expert_provider = expert_provider
+        self.expert_contract = None if expert_provider is None else expert_provider.contract()
         self.device = next(writer.parameters()).device
         self._owners: dict[str, int] = {}
         self._initial_states: dict[str, NativeTrajectoryState] = {}
@@ -238,6 +250,7 @@ class NativeTrainingBackend:
                        state.memory.unigram.rows.base_rows]
             if any(value.requires_grad or value.grad_fn is not None for value in tensors):
                 raise ValueError("continuation states must be detached at an optimizer-update boundary")
+            self._validate_expert_index(state)
             seen.add(state.owner_id)
             rebound[name] = replace(state, _binding=self._binding)
         self._initial_states = rebound
@@ -254,7 +267,19 @@ class NativeTrainingBackend:
         owner = self._next_owner
         self._next_owner += 1
         self._owners[owner_id] = owner
-        return NativeTrajectoryState(owner_id, owner, OnlineMemory.empty(self.policy, device=self.device), (), self._binding)
+        expert = (None if getattr(self, "expert_provider", None) is None else ExpertCodeIndex.empty(
+            self.expert_provider.config, device=self.device,
+            provider_identity_sha256=self.expert_provider.identity_sha256))
+        return NativeTrajectoryState(owner_id, owner, OnlineMemory.empty(self.policy, device=self.device), (), self._binding, expert)
+
+    def _validate_expert_index(self, state):
+        if (state.expert_index is None) != (getattr(self, "expert_provider", None) is None):
+            raise ValueError("trajectory expert mode differs from this backend")
+        if state.expert_index is not None:
+            if (state.expert_index.config != self.expert_provider.config
+                    or state.expert_index.provider_identity_sha256 != self.expert_provider.identity_sha256):
+                raise ValueError("trajectory expert code/provider/calibration identity differs")
+            state.expert_index.check_memory(state.memory)
 
     def _state(self, item):
         state = item.state
@@ -262,7 +287,17 @@ class NativeTrainingBackend:
                 or state._binding is not self._binding
                 or self._owners.get(item.owner_id) != state.owner_id or state.memory.policy != self.policy):
             raise ValueError("input state does not belong to this trajectory/backend")
+        self._validate_expert_index(state)
         return state
+
+    def _expert_codes(self, frame):
+        if self.expert_provider is None:
+            return None
+        if self.expert_provider.contract() != self.expert_contract:
+            raise ValueError("frozen expert provider or calibration changed during the update")
+        codes = self.expert_provider(frame)
+        validate_codes(codes, self.expert_provider.config, shape=frame.input_ids.shape, device=frame.input_ids.device)
+        return codes
 
     def _source_frame(self, state, tokens):
         f = self.framing
@@ -298,6 +333,7 @@ class NativeTrainingBackend:
         for item in inputs:
             state = self._state(item)
             frame = self._source_frame(state, item.block.token_ids)
+            expert_codes = self._expert_codes(frame)
             unigram = self._unigram_read(frame, state.memory)
             scope = (self.read_scope.bind(frame, state.memory.reader_view())
                      if self.read_scope is not None else nullcontext())
@@ -309,7 +345,7 @@ class NativeTrainingBackend:
                     owner_ids=torch.tensor([state.owner_id], device=self.device),
                     bank=state.memory.native.rows, masks=state.memory.native.masks)
             outputs.append(EncodedSource(state, item.block.token_ids, frame, observation,
-                                         None if auxiliary is None else auxiliary.result))
+                                         None if auxiliary is None else auxiliary.result, expert_codes))
         return tuple(outputs)
 
     def write_batch(self, inputs, encoded):
@@ -346,9 +382,18 @@ class NativeTrainingBackend:
             memory = state.memory.apply_block(events, block_indices={state.owner_id: index},
                 prior_probabilities=self.priors, prior_contract_sha256=self.prior_contract_sha256,
                 event_codes=codes).state
+            expert_index = state.expert_index
+            if expert_index is not None:
+                if source.expert_codes is None:
+                    raise ValueError("source encoding lacks its frozen expert address codes")
+                expert_events = {}
+                for name in ("native", "unigram"):
+                    _, batches, positions, _ = self.writer.event_code_inputs(features, base, bank=name)
+                    expert_events[name] = source.expert_codes[batches, positions]
+                expert_index = expert_index.updated(memory, events, expert_events)
             history = state.source_history + item.block.token_ids
             history = history[-self.framing.history_tokens:] if self.framing.history_tokens else ()
-            outputs.append(NativeTrajectoryState(state.owner_name, state.owner_id, memory, history, self._binding))
+            outputs.append(NativeTrajectoryState(state.owner_name, state.owner_id, memory, history, self._binding, expert_index))
         return tuple(outputs)
 
     def query_batch(self, inputs):
@@ -366,13 +411,16 @@ class NativeTrainingBackend:
             valid = torch.ones_like(ids, dtype=torch.bool)
             frame = NativeForwardFrame(ids, valid, valid, labels, torch.zeros_like(valid),
                                        torch.zeros_like(valid), state.owner_id)
+            expert_codes = self._expert_codes(frame)
             payload = (self.bridge.prepare_query(state.memory.reader_payload()).reader_payload
                        if self.bridge is not None else None)
             view = state.memory.reader_view(payload)
             binding = build_native_read_batch(view.native_rows, view.native_masks,
                 torch.tensor([state.owner_id], device=self.device), self.adapter.layout, detach=False)
             unigram = self._unigram_read(frame, view)
-            scope = self.read_scope.bind(frame, view) if self.read_scope is not None else nullcontext()
+            scope = (self.read_scope.bind(frame, view, expert_index=state.expert_index,
+                        expert_codes=expert_codes, native_state_cap=self.policy.state_caps.native)
+                     if self.read_scope is not None else nullcontext())
             with scope:
                 losses, _ = self.adapter.run_native(lambda: self.query_forward(frame, unigram),
                     input_ids=ids, valid_mask=valid, owner_ids=binding.local_owner_ids,

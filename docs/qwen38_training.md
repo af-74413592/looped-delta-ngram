@@ -1102,6 +1102,11 @@ required rejection of an over-bound candidate before benefit assessment.
 
 ## Remaining full-model integration
 
+The optional expert-address extension has a separate
+[CPU verification receipt](validation/qwen38_expert_code_review.json): 1912
+offline tests passed, one tokenizer test skipped. It includes real-adapter
+CPU fixtures and exact expert-index/Adam continuation, not GPU acceptance.
+
 The table separates implemented training components from remaining native
 runtime, recipe and evidence requirements. Component gaps have closed; a
 complete model/data launcher and formal evaluation are still unfinished.
@@ -1114,7 +1119,7 @@ complete model/data launcher and formal evaluation are still unfinished.
 | 4. Real native forward and multiple GPUs | Single-process backend plus audited public-mcore `Qwen38ModelBinding` for an already loaded frozen eval model; exact layer-number-2 PLE binding, one label shift, native token CE and bounded reader backward; combined CPU stack test | Implement actual weights/runtime loading and acceptance on the real checkpoint; add EP/TP/PP/CP/SP schedules, dummy collectives, global denominator and gradient SUM. Recompute/packing/CUDA graphs are unsupported. Validate native precision and measure H200 memory/throughput. |
 | 5. Data stream and checkpoint/resume | Four-QA/one-raw flow; within-update retention and explicit cross-update long-stream windows. LongStreamTrainingSession keeps numerical memory and kappa clocks, cuts old graphs, and atomically saves the complete boundary state | Freeze actual native tokenizer/data/splits, long-task content and intermediate/old-task query curriculum. Prove full-model/CUDA continuation and add required per-rank/scheduler/scaler/cache state. Mid-window graphs are not checkpointed. |
 | 6. Inference-time m | Same integrated per-block score/budget/state chain; native T0 retained, K=2/code-64/gamma contextual reads and the selected broadcast unigram path support scoped loaded-model forwards | Validate real-model precision and empty identity, complete generation/cache integration, bind actual priors and evaluate the frozen native inference protocol. |
-| 7. Qwen3.8 expert codes | Generic tensor-gradient support; no enabled expert-code read path | Define model-specific code capture/construction, layers/width, live candidate scope, fallback and matching threshold; freeze identities and compare retrieval benefit, false acceptance and cost against explicit baselines. |
+| 7. Qwen3.8 expert codes | Optional frozen router-code branch; exact-first same-owner/head active-row fallback; donor value gradients, receiver-native cap and boundary index recovery. [Contract and limits](qwen38_expert_codes.md). Disabled by default | Bind and validate actual router-logit sites/means and native identity; obtain positive 8B zero-shot evidence, freeze native thresholds and measure benefit, false acceptance, drift and overhead. No native quality result or generation-cache implementation is implied. |
 | 8. Concrete evaluation suite | Immutable handoff, repeat records and persistent required-drift selection with protocol/report revalidation | Freeze real data/condition/metric/decoding manifests and implement the full native executor, including retention, natural-text behavior, expert-code controls and noise repeats. Formal 3.8 queues must enable require_drift; validate the complete measurement-to-selection path. |
 | 9. Drift detection | Explicit 49-location capture, fixed references, pooled relative RMS, immutable bound manifests and fail-closed benefit/selection gate | Bind actual native hook sites and frozen probes/tokenization/reference/threshold artifacts; run all registered measurements and repeats. Define any separately selected runtime response. KL/argmax/NLL remain supplementary. |
 
@@ -1131,7 +1136,7 @@ is implemented, with native numerical and full-update resource measurements
 still required. The complete training launcher depends on the remaining parts
 of items 1-5 and a native validation subset from item 8; formal claims also
 require the actual drift protocol measurements. Record expert-code reads as
-absent and distinguish the implemented masks, native bridge and candidate
+disabled unless the calibrated optional provider is explicitly bound, and distinguish the implemented masks, native bridge and candidate
 unigram fusion from unvalidated formal fusion and unfinished generation. The new branch has not inherited
 old PLE precision acceptance by sharing a vector width. CPU preparation
 remains component-level evidence.

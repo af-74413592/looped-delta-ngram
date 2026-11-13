@@ -17,6 +17,10 @@ The [compact-bypass review](validation/qwen38_compact_bypass_review.json)
 records the current configuration: 1893 offline CPU tests passed, one optional
 tokenizer test skipped. It includes exact zero-scalar parity, live gradients,
 native-adapter integration and checkpoint continuation, not full-model quality evidence.
+The subsequent [expert-code extension](qwen38_expert_codes.md) adds a separate
+frozen address branch; the code-64 routing projections below retain their
+existing role. The extension is disabled by default and is conditioned on
+positive 8B evidence plus native calibration before the sole formal 3.8 run.
 
 ## V7.5 correspondence and native adaptations
 
@@ -81,6 +85,12 @@ The method contract is v3 and records the variant and fresh initialization.
 Completed-boundary resume remains explicit and requires matching manifests
 and tensor/optimizer signatures. An old wide or D1 checkpoint is not silently
 converted into the new main configuration.
+
+An enabled expert provider also binds its code/capture/calibration identity to
+the backend/session contract and carries its active-row index in long-stream
+boundary state. It does not alter the writer parameter census. The compact
+and wide variants remain implementation options; the [current budget](qwen38_scaling_plan.md)
+does not schedule separate training runs for them.
 
 The main method requires a hard radial projection after native event
 averaging and EMA. `StateCapConfig("native_relative", c)` enforces

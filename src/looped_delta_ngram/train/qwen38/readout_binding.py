@@ -14,6 +14,7 @@ import torch
 from torch import Tensor
 
 from .fusion import UnigramResidualFusion
+from .expert_code import ExpertCodeIndex, expert_contextual_read, validate_codes
 
 
 class ScopedV75Readout:
@@ -53,13 +54,20 @@ class ScopedV75Readout:
                 "fusion": self.fusion.contract(), "recompute": "unsupported"}
 
     @contextmanager
-    def bind(self, frame, view):
+    def bind(self, frame, view, *, expert_index=None, expert_codes=None, native_state_cap=None):
         if self._bound.get() is not None or self._running:
             raise RuntimeError("nested V7.5 readout snapshots are unsupported")
         if (getattr(view, "native_retrieval", None) is None
                 or getattr(view, "unigram_retrieval", None) is None):
             raise ValueError("V7.5 reads require both occurrence/code snapshots")
-        token = self._bound.set((frame, view))
+        if (expert_index is None) != (expert_codes is None):
+            raise ValueError("expert reads need both frozen index and query codes")
+        if expert_index is not None:
+            if not isinstance(expert_index, ExpertCodeIndex) or frame.labels is None:
+                raise ValueError("expert fallback is query-only and requires an explicit index")
+            expert_index.check_memory(view)
+            validate_codes(expert_codes, expert_index.config, shape=frame.input_ids.shape, device=frame.input_ids.device)
+        token = self._bound.set((frame, view, expert_index, expert_codes, native_state_cap))
         try:
             yield
         finally:
@@ -71,7 +79,7 @@ class ScopedV75Readout:
             raise RuntimeError("V7.5 model forward must bind its immutable read snapshot")
         if self._running or not callable(model_call):
             raise RuntimeError("nested or invalid V7.5 model forward")
-        frame, view = bound
+        frame, view, expert_index, expert_codes, native_state_cap = bound
         ids = frame.input_ids
         if not torch.equal(valid_mask, frame.address_mask):
             raise ValueError("read mask differs from the bound source/query frame")
@@ -82,6 +90,27 @@ class ScopedV75Readout:
         prior_instance = self.adapter.__dict__.get("_overlay")
         had_instance = "_overlay" in self.adapter.__dict__
         previous_overlay = self.adapter._overlay
+
+        def contextual(bank, row_ids, query, *, base=None):
+            shape = row_ids.shape
+            query_owners = owners if bank == "unigram" else owners[..., None].expand_as(row_ids)
+            gate = self.unigram_gate if bank == "unigram" else self.native_gate
+            if expert_index is None:
+                return view.contextual_read(bank, query_owners.flatten(), row_ids.flatten(), query.reshape(-1, 2560), gate)
+            eligible = valid_mask if bank == "unigram" else valid_mask[..., None].expand_as(row_ids)
+            if expert_index.config.only_after_exact_hit:
+                rows = getattr(view, bank + "_rows")
+                exact = (rows._positions(rows._queries(query_owners.flatten(), row_ids.flatten())) >= 0).reshape(shape)
+                # Previous token in the same bank/head, never previous flattened head.
+                previous = torch.zeros_like(exact)
+                previous[:, 1:] = exact[:, :-1] & eligible[:, :-1]
+                eligible = eligible & previous
+            codes = (expert_codes if bank == "unigram" else
+                     expert_codes[:, :, None].expand(*shape, *expert_codes.shape[-2:]))
+            return expert_contextual_read(expert_index, bank, view, query_owners.flatten(), row_ids.flatten(),
+                query.reshape(-1, 2560), gate, codes.reshape(-1, *expert_codes.shape[-2:]),
+                layout=self.adapter.layout, eligible=eligible.flatten(),
+                receiver_base=base, native_state_cap=native_state_cap)
 
         def before_ple(module, args, kwargs):
             if self._bound.get() is not bound:
@@ -94,8 +123,7 @@ class ScopedV75Readout:
             query = hidden.transpose(0, 1).reshape(*ids.shape, 4, 2560).float().mean(-2)
             captured["hidden"] = query
             result = (view.read_unigram(owners.flatten(), ids.flatten()) if frame.labels is None else
-                      view.contextual_read("unigram", owners.flatten(), ids.flatten(),
-                                           query.reshape(-1, 2560), self.unigram_gate))
+                      contextual("unigram", ids, query))
             captured["unigram"] = torch.where(valid_mask[..., None],
                 result.reshape(*ids.shape, 2560), torch.zeros_like(query))
 
@@ -110,9 +138,7 @@ class ScopedV75Readout:
                 return original
             physical = self.adapter.layout.physical_rows(native_ids, valid_mask)
             query = captured["hidden"][:, :, None, :].expand(*ids.shape, 16, 2560)
-            query_owners = owners[..., None].expand_as(physical)
-            delta = view.contextual_read("native", query_owners.flatten(), physical.flatten(),
-                                         query.reshape(-1, 2560), self.native_gate)
+            delta = contextual("native", physical, query, base=base.detach().float().reshape(-1, 160))
             delta = delta.reshape(*ids.shape, 16, 160)
             delta = torch.where(valid_mask[..., None, None], delta, torch.zeros_like(delta))
             captured["native"] = True

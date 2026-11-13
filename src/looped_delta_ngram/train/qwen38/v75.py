@@ -114,7 +114,7 @@ class V75Qwen38Addons(nn.Module):
         # checkpoint manifest, including dataclass tuples in generic modules.
         return json.loads(json.dumps(result, allow_nan=False, sort_keys=True))
 
-    def bind(self, model, adapter, *, attention_capture, vocab_size: int):
+    def bind(self, model, adapter, *, attention_capture, vocab_size: int, expert_provider=None):
         """Bind an already loaded native model; no GPU initialization or weight load."""
         from .model_binding import Qwen38ModelBinding, discover_qwen38_modules
         from .readout_binding import ScopedV75Readout
@@ -132,6 +132,11 @@ class V75Qwen38Addons(nn.Module):
         scope = ScopedV75Readout(adapter, ple, native_gate=self.native_readout,
             unigram_gate=self.unigram_readout, fusion=self.fusion)
         binding = Qwen38ModelBinding(model, scope)
+        if expert_provider is not None:
+            from .expert_code import FrozenRouterCodeProvider
+            if not isinstance(expert_provider, FrozenRouterCodeProvider):
+                raise TypeError("expert path requires the explicit clean native router provider")
+            expert_provider.bind(binding, adapter)
         observer = V75SourceObserver(attention_capture,
             FrozenSuccessorLookup(input_embedding, output_layer, vocab_size=vocab_size))
         return binding, scope, observer
@@ -155,7 +160,7 @@ def validate_runtime_method(addons: V75Qwen38Addons, policy: OnlinePolicy, frami
 
 def make_v75_backend(addons: V75Qwen38Addons, model, adapter, *, attention_capture,
                      tokenizer, policy: OnlinePolicy, prior_probabilities,
-                     prior_contract_sha256: str, caps_provider, bridge=None):
+                     prior_contract_sha256: str, caps_provider, bridge=None, expert_provider=None):
     """Construct the complete main-method backend from its required artifacts.
 
     Use this in an update-local backend factory. The caller owns the native
@@ -170,11 +175,11 @@ def make_v75_backend(addons: V75Qwen38Addons, model, adapter, *, attention_captu
     if not callable(caps_provider):
         raise TypeError("unigram target caps require an explicit calibrated cap provider")
     binding, scope, observer = addons.bind(model, adapter,
-        attention_capture=attention_capture, vocab_size=addons.writer.vocab_size)
+        attention_capture=attention_capture, vocab_size=addons.writer.vocab_size, expert_provider=expert_provider)
     return NativeTrainingBackend(adapter=adapter, output_layer=binding.output_layer,
         writer=addons.writer, feature_producer=addons.features, policy=policy,
         prior_probabilities=prior_probabilities, prior_contract_sha256=prior_contract_sha256,
         framing=framing, source_forward=binding.source_forward,
         query_forward=binding.query_forward, fusion_identity="qwen38_v75_contextual_readout_v1",
         execution_topology="single_process", bridge=bridge, caps_provider=caps_provider,
-        source_observer=observer, read_scope=scope)
+        source_observer=observer, read_scope=scope, expert_provider=expert_provider)
