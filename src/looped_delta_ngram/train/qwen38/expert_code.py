@@ -7,7 +7,7 @@ No model-specific router path, calibration or experimental result is inferred.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import json
 
@@ -16,6 +16,8 @@ from torch import Tensor
 
 from .row_index import positions_in_sorted_pairs
 from .state import StateCapConfig, _clip_state_delta
+from .expert_lookup import native_head_ids, search_expert_candidates
+from .expert_storage import code_ids, code_storage_dtype, code_storage_view, stored_codes, take_code_rows
 
 
 def _sha(value):
@@ -62,13 +64,21 @@ class ExpertCodeConfig:
 
 
 def validate_codes(codes, config, *, shape=None, device=None):
-    if (not isinstance(codes, Tensor) or codes.layout != torch.strided or codes.dtype != torch.int64
+    message = "expert codes must be sorted distinct int64 or uint16 per-layer local IDs"
+    if (not isinstance(codes, Tensor) or codes.layout != torch.strided
+            or codes.dtype not in (torch.int64, torch.uint16)
             or codes.ndim < 3 or codes.shape[-2:] != (config.layers, config.top_k)
             or codes.requires_grad or (shape is not None and codes.shape != (*shape, config.layers, config.top_k))
-            or (device is not None and codes.device != device)
-            or bool(((codes < 0) | (codes >= config.units)).any())
-            or (config.top_k > 1 and bool((codes[..., 1:] <= codes[..., :-1]).any()))):
-        raise ValueError("expert codes must be sorted distinct int64 per-layer local IDs")
+            or (device is not None and codes.device != device)):
+        raise ValueError(message)
+    # uint16 comparisons are not implemented on every supported device.
+    # Bound widened validation scratch independently of active table size.
+    chunk_rows = max(1, 262_144 // (config.layers * config.top_k))
+    for block in codes.reshape(-1, config.layers, config.top_k).split(chunk_rows):
+        values = code_ids(block)
+        if (bool(((values < 0) | (values >= config.units)).any())
+                or (config.top_k > 1 and bool((values[..., 1:] <= values[..., :-1]).any()))):
+            raise ValueError(message)
 
 
 def centered_topk_codes(logits: Tensor, means: Tensor, config: ExpertCodeConfig) -> Tensor:
@@ -82,6 +92,8 @@ def centered_topk_codes(logits: Tensor, means: Tensor, config: ExpertCodeConfig)
     with torch.no_grad():
         # Stable sorting makes equal activation values choose the smaller ID.
         ranks = (logits.detach().float() - means.float()).argsort(dim=-1, descending=True, stable=True)
+        # Transient source/query IDs remain indexable int64. Compression happens
+        # at the persistent-bank boundary, after validation and event selection.
         return ranks[..., :config.top_k].sort(-1).values
 
 
@@ -90,6 +102,8 @@ class ExpertBankIndex:
     owner_ids: Tensor
     row_ids: Tensor
     codes: Tensor
+    _search_cache: object | None = field(default=None, init=False, repr=False, compare=False)
+    _rows_cache: object | None = field(default=None, init=False, repr=False, compare=False)
 
     def validate(self, config):
         if (not isinstance(self.owner_ids, Tensor) or self.owner_ids.dtype != torch.int64
@@ -109,7 +123,8 @@ class ExpertBankIndex:
     @classmethod
     def empty(cls, config, *, device):
         ids = torch.empty(0, dtype=torch.int64, device=device)
-        return cls(ids, ids.clone(), torch.empty(0, config.layers, config.top_k, dtype=torch.int64, device=device))
+        return cls(ids, ids.clone(), torch.empty(0, config.layers, config.top_k,
+                                               dtype=code_storage_dtype(config.units), device=device))
 
     def align(self, rows, event_owners, event_rows, event_codes, config):
         """Latest event in source order wins; post-prune active rows are authoritative."""
@@ -119,10 +134,12 @@ class ExpertBankIndex:
             raise ValueError("expert event owner/row IDs must align")
         active = torch.stack((rows.owner_ids, rows.row_ids), 1)
         old = positions_in_sorted_pairs(self.owner_ids, self.row_ids, active)
-        codes = torch.zeros(len(rows), config.layers, config.top_k, device=rows.device, dtype=torch.int64)
+        dtype = code_storage_dtype(config.units)
+        codes = torch.zeros(len(rows), config.layers, config.top_k, device=rows.device, dtype=dtype)
+        code_bits = code_storage_view(codes)
         covered = old >= 0
         if bool(covered.any()):
-            codes[covered] = self.codes[old[covered]]
+            code_bits[covered] = code_storage_view(take_code_rows(self.codes, old[covered], dtype=dtype))
         positions = positions_in_sorted_pairs(rows.owner_ids, rows.row_ids, torch.stack((event_owners, event_rows), 1))
         # Reduce event indices, not code values: address metadata is detached.
         latest = torch.full((len(rows),), -1, dtype=torch.int64, device=rows.device)
@@ -131,15 +148,29 @@ class ExpertBankIndex:
             event_numbers = torch.arange(len(event_rows), device=rows.device, dtype=torch.int64)
             latest.scatter_reduce_(0, positions[present], event_numbers[present], reduce="amax", include_self=True)
         changed = latest >= 0
-        codes[changed] = event_codes[latest[changed]]
+        code_bits[changed] = code_storage_view(take_code_rows(event_codes, latest[changed], dtype=dtype))
         if not bool((covered | changed).all()):
             raise ValueError("an active memory row lacks its frozen expert address")
-        return ExpertBankIndex(rows.owner_ids.detach().clone(), rows.row_ids.detach().clone(), codes.detach().clone())
+        # This allocation already owns every code; another full-table clone
+        # would briefly double the newly packed payload without adding safety.
+        return ExpertBankIndex(rows.owner_ids.detach().clone(), rows.row_ids.detach().clone(), codes)
 
     def check_rows(self, rows):
+        tensors = (self.owner_ids, self.row_ids, self.codes, rows.owner_ids, rows.row_ids)
+        try:
+            signature = (tuple(id(tensor) for tensor in tensors), tuple(tensor._version for tensor in tensors))
+        except RuntimeError:
+            # Inference tensors do not expose mutation versions. Recheck those
+            # every time rather than trusting an invalidation signal we lack.
+            signature = None
+        if signature is not None and self._rows_cache is not None and self._rows_cache[0] == signature:
+            return
         if (not torch.equal(self.owner_ids, rows.owner_ids) or not torch.equal(self.row_ids, rows.row_ids)
                 or self.codes.device != rows.device):
             raise ValueError("expert index differs from the current active row set")
+        # Retain the metadata tensors so Python cannot recycle a cached id for
+        # an unrelated tensor while this bank is alive. No value graph is held.
+        object.__setattr__(self, "_rows_cache", None if signature is None else (signature, tensors))
 
 
 @dataclass(frozen=True)
@@ -152,10 +183,14 @@ class ExpertCodeIndex:
     def __post_init__(self):
         if not isinstance(self.config, ExpertCodeConfig):
             raise ValueError("expert index requires its frozen address configuration")
-        for bank in (self.native, self.unigram):
+        for name in ("native", "unigram"):
+            bank = getattr(self, name)
             if not isinstance(bank, ExpertBankIndex):
                 raise ValueError("both expert banks must be explicit")
             bank.validate(self.config)
+            packed = stored_codes(bank.codes, self.config.units)
+            if packed is not bank.codes:
+                object.__setattr__(self, name, replace(bank, codes=packed))
         if bool((self.native.row_ids == 0).any()) or self.native.codes.device != self.unigram.codes.device:
             raise ValueError("native padding is not a candidate; both banks must share a device")
         if self.provider_identity_sha256 is not None and not _sha(self.provider_identity_sha256):
@@ -178,15 +213,15 @@ class ExpertCodeIndex:
             for name in ("native", "unigram")), self.provider_identity_sha256)
 
     def state_dict(self):
-        return {"schema": "qwen38_expert_index_v1", "config": asdict(self.config),
+        return {"schema": "qwen38_expert_index_v2", "config": asdict(self.config),
                 "provider_identity_sha256": self.provider_identity_sha256,
-                **{name: {key: getattr(getattr(self, name), key).detach().cpu().clone()
+                **{name: {key: getattr(getattr(self, name), key).detach().to(device="cpu", copy=True)
                           for key in ("owner_ids", "row_ids", "codes")} for name in ("native", "unigram")}}
 
     @classmethod
     def from_state_dict(cls, value, *, device="cpu"):
         if (type(value) is not dict or set(value) != {"schema", "config", "native", "unigram", "provider_identity_sha256"}
-                or value["schema"] != "qwen38_expert_index_v1"):
+                or value["schema"] not in ("qwen38_expert_index_v1", "qwen38_expert_index_v2")):
             raise ValueError("expert index checkpoint schema differs")
         config = ExpertCodeConfig(**value["config"])
         banks = []
@@ -194,7 +229,17 @@ class ExpertCodeIndex:
             row = value[name]
             if type(row) is not dict or set(row) != {"owner_ids", "row_ids", "codes"}:
                 raise ValueError("expert index checkpoint fields differ")
-            banks.append(ExpertBankIndex(**{key: tensor.detach().to(device).clone() for key, tensor in row.items()}))
+            if any(not isinstance(tensor, Tensor) for tensor in row.values()):
+                raise ValueError("expert index checkpoint values must be tensors")
+            expected = torch.int64 if value["schema"] == "qwen38_expert_index_v1" else code_storage_dtype(config.units)
+            if row["codes"].dtype != expected:
+                raise ValueError("expert index checkpoint code storage dtype differs")
+            # Validate legacy values before narrowing: casting first could wrap
+            # malformed IDs into a seemingly valid compact code.
+            ExpertBankIndex(**row).validate(config)
+            banks.append(ExpertBankIndex(**{key: tensor.detach().to(device=device,
+                dtype=code_storage_dtype(config.units) if key == "codes" else tensor.dtype, copy=True)
+                for key, tensor in row.items()}))
         return cls(config, *banks, value["provider_identity_sha256"])
 
     def clone(self):
@@ -204,21 +249,14 @@ class ExpertCodeIndex:
 
 
 def _head_ids(rows, layout):
-    offsets = torch.tensor(layout.head_offsets, dtype=torch.int64, device=rows.device)
-    widths = torch.tensor(layout.head_vocab_sizes, dtype=torch.int64, device=rows.device)
-    # Native physical address is head_offset + local_bucket + 1.
-    heads = torch.searchsorted(offsets, rows - 1, right=True) - 1
-    good = (rows > 0) & (heads >= 0)
-    safe = heads.clamp_min(0)
-    good &= rows <= offsets[safe] + widths[safe]
-    return torch.where(good, heads, -torch.ones_like(heads))
+    return native_head_ids(rows, layout)
 
 
 def select_expert_rows(index, bank, view, owners, rows, query_codes, *, layout, eligible=None):
     """Return donor row IDs and fallback flags; exact active matches win ties.
 
-    Query/candidate blocks bound temporary overlap storage. This reference
-    tensor implementation requires throughput measurement on the real model.
+    Small owner/head groups use bounded scanning; large groups use a lazy
+    exact posting index. Cold build and warm lookup both require measurement.
     """
     if bank not in ("native", "unigram"):
         raise ValueError("unknown expert bank")
@@ -235,31 +273,21 @@ def select_expert_rows(index, bank, view, owners, rows, query_codes, *, layout, 
             raise ValueError("expert eligibility must be boolean per query")
         misses &= eligible
     if bank == "native":
-        query_heads, candidate_heads = _head_ids(rows, layout), _head_ids(candidates.row_ids, layout)
+        query_heads = _head_ids(rows, layout)
         misses &= query_heads >= 0
     else:
-        query_heads, candidate_heads = torch.zeros_like(rows), torch.zeros_like(candidates.row_ids)
+        query_heads = torch.zeros_like(rows)
     selected, fallback = rows.clone(), torch.zeros_like(misses)
     if config.min_overlap > config.layers * config.top_k or not len(candidates.row_ids):
         return selected, fallback
     with torch.no_grad():
-        for q_indices in misses.nonzero().flatten().split(16):
-            best = torch.full((len(q_indices),), -1, dtype=torch.int64, device=rows.device)
-            chosen = torch.zeros_like(best)
-            for start in range(0, len(candidates.row_ids), 128):
-                end = min(start + 128, len(candidates.row_ids))
-                allowed = ((owners[q_indices, None] == candidates.owner_ids[None, start:end]) &
-                           (query_heads[q_indices, None] == candidate_heads[None, start:end]))
-                overlap = (query_codes[q_indices, None, :, :, None] ==
-                    candidates.codes[None, start:end, :, None, :]).any(-1).sum((-1, -2))
-                overlap = overlap.masked_fill(~allowed, -1)
-                score, at = overlap.max(-1)
-                improve = score > best  # stable first/smallest row on equal scores
-                chosen = torch.where(improve, at + start, chosen)
-                best = torch.maximum(best, score)
-            accept = best >= config.min_overlap
-            selected[q_indices[accept]] = candidates.row_ids[chosen[accept]]
-            fallback[q_indices[accept]] = True
+        q_indices = misses.nonzero().flatten()
+        chosen, best = search_expert_candidates(candidates, config, owners[q_indices],
+            query_heads[q_indices], take_code_rows(query_codes, q_indices, dtype=torch.int64),
+            layout=layout if bank == "native" else None)
+        accept = best >= config.min_overlap
+        selected[q_indices[accept]] = candidates.row_ids[chosen[accept]]
+        fallback[q_indices[accept]] = True
     return selected, fallback
 
 

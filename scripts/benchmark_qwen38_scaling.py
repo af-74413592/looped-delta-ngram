@@ -60,6 +60,42 @@ def persistent_row_components(width, code_dim=64):
         "two_occurrence_block_ids_int64": 16}
 
 
+def expert_code_census(layers=48, units=512, top_k=10, *, rows=1_000_000):
+    """Separate frozen-address payload from memory values and search caches.
+
+    This is an analytic storage census, never a CUDA peak-memory claim. The
+    main row census above contains learned 64D retrieval codes, not these
+    frozen per-layer expert IDs. Posting-list examples are explicitly a
+    payload model: cache metadata and its implementation are additional.
+    """
+    if (any(type(value) is not int or value < 1 for value in (layers, units, top_k))
+            or type(rows) is not int or rows < 0 or top_k > units or units > 65_536):
+        raise ValueError("expert census requires positive dimensions, uint16 IDs and nonnegative rows")
+    entries = layers * top_k
+    return {
+        "layers": layers, "units": units, "top_k": top_k, "active_rows": rows,
+        "entries_per_row": entries,
+        "int64_code_bytes_per_row": entries * 8,
+        "uint16_code_bytes_per_row": entries * 2,
+        "int64_code_bytes": rows * entries * 8,
+        "uint16_code_bytes": rows * entries * 2,
+        "code_payload_reduction_factor": 4,
+        "owner_and_row_int64_bytes": rows * 16,
+        "uint16_codes_with_address_bytes": rows * (entries * 2 + 16),
+        "posting_payload_examples_not_total_cache_bytes": {
+            "one_uint16_group_local_row_number_per_entry_when_each_group_fits_65536": rows * entries * 2,
+            "one_int32_row_number_per_code_entry": rows * entries * 4,
+            "one_int64_row_number_per_code_entry": rows * entries * 8,
+        },
+        "excluded": [
+            "All mixed/occurrence values and learned routing codes counted separately by row_census.",
+            "Inverted-index keys, offsets, allocator/object overhead and any duplicate posting data.",
+            "Index rebuild, sorting, event codes and temporary query buffers; measure runtime peaks separately.",
+            "Snapshots/checkpoints and simultaneously live old/new states can duplicate the main code payload.",
+        ],
+    }
+
+
 def analytic_report(tokens=128, native_rows=100_000, unigram_rows=100_000):
     old = parameter_census(128, 128, unigram_direct_bypass=False)
     compact = parameter_census(unigram_direct_bypass=False)
@@ -78,6 +114,8 @@ def analytic_report(tokens=128, native_rows=100_000, unigram_rows=100_000):
         "historical_width_expansion_parameter_increase": wide["total"] - old["total"],
         "row_payloads": {"native": native, "unigram": unigram},
         "persistent_row_components": {"native": persistent_row_components(160), "unigram": persistent_row_components(2560)},
+        "frozen_expert_codes_optional": expert_code_census(rows=native_rows + unigram_rows),
+        "frozen_expert_codes_million_row_example": expert_code_census(),
         "example_active_rows": {"native": native_rows, "unigram": unigram_rows,
             "persistent_tensor_bytes": native_rows * native["persistent_tensor_bytes_per_row"] + unigram_rows * unigram["persistent_tensor_bytes_per_row"]},
         "source_block": {"tokens": tokens, "native_heads": 16,
@@ -90,6 +128,7 @@ def analytic_report(tokens=128, native_rows=100_000, unigram_rows=100_000):
         "limits": [
             "FP32 optimizer estimate excludes scalar steps, optimizer workspaces, backbone, and activations.",
             "Row payload excludes allocator overhead, exposure/prior indexes, autograd metadata, and transient copies.",
+            "Frozen expert addresses are optional and reported separately; uint16 compresses code payload fourfold, not total table or index memory.",
             "Persistent row payload includes the cached FP64 prior and a dense base_rows tensor, including all-zero unigram base rows.",
             "Sorted pair lookup avoids full-bank sorting; functional union/update/pruning still allocates or copies full table tensors.",
             "Weighted budget B bounds weighted occupancy, not the number of positive-mask rows.",

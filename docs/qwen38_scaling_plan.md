@@ -110,6 +110,10 @@ Chinchilla 的约 20 token/参数来自稠密语言模型预训练的计算最�
 
 启用专家码时另计 `D_code_source_processed`、`D_code_query_processed`、路由 capture、top-k、查找及索引存储开销。冻结取码分支不反传，仍要支付前向、缓存和通信成本。4 张 H200 不自动等于单卡四倍速度：当前 native backend 仍是 single-process，尚未实现所需多卡调度。
 
+**专家码开训前必须成对实测关闭/开启。** 当前每个源 frame 和每个非空 query frame 都额外执行一次无记忆取码前向，即使最终没有补位也照跑；direct/streaming 均如此。骨干前向量接近翻倍，整条训练耗时还包括 query 激活反传、词表头、writer、索引与通信，不能直接写成固定两倍。使用相同权重、数据、形状、精度与暖机，测完整 4QA+1raw 周期的墙钟和峰值，再拆分 source/query/clean-code 调用、处理 token 和时间。[计时工具](../scripts/benchmark_qwen38_expert.py)提供生产检索微基准和真实 backend 的临时 profiler；CPU fixture 结果不能代替 H200 实测。自由生成和独立地址 KV cache 尚未接入，其开销另验。
+
+持久专家码已按词表范围压为 uint16；48 层×10 的示例从每行 3,840 降到 960 字节，百万行码本体从 3.84 降到 0.96 GB。owner/row、值、槽、倒排 posting、函数式复制和构建峰值另计，不能说总显存降低四倍。检索先按 owner/head 分组，较大组使用精确倒排，小组保留组内扫描。必须分开测对齐、首次构建、热查询、写入后的重建，以及真实码与高频重复码；新表仍可能触发全组重建，密集 posting 仍可涉及几乎所有行。长流验收不能只引用热查询数字。[存储与搜索合同](qwen38_expert_codes.md)说明格式、恢复与剩余成本。
+
 总账采用 `T_total = T_calibration + T_trial + T_train + T_dev + T_final_eval + T_save`。按实际占用 GPU 数积分得到 GPU·小时，再乘用户核实的单价；空闲租赁也计费。可先预留总时长约四分之一做评测与保存，接入实测后冻结。论文 2 可核实的主训练约 44.72 H200 卡时，正式下游双链另至少约 40 卡时，均不能当作论文总费用或本轮吞吐预测。
 
 稠密骨干的第一阶估算可写成：

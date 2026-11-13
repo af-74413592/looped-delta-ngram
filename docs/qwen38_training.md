@@ -1102,10 +1102,16 @@ required rejection of an over-bound candidate before benefit assessment.
 
 ## Remaining full-model integration
 
-The optional expert-address extension has a separate
+The initial optional expert-address implementation has a separate
 [CPU verification receipt](validation/qwen38_expert_code_review.json): 1912
 offline tests passed, one tokenizer test skipped. It includes real-adapter
 CPU fixtures and exact expert-index/Adam continuation, not GPU acceptance.
+
+The later [compact-storage/search review](validation/qwen38_expert_efficiency_review.json)
+records 1968 offline tests passed. It adds uint16 code storage, validated old
+checkpoint conversion, exact grouped inverted lookup and scoped cost probes.
+Its CPU timings include cold and post-write rebuilds; paired real-model
+expert-off/on timing remains required before enabling the path for training.
 
 The table separates implemented training components from remaining native
 runtime, recipe and evidence requirements. Component gaps have closed; a

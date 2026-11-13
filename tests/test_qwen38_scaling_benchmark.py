@@ -8,7 +8,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from benchmark_qwen38_scaling import (
     actual_parameter_count, actual_row_census, analytic_report, main, parameter_census,
-    persistent_row_components, row_census, saved_tensor_probe,
+    expert_code_census, persistent_row_components, row_census, saved_tensor_probe,
 )
 
 
@@ -65,6 +65,28 @@ def test_actual_backward_saved_inputs_do_not_repeat_wide_features_per_head():
     assert [144, 2561] not in shapes("successor_factorized")
     assert shapes("successor_factorized").count([9, 2561]) == 2
     assert probe["successor_factorized"]["unique_nonparameter_saved_storage_bytes"] < probe["successor_dense"]["unique_nonparameter_saved_storage_bytes"]
+
+
+def test_expert_census_matches_real_compact_tensor_storage_without_hiding_index_cost():
+    import torch
+    report = expert_code_census(rows=3)
+    compact = torch.zeros(3, 48, 10, dtype=torch.uint16)
+    original = compact.to(torch.int64)
+    assert report["uint16_code_bytes"] == compact.untyped_storage().nbytes() == 2_880
+    assert report["int64_code_bytes"] == original.untyped_storage().nbytes() == 11_520
+    million = expert_code_census()
+    assert million["uint16_code_bytes_per_row"] == 960
+    assert million["uint16_code_bytes"] == 960_000_000
+    assert million["int64_code_bytes"] == 3_840_000_000
+    assert million["uint16_codes_with_address_bytes"] == 976_000_000
+    assert million["posting_payload_examples_not_total_cache_bytes"]["one_int32_row_number_per_code_entry"] == 1_920_000_000
+    assert analytic_report(native_rows=10, unigram_rows=7)["frozen_expert_codes_optional"]["active_rows"] == 17
+
+
+@pytest.mark.parametrize("kwargs", [{"units": 65_537}, {"top_k": 513}, {"rows": -1}, {"layers": True}])
+def test_expert_census_rejects_invalid_dimensions(kwargs):
+    with pytest.raises(ValueError, match="uint16"):
+        expert_code_census(**kwargs)
 
 
 def test_analytic_cli_writes_parseable_reviewable_receipt(tmp_path):

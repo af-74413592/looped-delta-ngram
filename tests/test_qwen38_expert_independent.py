@@ -249,8 +249,8 @@ def test_backend_indexes_only_written_body_and_rejects_incomplete_or_changed_ide
             assert index.unigram.row_ids.tolist() == [0, 1]
             assert index.native.row_ids.tolist() == [row for h in range(16) for row in (4*h+1, 4*h+2)]
             # The repeated body's final event wins; the prefix token 3 is absent.
-            assert torch.equal(index.unigram.codes[0], encoded.expert_codes[0, -1])
-            assert torch.equal(index.unigram.codes[1], encoded.expert_codes[0, 2])
+            assert torch.equal(index.unigram.codes[0].to(torch.int64), encoded.expert_codes[0, -1])
+            assert torch.equal(index.unigram.codes[1].to(torch.int64), encoded.expert_codes[0, 2])
             assert index.provider_identity_sha256 == provider.identity_sha256
             record = trajectory_state_dict(state)
             restored = restore_trajectory_state(record, policy=policy, history_tokens=0)

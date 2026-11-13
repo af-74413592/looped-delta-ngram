@@ -104,13 +104,20 @@ exact rows, tie handling, rejected thresholds, pruning/rebirth, donor mixed
 and occurrence gradients, receiver-relative caps, masks applied once,
 disabled parity, clean-forward cleanup and long-stream restoration.
 
-The [2026-11-13 verification receipt](validation/qwen38_expert_code_review.json)
+The [initial implementation receipt](validation/qwen38_expert_code_review.json)
 records **1912 passed, 1 skipped** in the complete offline regression. The
 skip is the unavailable local Qwen tokenizer. Nineteen focused expert tests
 include the real optional native adapter around a small CPU model, direct and
 streaming backward, and exact Adam/module/memory/index continuation after a
 saved TBPTT boundary. All 84 published 8B V7.5 reference file hashes remain
 unchanged. This is implementation evidence, not native-model quality evidence.
+
+The subsequent [compact-storage/search receipt](validation/qwen38_expert_efficiency_review.json)
+records **1968 passed** in the complete offline regression, including legacy
+checkpoint migration, unsigned storage/posting boundaries, an independent
+set-overlap oracle, cache invalidation and direct/streaming forward counting.
+It embeds both CPU microbenchmark reports with cold and post-update rebuilds.
+The 84 published 8B reference files remain unchanged; GPU acceptance is still pending.
 
 Native enablement still requires the actual router paths/layouts, frozen
 means and threshold calibration, model identity/precision validation and
@@ -125,17 +132,88 @@ current frame; the first position does not inherit a hit from another frame.
 
 The loaded-model backend remains single-process. Distributed MoE schedules,
 full-model generation with two independent caches and real H200 throughput
-are unfinished. Full-prefix clean forwards and candidate scanning may be
+are unfinished. Full-prefix clean forwards and candidate lookup/index builds may be
 expensive; measure their cost and live index size before freezing the sole
 training budget. Inference interventions on the final checkpoint also cost
 GPU time. See the [single-run plan](qwen38_scaling_plan.md).
 
-The current index stores int64 local IDs: `8 * L * k` bytes per active row
-for codes alone. For an explicitly verified 48-layer, k=10 configuration,
-that is 3,840 bytes per row, or 3.84 GB per million rows, before address
-arrays, values, slots and temporary buffers. Candidate scoring is a bounded
-tensor scan, not yet an inverted or approximate-neighbor index. Bounded
-temporary memory does not make lookup time independent of active-row count.
-Measure this scaling and consider an exact compact index before committing
-to long-stream row counts; a faster implementation must preserve the frozen
-matching and tie semantics.
+## Compact storage and exact inverted lookup
+
+Persistent code IDs now use `uint16` when the declared per-layer vocabulary
+has at most 65,536 units; larger vocabularies retain int64 without truncation.
+Owner and physical-row addresses remain int64. For the explicit example
+`L=48, k=10`, code payload is **960 bytes per row**, or **0.96 GB per million
+rows**, compared with the previous 3,840 bytes and 3.84 GB. These are decimal
+GB and code bytes only, not total memory or CUDA peak.
+
+[`expert_storage.py`](../src/looped_delta_ngram/train/qwen38/expert_storage.py)
+uses an int16 bit view for indexing because PyTorch does not implement all
+uint16 kernels. Numeric validation widens bounded chunks; the persistent
+table is not retained as a second int64 copy. Short-lived provider/query
+codes remain int64 for event indexing. New checkpoints store index schema
+v2; old v1 int64 codes are range/order-validated before lossless conversion.
+Storage and lookup representation do not change the method/provider identity.
+
+[`expert_lookup.py`](../src/looped_delta_ngram/train/qwen38/expert_lookup.py)
+groups candidates by `(owner, native head)` or unigram owner before search.
+Groups below 4,096 rows use a bounded group-local scan. Larger groups lazily
+build exact CSR postings from `(layer, expert ID)` to group-local row offsets.
+A very large, mostly empty vocabulary also keeps the scan when its dense
+directory would exceed the group's code payload. Each layer is sorted
+separately to avoid a full `N * L * k` int64 key/permutation allocation.
+
+The posting payload uses uint16 for groups of at most 65,536 rows, int32
+through 2^31 rows, and int64 beyond that; offsets into the full posting
+array are int64. A 48-by-10 indexed row therefore adds 960 or 1,920 bytes
+in the first two cases, plus a per-group directory. The fourfold saving
+applies to **code storage**, not code plus postings. The census reports
+code bytes, address metadata and derived-index bytes separately. Temporary
+sorting, vote buffers, functional copies and allocator overhead are additional.
+
+The index preserves exact-match priority, owner/head isolation, exact overlap,
+smallest-row tie breaking and `min_overlap=0` behavior, including when no
+posting is shared. Universal postings contribute a constant score without
+enumerating every row. Repeated query codes share a vote within their group.
+Gathering uses bounded chunks instead of a query-by-row-by-layer comparison
+tensor. Derived caches include layout and tensor mutation versions; writes,
+pruning, rebirth, clone and restore receive fresh caches. Caches are not
+serialized. Address-equality checks reuse only validated tensor versions.
+Inference tensors without mutation counters are rechecked/rebuilt rather
+than trusting an invalidation signal that does not exist.
+
+This is not an incremental long-stream posting store. A new functional bank
+can rebuild its queried large groups after each write; cold construction and
+post-write lookup must be budgeted alongside warm lookup. Dense voting and
+argmax can still touch every group row. Under an illustrative independent
+uniform 48-layer, 512-unit, k=10 code model, expected overlap per candidate
+is `48 * 10^2 / 512 = 9.375`; nearly every candidate shares at least one term.
+Inversion removes expensive pairwise code comparisons but does not promise
+sublinear lookup or solve all long-stream scaling. No approximate retrieval
+or altered acceptance threshold is introduced.
+
+## Required cost measurement before native training
+
+With an enabled provider, the current backend performs one extra no-memory
+code forward per source frame and per nonempty pre-shifted query frame.
+It does so even if that query ultimately uses only exact addresses or rejects
+all fallback. Direct and streaming backward use this same path; streaming
+does not run a second address forward for its reader adjoint. The provider
+stops before the vocabulary head and does not record a backward graph.
+
+Backbone forward work is close to doubled, but whole-training wall time is
+not established by that fact: query activation backward, vocabulary heads,
+writer/index work, synchronization and communication have different costs.
+No free-generation implementation or independent address KV cache is present,
+so incremental decode cost cannot be claimed from these teacher-forced counts.
+
+[`benchmark_qwen38_expert.py`](../scripts/benchmark_qwen38_expert.py) provides
+production-function align/cold/warm/post-update lookup measurements and a
+temporary `BackendForwardProfiler` for a caller-supplied real backend. Pair
+expert-off and expert-on runs with identical weights, data, shapes, precision
+and warm-up. Measure a complete 4-QA-plus-1-raw cycle including backward and
+optimizer; budget saving and required evaluation separately. Record source,
+query and clean-code calls/tokens/time, index build/update/lookup, memory
+peaks and fallback/donor reuse. Also measure the registered long-stream row
+sizes and common-code stress case. Do not infer full-model cost from the CPU
+fixture or a warm lookup microbenchmark. Native enablement requires this
+measured budget; no native GPU timing has been recorded by this change.
