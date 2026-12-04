@@ -29,8 +29,6 @@ class ExpertCodeConfig:
     min_overlap: int
     model_identity_sha256: str
     calibration_sha256: str
-    evidence_8b_sha256: str
-    eight_b_positive: bool = True
     only_after_exact_hit: bool = False
 
     def __post_init__(self):
@@ -40,10 +38,10 @@ class ExpertCodeConfig:
             raise ValueError('top_k exceeds the per-layer code vocabulary')
         if type(self.min_overlap) is not int or not 0 <= self.min_overlap <= self.layers * self.top_k + 1:
             raise ValueError('min_overlap must lie in [0,Lk+1]; Lk+1 disables fallback')
-        if any((not _sha(v) for v in (self.model_identity_sha256, self.calibration_sha256, self.evidence_8b_sha256))):
-            raise ValueError('model, native calibration and positive 8B evidence identities are required')
-        if self.eight_b_positive is not True or type(self.only_after_exact_hit) is not bool:
-            raise ValueError('expert path requires positive 8B evidence and an explicit trigger')
+        if any((not _sha(v) for v in (self.model_identity_sha256, self.calibration_sha256))):
+            raise ValueError('model and native calibration identities are required')
+        if type(self.only_after_exact_hit) is not bool:
+            raise ValueError('expert path requires an explicit boolean trigger')
 
     def contract(self):
         return {'schema': 'qwen38_frozen_expert_address', **asdict(self), 'selection': 'exact active address first; same owner and native head', 'code': 'stable top-k of centered frozen logits; one latest source code per active row', 'address_gradient': 'none; active set may depend on earlier pruning', 'native_read': 'donor residual after configured row routing and current mask once; fallback also bounded against receiver T0', 'write': 'exact addresses only', 'source_read': EXPERT_SOURCE_READ, 'expert_fallback': EXPERT_QUERY_FALLBACK}

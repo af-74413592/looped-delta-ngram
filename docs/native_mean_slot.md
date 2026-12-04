@@ -40,6 +40,9 @@ the add-ons are in eval mode. Source reads use exact rows; codes are collected
 and attached to each row at its last write. Only query misses may borrow.
 Training rejects an expert provider. Threshold evidence, owner namespace,
 head compatibility and donor masks are validated before accepting a read.
+VAL ablations may enable or disable inference-time borrowing independently of
+8B outcomes. `ExpertCodeConfig` binds the native model and calibration hashes
+and the exact-hit trigger policy.
 
 ## Parallel interface
 
@@ -101,7 +104,7 @@ boundary, and rejects mismatched topology or schedules before model dispatch.
 owner write histories and reader backward participation.
 
 The three files passed all **13 Linux CPU tests**, including three four-process
-tests, against immutable snapshot `source_59275c023cfd7198` on 2026-12-04.
+tests, against immutable snapshot `source_4182aad9b39127db` on 2026-12-04.
 `CUDA_VISIBLE_DEVICES` was empty. This validates the distributed execution
 interface; no four-H200 backbone was loaded, and no full-model throughput,
 memory or numerical acceptance is claimed.

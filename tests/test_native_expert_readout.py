@@ -65,7 +65,7 @@ def memory():
 
 
 def expert(view, *, threshold=1, previous_hit=False):
-    cfg = ExpertCodeConfig(1, 2, 1, threshold, "a" * 64, "b" * 64, "c" * 64,
+    cfg = ExpertCodeConfig(1, 2, 1, threshold, "a" * 64, "b" * 64,
                            only_after_exact_hit=previous_hit)
     def index(bank, codes):
         return ExpertBankIndex(bank.owner_ids, bank.row_ids, torch.tensor(codes).reshape(-1, 1, 1))

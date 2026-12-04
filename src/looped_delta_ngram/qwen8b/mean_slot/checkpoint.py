@@ -4,6 +4,7 @@ import copy
 import hashlib,json
 import os
 import random
+import shutil
 import tempfile
 import torch
 from ...compat.mean_slot_checkpoint import read_bundle,tensor_hash,_content_sha256,checkpoint_runtime_contract
@@ -38,16 +39,25 @@ def _cpu_snapshot(value):
     return copy.deepcopy(value)
 
 
-def save_checkpoint(path,runner,optimizer=None,*,step,contract=None,rng=None,capture_rng=False):
+def save_checkpoint(path,runner,optimizer=None,*,step,contract=None,rng=None,capture_rng=False,
+                    curriculum_cursor=None,ledger=None):
     """Publish one immutable snapshot, optionally including optimizer and RNG.
 
     ``capture_rng=True`` records Python, CPU Torch, and initialized CUDA RNGs.
     Alternatively supply a pre-captured ``rng`` dictionary. Saving never changes
     model parameters, gradients, modes, or any RNG state.
+    A resumable curriculum snapshot supplies both its cursor and committed log
+    ledger; the cursor is the number of completed optimizer updates.
     """
     path=Path(path)
     if path.exists():raise FileExistsError(path)
     if type(step) is not int or step<0:raise ValueError('step must be a nonnegative integer')
+    if (curriculum_cursor is None)!=(ledger is None):
+        raise ValueError('curriculum_cursor and ledger must be supplied together')
+    if curriculum_cursor is not None:
+        if type(curriculum_cursor) is not int or curriculum_cursor!=step:
+            raise ValueError('curriculum_cursor must equal checkpoint step')
+        if not isinstance(ledger,dict):raise ValueError('ledger must be a mapping')
     if runner.readout_arm not in ('R','X'):raise ValueError('arm must be R or X')
     if type(capture_rng) is not bool or (capture_rng and rng is not None):
         raise ValueError('choose either supplied RNG state or capture_rng')
@@ -62,6 +72,9 @@ def save_checkpoint(path,runner,optimizer=None,*,step,contract=None,rng=None,cap
     validate_calibration_contract(value,value['runtime_contract'])
     if optimizer is not None:value['optimizer']=_cpu_snapshot(optimizer.state_dict())
     if rng is not None:value['rng']=_cpu_snapshot(rng)
+    if curriculum_cursor is not None:
+        value['curriculum_cursor']=curriculum_cursor
+        value['ledger']=_cpu_snapshot(ledger)
     value['content_sha256']=_content_sha256(value)
     path.parent.mkdir(parents=True,exist_ok=True)
     temporary=None
@@ -81,6 +94,43 @@ def save_checkpoint(path,runner,optimizer=None,*,step,contract=None,rng=None,cap
         if temporary is not None:temporary.unlink(missing_ok=True)
     return dict(step=step,readout_arm=runner.readout_arm,writer_sha256=value['writer_sha256'],
                 content_sha256=value['content_sha256'])
+
+
+def _sync_directory(path):
+    if os.name=='posix':
+        descriptor=os.open(path,os.O_RDONLY)
+        try:os.fsync(descriptor)
+        finally:os.close(descriptor)
+
+
+def _publish(path,write):
+    """Replace a mutable publication only after its complete bytes are durable."""
+    path=Path(path)
+    path.parent.mkdir(parents=True,exist_ok=True)
+    temporary=None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent,prefix='.publish-',suffix='.tmp',delete=False) as stream:
+            temporary=Path(stream.name)
+            write(stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary,path)
+        _sync_directory(path.parent)
+    finally:
+        if temporary is not None:temporary.unlink(missing_ok=True)
+    return path
+
+
+def publish_checkpoint_copy(source,destination):
+    """Atomically update a checkpoint alias without changing its source bytes."""
+    with Path(source).open('rb') as stream:
+        return _publish(destination,lambda target:shutil.copyfileobj(stream,target,8 << 20))
+
+
+def publish_json(path,value):
+    """Atomically replace a finite UTF-8 JSON publication such as latest.json."""
+    payload=(json.dumps(value,ensure_ascii=False,indent=2,allow_nan=False)+'\n').encode('utf-8')
+    return _publish(path,lambda stream:stream.write(payload))
 
 
 def load_checkpoint(run,checkpoint,*,device='cuda:0'):

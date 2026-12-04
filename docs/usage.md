@@ -50,6 +50,61 @@ time. It requires an evaluation-mode writer. Training uses
 `qa_batches` contains exactly four batches, followed by one raw-text update.
 All answer target tokens and EOS receive ordinary cross entropy.
 
+The complete curriculum is available through the public module entry point:
+
+Start from [the example configuration](../configs/mean_slot.example.json) and
+replace its paths with the registered frozen inputs and calibration artifacts.
+Relative paths resolve against the configuration file's directory. Set `arm`
+to `R` or `X`; supplying a conflicting `readout_arm` is an error.
+
+```bash
+python -m looped_delta_ngram.qwen8b.mean_slot prepare --config inputs.json --out run
+python -m looped_delta_ngram.qwen8b.mean_slot train --config inputs.json --out run
+```
+
+`prepare` checks the protocol, calibrated inputs, QA manifest, 48,322-entry
+schedule and fixed VAL plan without loading the frozen backbone weights. It
+publishes an immutable `prepared.json`. Training starts from seed 17 and follows
+38,657 QA updates plus 9,665 raw-text updates in a four-QA/one-raw cycle. The
+default validation interval is 1,024 updates; the final update also runs
+validation. The first training invocation can set any positive `--val-every`
+and `--checkpoint-every`; resumed runs retain their committed settings.
+
+For a bounded run followed by resume:
+
+```bash
+python -m looped_delta_ngram.qwen8b.mean_slot train --config inputs.json --out run --checkpoint-every 3 --stop-after-step 3
+python -m looped_delta_ngram.qwen8b.mean_slot train --out run --resume run/step_000003.pt --stop-after-step 5
+```
+
+The stopping step is absolute and must be in 1..48,322. Resume may omit
+`--config` to read `run/config.json`; it verifies the committed log prefix and
+validation selection history before restoring writer, optimizer and RNG state.
+Uncommitted log tails and later artifacts are preserved under `recovery/`.
+`initial.pt` and numbered checkpoints are immutable. `best.pt`, `final.pt` and
+the latest, selection and summary JSON files are published by atomic replacement.
+The best checkpoint maximizes VAL `lenient_macro`, with the earliest step winning
+ties. Validation also evaluates the held-out raw-text episodes.
+Both validation passes restore RNG state and the writer's training mode.
+SIGINT and SIGTERM finish the active update and publish a resumable checkpoint;
+they do not interrupt a partially applied optimizer step. Checkpoints bind the
+input and numerical contracts without requiring training-script fingerprints.
+
+Independent answer and natural-text drift evaluation use the same run settings:
+
+```bash
+python -m looped_delta_ngram.qwen8b.mean_slot evaluate --run run --checkpoint run/best.pt --data worlds.jsonl --plan validation_plan.json --out answers
+python -m looped_delta_ngram.qwen8b.mean_slot evaluate-drift --run run --checkpoint run/best.pt --plan drift_plan.json --worlds worlds.jsonl --pool validation.npy --pool-manifest pool_manifest.json --out drift
+```
+
+Answer evaluation supports `--expert-fallback --expert-mu center.pt`. Its
+standalone `python -m looped_delta_ngram.qwen8b.mean_slot.evaluation` entry point
+remains available with the same flags. Drift requires the frozen 16-world,
+256-segment validation plan and its original pool manifest, covering 32,768
+natural-text tokens. It writes only source-world text into memory and probes
+natural text without updating that memory. Both evaluators require a new output
+directory and accept `--device`.
+
 ## Bucket-Delta on the 8B backbone
 
 The run configuration points to the frozen backbone, calibration and data.
@@ -92,6 +147,12 @@ process group.
 
 Run `python tools/audit_tree.py` to check source, names and documentation.
 Reference comparisons use immutable external inputs:
+
+The Git tag `archive/pre-unification-20261204` contains the complete original
+source and small comparison dependencies on the separate `dev` lineage.
+In a checkout of that tag, `legacy_reference/parity_refs/configure.py` generates
+portable reference paths and prints the command to regenerate the CPU fixture.
+Its output directory must be outside the archive checkout.
 
 | Environment variable | Input |
 | --- | --- |

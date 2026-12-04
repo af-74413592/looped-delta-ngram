@@ -27,6 +27,10 @@ The 8B training schedule contains four QA updates followed by one raw-text
 update. All query target tokens, including EOS, are supervised. Query prompts
 contain the public question and a fixed arm-specific instruction. Source text
 is encoded into memory before a question is answered.
+Mean-Slot exposes `prepare`, `train`, `evaluate` and `evaluate-drift` through
+`python -m looped_delta_ngram.qwen8b.mean_slot`. Its registered 48,322-step
+curriculum supports validation selection, immutable numbered checkpoints and
+resuming writer, AdamW, RNG and the committed log ledger.
 
 Mean-Slot averages both block targets and block event scores with weight
 `1/n` during a verified key's lifetime. A collision starts a new lifetime.
@@ -55,11 +59,21 @@ audits compare stored generation token IDs, drift distributions and complete
 optimizer updates; answer-score agreement alone does not establish numerical
 equivalence.
 
-Acceptance passed 387 distinct CPU tests with no skips, including real
+Acceptance passed 474 distinct CPU tests with no skips, including real
 four-process execution on Linux. All four 8B endpoint checkpoints passed strict
 loading, 320-question token/EOS comparisons and drift comparisons. Each 8B
 method also matched its reference for a complete deterministic four-QA-plus-raw
 update cycle. Expert-enabled Mean-Slot passed a separately approved complete
 320-question original/candidate comparison under identical deterministic
 settings; both implementations differed from the historical archive on the
-same two questions. The full H200 backbone was not executed in this audit.
+same two questions.
+
+Fresh Mean-Slot training also matched the archived trainer exactly through
+five real updates: the public CLI trained three updates and resumed the final
+two in a separate process. All per-update metrics and every writer and AdamW
+tensor matched with zero absolute error. A separate run executed full VAL320
+and 24 raw validation episodes at step three, published the best checkpoint,
+and resumed to step five with unchanged validation history and RNG state.
+This bounded acceptance validates the training and recovery path; it does not
+claim a new 48,322-step training run. The full H200 backbone was not executed
+in this audit.
