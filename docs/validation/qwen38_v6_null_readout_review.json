@@ -1,0 +1,167 @@
+{
+  "schema": "qwen38_v6_null_readout_numeric_logs_and_budget_review_v1",
+  "date": "2026-11-14",
+  "baseline_commit": "7cee696",
+  "method_schema": "qwen38_v75_corresponding_method_v6",
+  "scoped_readout_schema": "qwen38_v75_scoped_readout_v3",
+  "single_formal_run_configuration": true,
+  "readout": {
+    "implementation": "V75NullReadout",
+    "legacy_three_way_reference": "V75ReadoutGate, unchanged",
+    "candidates": [
+      "mixed",
+      "old",
+      "new",
+      "null"
+    ],
+    "null_value": 0,
+    "null_parameters": "one independent FP32 b_null scalar in each bank",
+    "initial_b_null": -1,
+    "null_code_or_projection": false,
+    "gamma_parameters_constructed": false,
+    "query_injection": "current m times selected value; mask applied once",
+    "source_injection": "unchanged current m times mixed delta",
+    "routing": "hard argmax forward, existing softmax straight-through backward",
+    "initial_forward": "bitwise equal to the three-way force-open reference; mixed cosine+1 >= 0 > -1",
+    "inference_ablation": "b_null=-inf disables null and restores the three-way force-open forward",
+    "expert_fallback": "donor candidates undergo the same null selection; receiver-native cap is retained",
+    "precision": "unchanged native BF16 base plus separate actual selected FP32 delta packet",
+    "resume": "v5 gamma states rejected before any parameter mutation, including strict=False"
+  },
+  "parameter_counts": {
+    "compact_bypass": 10269387,
+    "compact": 10269386,
+    "wide": 47707594
+  },
+  "numeric_parameter_logs": [
+    "native_successor_projection_weight_norm",
+    "unigram_successor_projection_weight_norm",
+    "unigram_direct_g",
+    "native_b_null",
+    "unigram_b_null"
+  ],
+  "null_logs": {
+    "scope": "per successful optimizer update, both local and persistent-memory sessions",
+    "by_bank": [
+      "native",
+      "unigram"
+    ],
+    "question_kinds": [
+      "memory",
+      "unknown",
+      "common"
+    ],
+    "separate_other_buckets": [
+      "raw",
+      "unclassified"
+    ],
+    "denominator": "valid address-masked query opportunities, including prompt and teacher-forced target prefix; native 16 heads per token, unigram one per token",
+    "numerators_and_denominators": [
+      "null_selected",
+      "routing_opportunities",
+      "null_selected_on_hits",
+      "memory_hit_opportunities"
+    ],
+    "ratios": [
+      "null_selection_ratio",
+      "null_selection_ratio_on_hits"
+    ],
+    "empty_denominator": "None; never presented as a zero rate",
+    "excluded": [
+      "source calls",
+      "padding",
+      "backward replay"
+    ],
+    "metadata": "explicit question kind enters data/plan identity and logging groups only; no input to model, route, mask or expert eligibility",
+    "storage": "detached CPU Python integers/floats; no retained query tensors or graph",
+    "trial_review": "inspect per-bank/per-kind trace for sustained increases; no automatic cutoff or new tuning run"
+  },
+  "budget": {
+    "cold_empty_active_tolerance": "abs(mass-B) <= 32 * eps(float64) * max(1,B)",
+    "outside_tolerance": "raises FloatingPointError",
+    "one_sided_plateau": "retain current finite q after the classification and mass-tolerance checks",
+    "nondegenerate_behavior": "unchanged; existing frozen-oracle fields and score-gradient comparisons pass"
+  },
+  "regression": {
+    "tests": 564,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "passed": 564,
+    "seconds": 311.946,
+    "junit_sha256": "230ceb673533abf5931e43276813347c4fff69d0a40ed23cd8868c635b0cf2a3",
+    "initial_full_run": {
+      "tests": 564,
+      "failures": 3,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 561,
+      "seconds": 309.31,
+      "junit_sha256": "230ceb673533abf5931e43276813347c4fff69d0a40ed23cd8868c635b0cf2a3"
+    },
+    "corrected_test_rerun": {
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 3,
+      "seconds": 2.636,
+      "junit_sha256": "81a46f6c70ffbaa486b6993c6c1540b263610be8bb41f9ddf3994197c91e200c"
+    },
+    "correction": "Three zero-init variant tests still expected the removed gamma diagnostic. Only their assertions were updated to verify gamma absence and actual non-null selection; implementation was unchanged after the full run.",
+    "distinct_tests": 564,
+    "unresolved_failures": 0
+  },
+  "regression_command": "HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python -m pytest -q -ra tests/test_qwen38_null_readout.py tests/test_qwen38_null_logging.py tests/test_qwen38_retrieval.py tests/test_qwen38_data.py tests/test_qwen38_retention.py tests/test_qwen38_schedule.py tests/test_qwen38_runner.py tests/test_qwen38_long_stream.py tests/test_qwen38_backend.py tests/test_qwen38_checkpoint.py tests/test_qwen38_model_binding.py tests/test_qwen38_v75_integration.py tests/test_qwen38_read_precision.py tests/test_qwen38_native_identity.py tests/test_qwen38_native_zero_init.py tests/test_qwen38_direct_bypass.py tests/test_qwen38_expert_independent.py tests/test_qwen38_expert_integration.py tests/test_qwen38_scaling_benchmark.py tests/test_qwen38_budget.py --junitxml=tmp/qwen38_v6_null_readout_20261114.xml",
+  "independent_review": {
+    "actionable_findings_remaining": 0,
+    "additional_probe": "with deliberately nonzero native memory residuals, changing memory/unknown/common metadata leaves read tensors and loss bitwise equal; failure after real native forward clears observer, scope, precision provider and adapter context"
+  },
+  "source_sha256": {
+    "src/looped_delta_ngram/train/qwen38/backend.py": "fb7a69c883df7d31f1c4fc5f63dc73a89c971d89205d43189d3aa5997a32d2e9",
+    "src/looped_delta_ngram/train/qwen38/budget.py": "0d72b744a3bda0050f876063a24463f618c53ab24db92d3e278d59bab59e5978",
+    "src/looped_delta_ngram/train/qwen38/data.py": "8c142b89213e38f87ed2de8de4884870cebd3e1501a2f95d1660fe1bc2b73eeb",
+    "src/looped_delta_ngram/train/qwen38/expert_code.py": "49137cf857a2d423ed517cf9eb5a7c625340cc62e2264dc9c645d1f0bde6908d",
+    "src/looped_delta_ngram/train/qwen38/long_stream.py": "98746f50568ba59d868cd6ea62a51263b1cee7a3ad79c55a2fdf61df82a9b08f",
+    "src/looped_delta_ngram/train/qwen38/read_precision.py": "6504161547b19e4600d74c21333f8db1a7b2269b0cd1c6845d77060e12835816",
+    "src/looped_delta_ngram/train/qwen38/readout_binding.py": "b1ea06f9ae8e6133a4c95668acfcc27e171aaf92f71b69ba2f30651deb3f8d23",
+    "src/looped_delta_ngram/train/qwen38/retention.py": "6a880d7f984338522cb39b80a215302d29cbc6d2a6429ef2253094677906ca57",
+    "src/looped_delta_ngram/train/qwen38/retrieval.py": "424dabdcd7e984720b0a8bbc6268e4c82d783a171761ee435f0bfde31744f3aa",
+    "src/looped_delta_ngram/train/qwen38/routing_diagnostics.py": "11087ffd32f421ccf86a52df7fd21926cf8cd8552a34934b8aaecc8ceb4b9847",
+    "src/looped_delta_ngram/train/qwen38/runner.py": "8275614d0a7c75927ca90a5b5ad1018fc7adef559c5f8f7bd1b25f852edff2dc",
+    "src/looped_delta_ngram/train/qwen38/schedule.py": "1f23b702f1970acf70796fa06db99aac0f8ea95095c76d4a2c8118cc3ff6a9fa",
+    "src/looped_delta_ngram/train/qwen38/v75.py": "a548aa87639660e3d0a75048ed33498e37ad871a23205a0a68a25902af5bfddf",
+    "tests/test_qwen38_null_readout.py": "439390e6adf73d15db8dfda9fa98b95438b00e4a0d68b151e911349915242749",
+    "tests/test_qwen38_null_logging.py": "9cf13549c43ef50fc4438537bb7f56b6928ab6cf7757f6b743dd7222ad5a6e0d",
+    "tests/test_qwen38_retrieval.py": "fd3d2c33c9d3fbb809951f2d621fab04d712927ba67f00defc86faea0d7fc86f",
+    "tests/test_qwen38_data.py": "e80b20a97b16dbaaa00c91c1aa171c03ae1c12689108cb377949eee152bf375e",
+    "tests/test_qwen38_retention.py": "02cbc8e366fda94be5bf015eb0bf88274922c94fdf186541b0d5239a26fd175a",
+    "tests/test_qwen38_schedule.py": "f24865089e39d7d328b54d54538011a760a932f5e562a2013fd4cd9b902bbbd9",
+    "tests/test_qwen38_runner.py": "80c0218a20b923f018378bb96ee417fdff0159f7e195a8430a75f0ea236e195c",
+    "tests/test_qwen38_long_stream.py": "6158b252a78a83cddf9583ca266ea6abbc92937421203ba2ef082749b5fc3c9d",
+    "tests/test_qwen38_backend.py": "44c331afb19211310eb15214724c46dc6c0c7826434be56cf2725462c9247884",
+    "tests/test_qwen38_checkpoint.py": "735a07a884cf177020f481973db8499cab22073578bd06518bca70e86e04b3f2",
+    "tests/test_qwen38_model_binding.py": "dda9ee75e41612f64421d74ade021ea414c8459c00c12be264a5343ad1e89970",
+    "tests/test_qwen38_v75_integration.py": "3532bacb4bde2d58223cf6a500054d8ac34d23f106d170f9e2eea613c0ef1962",
+    "tests/test_qwen38_read_precision.py": "4d375e5958e04291f178adcd4e8ad5779c55e90a6d6bdd4c64f8d5e5c6c19a9f",
+    "tests/test_qwen38_native_identity.py": "a7dfd9e661abb41a28e1eac85a22e1c5414d3a126fc3980e0a7df425c706d73e",
+    "tests/test_qwen38_native_zero_init.py": "9655853b5033c1776f89456612f07c7165dce80ccab3aa8158660fe1514d7e6b",
+    "tests/test_qwen38_direct_bypass.py": "5029e0247e4259a556d54c1abddd54ca97cb654bb2cff074f6341497695e969b",
+    "tests/test_qwen38_expert_independent.py": "afafeb4e4fdcc987a1d60adceaaa5e7f99b279ecd24b72cd65d607ebced12ce5",
+    "tests/test_qwen38_expert_integration.py": "c1212a1a01b2603ef671262449530abebcb9a601c7613155a2400272b5ff345d",
+    "tests/test_qwen38_scaling_benchmark.py": "9b2c07e0428e30dabe26c68a725ae5c73696919641e6d41955a6679b5c6f8364",
+    "tests/test_qwen38_budget.py": "60ac5e6ef190620727b7474147f3e8c2903403323240ffa406470d437c48b2a6",
+    "scripts/benchmark_qwen38_scaling.py": "035234ada93aa4fbdce1c2a7e0c61da967372d37f89562ca7535811b945542f1"
+  },
+  "limits": [
+    "CPU components and native-shaped tiny-backbone fixtures, not full native model or H200 acceptance.",
+    "A nonzero b_null gradient requires effective nonzero candidate values and a nonzero loss signal; zero initial memory can yield zero routing gradients.",
+    "Only the hard forward is required to match the three-way control. Adding a finite null logit intentionally changes the softmax surrogate gradient.",
+    "The trace plumbing is implemented; no real trial has produced a null-usage trajectory yet.",
+    "Actual native generation/cache, data/calibration, distributed runtime and measured drift/cost gates remain pending.",
+    "The ongoing 8B experiment and its final held-out comparisons were not modified or executed by this change."
+  ],
+  "new_gpu_jobs_started": false,
+  "formal_training_started": false,
+  "frozen_8b_source_modified": false
+}

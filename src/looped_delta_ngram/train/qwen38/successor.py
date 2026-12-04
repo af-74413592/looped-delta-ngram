@@ -22,16 +22,26 @@ class SuccessorConfig:
     unigram_direct_bypass: bool = False
 
     def __post_init__(self):
-        if self.mode not in ("none", "v75_hidden"):
-            raise ValueError("successor mode must be none or v75_hidden")
+        if self.mode not in ("none", "v75_hidden", "input_embedding"):
+            raise ValueError("successor mode must be none, v75_hidden or input_embedding")
         if type(self.embedding_width) is not int or self.embedding_width != 2560:
             raise ValueError("native successor embedding_width must be 2560")
         if type(self.unigram_direct_bypass) is not bool:
             raise ValueError("unigram_direct_bypass must be a boolean")
         if self.unigram_direct_bypass and self.mode == "none":
-            raise ValueError("unigram direct bypass requires v75_hidden successor observations")
+            raise ValueError("unigram direct bypass requires successor observations")
 
     def contract(self) -> dict:
+        if self.mode == "input_embedding":
+            return {"schema": "qwen38_input_successor_v1", **asdict(self),
+                    "selection": "frozen E[next] for every valid adjacent source token",
+                    "feature": "2560-dimensional FP32 input embedding for both banks",
+                    "missing_next": "zero across source-mask gaps and block ends",
+                    "projection": "zero-initialized bias-free 2560-to-target-hidden before SiLU",
+                    "embedding_tables_registered": False, "embedding_memory_prior": False,
+                    "direct_target_bypass": self.unigram_direct_bypass,
+                    "direct_target_rule": ("unigram target += g * E[next] before the target cap"
+                                           if self.unigram_direct_bypass else "none")}
         return {"schema": "qwen38_source_successor_v2", **asdict(self),
                 "selection": "E[next] when pre-block bank row count is zero; U[next] otherwise",
                 "feature": "one selected 2560-vector plus first-write bit; raw FP32 observations",
@@ -55,6 +65,34 @@ class SuccessorConfig:
     def sha256(self) -> str:
         return hashlib.sha256(json.dumps(self.contract(), sort_keys=True, separators=(",", ":"),
                                          allow_nan=False).encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class InputSuccessorObservation:
+    """Frozen source-only E[input_ids] for the single-card writer."""
+    input_embeddings: Tensor
+    source_mask: Tensor
+
+    def __post_init__(self):
+        values, mask = self.input_embeddings, self.source_mask
+        if (not isinstance(values, Tensor) or values.layout != torch.strided
+                or values.ndim != 3 or values.shape[0] < 1 or values.shape[-1] != 2560
+                or values.dtype not in (torch.float16, torch.bfloat16, torch.float32)):
+            raise ValueError("input embeddings must be FP16/BF16/FP32 [B,T,2560]")
+        if (not isinstance(mask, Tensor) or mask.layout != torch.strided or mask.dtype != torch.bool
+                or mask.shape != values.shape[:2] or mask.device != values.device):
+            raise ValueError("source_mask must be boolean [B,T] on the embedding device")
+        if not bool(torch.isfinite(values.detach()[mask]).all()):
+            raise ValueError("input_embeddings contains nonfinite source observations")
+        object.__setattr__(self, "input_embeddings", torch.where(mask[..., None], values.detach().float(), 0.))
+        object.__setattr__(self, "source_mask", mask.detach().clone())
+
+    def next_embeddings(self) -> Tensor:
+        values, mask = self.input_embeddings.detach(), self.source_mask
+        following = torch.zeros_like(values)
+        adjacent = mask[:, :-1] & mask[:, 1:]
+        following[:, :-1] = torch.where(adjacent[..., None], values[:, 1:], 0.)
+        return following
 
 
 @dataclass(frozen=True)

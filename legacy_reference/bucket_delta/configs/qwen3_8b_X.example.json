@@ -1,0 +1,48 @@
+{
+  "schema": "bucket_delta_run_v1",
+  "readout_arm": "X",
+  "model_path": "/data/models/Qwen3-8B",
+  "model_manifest": "/data/inputs/model_manifest.json",
+  "tokenizer_verification": "/data/inputs/tokenizer_verification.json",
+  "pool_calibration": "/data/inputs/pool_calibration.pt",
+  "cap_calibration": "/data/inputs/cap_calibration.json",
+  "frequencies": "/data/inputs/full_frequency_manifest.json",
+  "schedule": "/data/inputs/fixed_train_schedule.jsonl",
+  "worlds": "/data/inputs/worlds.jsonl",
+  "worlds_index": "/data/inputs/worlds.jsonl.index.json",
+  "episodes": "/data/inputs/episodes.jsonl",
+  "episodes_index": "/data/inputs/episodes.jsonl.index.json",
+  "scoring_plan": "/data/inputs/val_plan.json",
+  "device": "cuda:0",
+  "model_dtype": "bfloat16",
+  "require_8b": true,
+  "checkpoint_reader": true,
+  "write_block_tokens": 128,
+  "lm_head_chunk_tokens": 64,
+  "memory": {
+    "hidden_size": 4096,
+    "writer_width": 128,
+    "head_dim": 32,
+    "heads": 2,
+    "value_dim": 128,
+    "key_dim": 32,
+    "orders": [
+      1,
+      2,
+      3
+    ],
+    "buckets": 16384,
+    "right_window": 4,
+    "seed": 17,
+    "budget": 10.0,
+    "fixed_write_beta": [0.8, 0.02],
+    "value_path": "v75_factored", "checkpoint_value_scale": true
+  },
+  "training": {
+    "steps": 48322,
+    "learning_rate": 0.0003,
+    "weight_decay": 0.01,
+    "gradient_clip": 1.0,
+    "checkpoint_every": 1024
+  }
+}

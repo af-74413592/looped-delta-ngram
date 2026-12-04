@@ -33,7 +33,8 @@ def parameter_census(native_hidden=256, unigram_hidden=128, *, unigram_direct_by
         }
     result["unigram"]["direct_scalar"] = int(unigram_direct_bypass)
     result["head_embeddings"] = (16 + 1) * head_dim
-    result["readouts"] = 2 * ((feature_dim + head_dim + 2560) * code_dim + 4)
+    # Each gamma-free router has bias_mixed, bias_occurrence and b_null.
+    result["readouts"] = 2 * ((feature_dim + head_dim + 2560) * code_dim + 3)
     result["source_pool"] = 2
     result["total"] = sum(sum(value.values()) if isinstance(value, dict) else value for value in result.values())
     result["fp32_parameter_gradient_adam_bytes"] = result["total"] * 4 * 4
@@ -103,7 +104,8 @@ def analytic_report(tokens=128, native_rows=100_000, unigram_rows=100_000):
     current = parameter_census()
     native, unigram = row_census(160), row_census(2560)
     return {
-        "schema": "qwen38_scaling_census_v2",
+        "schema": "qwen38_scaling_census_v3",
+        "readout": "gamma_free_null_v6; all 3.8 width comparisons use the same current readout",
         "units": "bytes are binary bytes; MiB = bytes / 1048576",
         "historical_native128_unigram128": old,
         "main_native256_unigram128_bypass": current,
@@ -142,7 +144,7 @@ def analytic_report(tokens=128, native_rows=100_000, unigram_rows=100_000):
 def actual_parameter_count(native_hidden=256, unigram_hidden=128, *, unigram_direct_bypass=True):
     """Construct the real writer and gates on meta, allocating no full weights."""
     import torch
-    from looped_delta_ngram.train.qwen38.retrieval import V75ReadoutGate
+    from looped_delta_ngram.train.qwen38.retrieval import V75NullReadout
     from looped_delta_ngram.train.qwen38.source_features import V75SourceFeatures
     from looped_delta_ngram.train.qwen38.successor import SuccessorConfig
     from looped_delta_ngram.train.qwen38.writer import BankWriterConfig, TwoBankWriter
@@ -151,7 +153,7 @@ def actual_parameter_count(native_hidden=256, unigram_hidden=128, *, unigram_dir
             native=BankWriterConfig(native_hidden, 128, .001, .001, -3., "none"),
             unigram=BankWriterConfig(unigram_hidden, 128, .001, .001, -3., "complete_target"),
             successor=SuccessorConfig("v75_hidden", unigram_direct_bypass=unigram_direct_bypass))
-        gates = [V75ReadoutGate(10272) for _ in range(2)]
+        gates = [V75NullReadout(10272) for _ in range(2)]
     features = V75SourceFeatures(torch.zeros(16, 16), .2, .3,
         calibration_identity_sha256="b" * 64, capture_identity_sha256="a" * 64)
     return sum(parameter.numel() for module in [writer, *gates, features] for parameter in module.parameters())
@@ -207,7 +209,7 @@ def _saved_census(function, parameters):
 def saved_tensor_probe(tokens=128, *, feature_dim=10240, heads=16, head_dim=32, successor_hidden=256):
     """Run serial CPU backward probes; no model, GPU, or large active tables."""
     import torch
-    from looped_delta_ngram.train.qwen38.retrieval import V75ReadoutGate
+    from looped_delta_ngram.train.qwen38.retrieval import V75NullReadout
     from looped_delta_ngram.train.qwen38.successor import (
         SourceSuccessorObservation, event_successor_features, project_headed_successors,
     )
@@ -222,7 +224,7 @@ def saved_tensor_probe(tokens=128, *, feature_dim=10240, heads=16, head_dim=32, 
             batch = torch.zeros(tokens * heads, dtype=torch.int64)
             positions = torch.arange(tokens).repeat_interleave(heads)
             for factorized in (False, True):
-                gate = V75ReadoutGate(feature_dim + head_dim, hidden_size=8)
+                gate = V75NullReadout(feature_dim + head_dim, hidden_size=8)
                 features = torch.randn(1, tokens, feature_dim, requires_grad=True)
                 headed = torch.randn(tokens * heads, head_dim, requires_grad=True)
                 run = (lambda: gate.encode_events(features, batch, positions, headed)) if factorized else (

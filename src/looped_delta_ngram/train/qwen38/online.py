@@ -57,8 +57,8 @@ class OnlinePolicy:
     readout: str = "mixed"
 
     def __post_init__(self):
-        if self.readout not in ("mixed", "v75_slots"):
-            raise ValueError("readout must explicitly select mixed or v75_slots")
+        if self.readout not in ("mixed", "v75_slots", "v8_clean"):
+            raise ValueError("readout must select mixed, v75_slots or v8_clean")
         if not isinstance(self.state_caps, StateCapPolicy):
             raise ValueError("state_caps must be an immutable StateCapPolicy")
         ExposureLedger.empty(self.frequency_contract_sha256, self.kappa)
@@ -129,7 +129,7 @@ def _lookup_new_priors(prior_probabilities, bank, row_ids):
 
 
 def _merge_metadata(old: ScoredBank, rows: ActiveRowBank, events: BankWriteEvents,
-                    prior_probabilities) -> ScoredBank:
+                    prior_probabilities, *, clean_scores: bool) -> ScoredBank:
     old_positions = rows._positions(old.rows._keys())
     scores = rows.delta.new_zeros(len(rows)).index_copy(0, old_positions, old.scores)
     masks = rows.delta.new_ones(len(rows)).index_copy(0, old_positions, old.masks)
@@ -138,7 +138,18 @@ def _merge_metadata(old: ScoredBank, rows: ActiveRowBank, events: BankWriteEvent
         unique, inverse = torch.unique(keys, dim=0, sorted=True, return_inverse=True)
         count = torch.bincount(inverse, minlength=len(unique))
         means = events.scores.new_zeros(len(unique)).index_add(0, inverse, events.scores) / count
-        scores = scores.index_copy(0, rows._positions(unique), means)
+        touched_positions = rows._positions(unique)
+        if clean_scores:
+            # upsert_block has counted this block once per active (owner, row).
+            n = rows.counts[touched_positions].double()
+            if events.bank == "native":
+                weight = .02 / -torch.expm1(n * math.log(.98))
+                weight = torch.where(n == 1, torch.ones_like(weight), weight)
+            else:
+                weight = n.reciprocal()
+            weight = weight.to(means.dtype)
+            means = (1. - weight) * scores[touched_positions] + weight * means
+        scores = scores.index_copy(0, touched_positions, means)
     if old.priors is None:
         # A manually constructed legacy fixture has not bound its priors yet.
         # New production states start with an empty typed cache instead.
@@ -169,6 +180,7 @@ class OnlineReadView:
     unigram_masks: Tensor
     native_retrieval: RetrievalState | None = None
     unigram_retrieval: RetrievalState | None = None
+    clean: bool = False
 
     def __post_init__(self):
         Qwen38TrainingMemory(self.native_rows, self.unigram_rows)
@@ -176,6 +188,8 @@ class OnlineReadView:
             ScoredBank(rows, masks.new_zeros(len(rows)), masks)
         if (self.native_retrieval is None) != (self.unigram_retrieval is None):
             raise ValueError("both banks must share the readout mode")
+        if self.clean and self.native_retrieval is not None:
+            raise ValueError("V8 clean cannot read occurrence state")
         for name in ("native", "unigram"):
             retrieval, rows = getattr(self, name + "_retrieval"), getattr(self, name + "_rows")
             if retrieval is not None:
@@ -195,10 +209,14 @@ class OnlineReadView:
         return gate(candidates.values, candidates.codes, hidden, candidates.hits, candidates.available)
 
     def read_native(self, owners, rows, base, *, gamma=None):
+        if self.clean and gamma is not None:
+            raise ValueError("V8 clean has no read gate")
         return self.native_rows.read(owners, rows, base,
             mask=_read_mask(self.native_rows, self.native_masks, owners, rows), gamma=gamma)
 
     def read_unigram(self, owners, rows, *, gamma=None):
+        if self.clean and gamma is not None:
+            raise ValueError("V8 clean has no read gate")
         base = self.unigram_rows.delta.new_zeros((len(rows), self.unigram_rows.width))
         return self.unigram_rows.read(owners, rows, base,
             mask=_read_mask(self.unigram_rows, self.unigram_masks, owners, rows), gamma=gamma)
@@ -261,13 +279,20 @@ class OnlineMemory:
 
     @property
     def memory(self):
+        if self.policy.readout == "v8_clean":
+            return Qwen38TrainingMemory(self.native.rows, self.unigram.rows, alpha=.98,
+                unigram_alpha=1., state_caps=self.policy.state_caps)
         return Qwen38TrainingMemory(self.native.rows, self.unigram.rows, state_caps=self.policy.state_caps)
 
     def read_native(self, owners, rows, base, *, gamma=None):
+        if self.policy.readout == "v8_clean" and gamma is not None:
+            raise ValueError("V8 clean has no read gate")
         return self.native.rows.read(owners, rows, base,
             mask=self.native.read_mask(owners, rows), gamma=gamma)
 
     def read_unigram(self, owners, rows, *, gamma=None):
+        if self.policy.readout == "v8_clean" and gamma is not None:
+            raise ValueError("V8 clean has no read gate")
         return self.memory.read_unigram(owners, rows,
             mask=self.unigram.read_mask(owners, rows), gamma=gamma)
 
@@ -303,11 +328,13 @@ class OnlineMemory:
             retrieval.append(None if original is None else original.reader_view({
                 key: payload[name + "_retrieval_" + key] for key in original.reader_payload()}))
         return OnlineReadView(rebound("native"), rebound("unigram"),
-                              payload["native_mask"], payload["unigram_mask"], *retrieval)
+                              payload["native_mask"], payload["unigram_mask"], *retrieval,
+                              clean=self.policy.readout == "v8_clean")
 
     def apply_block(self, events: TwoBankWriteEvents, *, block_indices: Mapping[int, int],
                     prior_probabilities: Mapping[Address, float],
-                    prior_contract_sha256: str, event_codes: Mapping[str, Tensor] | None = None) -> OnlineWriteResult:
+                    prior_contract_sha256: str, event_codes: Mapping[str, Tensor] | None = None,
+                    diagnostics=None) -> OnlineWriteResult:
         """Apply one source block per listed owner, transactionally by value.
 
         Same-block duplicate targets and scores use the same event means.
@@ -344,8 +371,9 @@ class OnlineMemory:
                     raise ValueError("each block index must match its owner's next write block")
                 controllers[key] = controller
         memory = self.memory.write_native(events.native.owner_ids, events.native.row_ids,
-            events.native.targets, events.native.base_rows)
-        memory = memory.write_unigram(events.unigram.owner_ids, events.unigram.row_ids, events.unigram.targets)
+            events.native.targets, events.native.base_rows, diagnostics=diagnostics)
+        memory = memory.write_unigram(events.unigram.owner_ids, events.unigram.row_ids, events.unigram.targets,
+                                     diagnostics=diagnostics)
         retrieval = {}
         if self.policy.readout == "v75_slots":
             for name, mode in (("native", COMPLETE_ROW_EMA), ("unigram", ZERO_BASE_BIAS_CORRECTED_EMA)):
@@ -354,10 +382,11 @@ class OnlineMemory:
                 retrieval[name] = getattr(self, name + "_retrieval").write_block(
                     current.owner_ids, current.row_ids, current.targets, event_codes[name],
                     block_indices=block_indices, mode=mode, alpha=memory.alpha,
-                    state_cap=getattr(self.policy.state_caps, name), **kwargs)
-        banks = {"native": _merge_metadata(self.native, memory.native, events.native, prior_probabilities),
-                 "unigram": _merge_metadata(self.unigram, memory.unigram, events.unigram, prior_probabilities)}
+                    state_cap=getattr(self.policy.state_caps, name), diagnostics=diagnostics, **kwargs)
         all_events = {"native": events.native, "unigram": events.unigram}
+        banks = {name: _merge_metadata(getattr(self, name), getattr(memory, name), current,
+                                      prior_probabilities, clean_scores=self.policy.readout == "v8_clean")
+                 for name, current in all_events.items()}
         applications = {}
         for owner in owners:
             for pop in self.policy.populations:
@@ -378,6 +407,8 @@ class OnlineMemory:
                 key = (owner, pop.name)
                 result = controllers[key].apply_block_batch(torch.cat(exposed_banks), torch.cat(exposed_rows),
                     torch.cat(bank_ids), torch.cat(row_ids), score, torch.cat(probabilities), block_index=block_indices[owner])
+                if diagnostics is not None:
+                    diagnostics.record_budget(owner, block_indices[owner], pop.name, score)
                 controllers[key], applications[key] = result.controller, result
                 start = 0
                 for bank_name, positions in locations:

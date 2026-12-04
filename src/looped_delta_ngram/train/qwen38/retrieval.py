@@ -1,8 +1,9 @@
 """V7.5 occurrence retrieval over explicit Qwen3.8 owner/address namespaces.
 
-The equations follow V7ReadoutGate/V7Memory in scripts/v7_runtime.py, with its
-RollingReadoutGate and SingleReadoutGate ancestors. These are routing codes,
-not expert codes. The frozen native table is never a candidate or a gate input.
+The legacy gate follows V7ReadoutGate/V7Memory in scripts/v7_runtime.py.
+The formal gamma-free router adds a zero-valued null candidate with only a
+scalar logit. These are routing codes, not expert codes. The frozen native
+table is never a candidate or a gate input.
 
 Native callers pass capped complete targets with base_rows so aggregation
 precedes subtraction of frozen T0; unigram callers pass capped zero-base targets. Mixed deltas remain in
@@ -201,6 +202,104 @@ class V75ReadoutGate(nn.Module):
         return result
 
 
+class V75NullReadout(nn.Module):
+    """Gamma-free hard-forward/soft-backward [mixed, old, new, null] router.
+
+    Callers keep supplying the same three already-masked values and routing
+    codes. Null has exactly zero value and only a learned scalar logit; it has
+    no code, query projection or normalization. Its initial logit -1 cannot
+    beat the initial mixed logit in [0, 2], preserving the three-way forward.
+    Set ``b_null`` to -inf for an inference bypass of the null candidate.
+
+    The old class remains the frozen gamma reference. Reusing its pure code
+    helpers does not initialize that class or construct rho_a/tau parameters.
+    Returned diagnostics are detached and no per-query tensors are retained.
+    """
+
+    normalize = V75ReadoutGate.normalize
+    encode = V75ReadoutGate.encode
+    encode_events = V75ReadoutGate.encode_events
+    probabilities = V75ReadoutGate.probabilities
+    _query = V75ReadoutGate._query
+
+    def __init__(self, feature_dim: int, hidden_size: int = 2560, *, code_dim: int = 64,
+                 seed: int = 17):
+        super().__init__()
+        for name, value in (("feature_dim", feature_dim), ("hidden_size", hidden_size), ("code_dim", code_dim)):
+            _positive_int(name, value)
+        if type(seed) is not int or seed < 0:
+            raise ValueError("seed must be a nonnegative integer")
+        self.code_dim, self.slots, self.temperature = code_dim, 2, 1.
+        self.epsilon = 1e-8
+        with torch.random.fork_rng(devices=[]):
+            torch.default_generator.manual_seed(seed)
+            self.code_projection = nn.Linear(feature_dim, code_dim, bias=False, dtype=torch.float32)
+            self.query_projection = nn.Linear(hidden_size, code_dim, bias=False, dtype=torch.float32)
+        self.bias_mixed = nn.Parameter(torch.tensor(1., dtype=torch.float32))
+        self.bias_occurrence = nn.Parameter(torch.tensor(0., dtype=torch.float32))
+        self.b_null = nn.Parameter(torch.tensor(-1., dtype=torch.float32))
+        self.force_mixed = False
+
+    def contract(self) -> dict:
+        return {"schema": "qwen38_v75_null_readout_v1", "feature_dim": self.code_projection.in_features,
+                "hidden_size": self.query_projection.in_features, "code_dim": self.code_dim,
+                "occurrence_slots": 2, "candidates": ["mixed", "old", "new", "null"],
+                "temperature": 1., "initial_bias_gap": 1., "initial_b_null": -1.,
+                "null_value": 0., "null_logit": "learnable_scalar_no_query_or_code",
+                "gamma": "absent", "normalization_epsilon": 1e-8,
+                "routing": "hard_argmax_forward_softmax_ST_backward_first_tie",
+                "query_hidden": "full_gradient", "code_role": "routing_not_expert",
+                "mask": "caller applies current m once to the three real values",
+                "null_bypass": "b_null=-inf; exact three-candidate forward"}
+
+    def _route_details(self, codes, hidden, available):
+        if not isinstance(codes, Tensor) or codes.ndim != 3 or codes.shape[1:] != (3, self.code_dim):
+            raise ValueError("routing codes must have shape [queries,3,code_dim]")
+        _tensor("available", available, shape=codes.shape[:2], dtype=torch.bool, device=codes.device)
+        if not bool(available[:, 0].all()):
+            raise ValueError("the mixed candidate must be available, including for empty reads")
+        if bool(torch.isnan(self.b_null.detach()) | torch.isposinf(self.b_null.detach())):
+            raise ValueError("b_null must be finite or -inf for the null bypass")
+        query = self._query(hidden, len(codes))
+        scores = (self.normalize(codes) * self.normalize(query)[:, None, :]).sum(-1).clamp(-1., 1.)
+        biases = torch.cat((self.bias_mixed.reshape(1), self.bias_occurrence.expand(self.slots)))
+        real_logits = (scores + biases).masked_fill(~available, -torch.inf)
+        logits = torch.cat((real_logits, self.b_null.expand(len(codes), 1)), -1)
+        probabilities = self.probabilities(logits)
+        if self.force_mixed:
+            selected = torch.zeros(len(codes), device=codes.device, dtype=torch.long)
+            weights = F.one_hot(selected, num_classes=4).to(codes.dtype)
+        else:
+            selected = logits.argmax(-1)
+            hard = F.one_hot(selected, num_classes=4).to(codes.dtype)
+            weights = hard + (probabilities - probabilities.detach())
+        return weights, selected, logits, probabilities
+
+    def route(self, codes, hidden, available):
+        weights, selected, logits, _ = self._route_details(codes, hidden, available)
+        return weights, selected, logits
+
+    def forward(self, values, codes, hidden, hits, available, *, record_stats=False,
+                return_details=False):
+        if type(record_stats) is not bool or type(return_details) is not bool:
+            raise ValueError("diagnostic flags must be boolean")
+        if (not isinstance(values, Tensor) or values.ndim != 3 or values.shape[1] != 3
+                or not isinstance(codes, Tensor) or codes.shape != (*values.shape[:2], self.code_dim)):
+            raise ValueError("candidate values/codes must align as [queries,3,width]")
+        _tensor("values", values, shape=values.shape, dtype=torch.float32, device=self.query_projection.weight.device)
+        _tensor("codes", codes, shape=codes.shape, dtype=torch.float32, device=values.device)
+        _tensor("hits", hits, shape=(len(values),), dtype=torch.bool, device=values.device)
+        weights, selected, logits, probabilities = self._route_details(codes, hidden, available)
+        # Null contributes zero. Keep the real candidates' three-term reduction
+        # unchanged so initial and -inf-bypass forwards are bitwise identical.
+        result = (weights[:, :3, None] * values).sum(1)
+        if return_details:
+            return result, {"weights": weights.detach(), "selected": selected.detach(),
+                            "null_selected": (selected == 3).detach(), "logits": logits.detach(),
+                            "probabilities": probabilities.detach(), "hits": hits.detach()}
+        return result
+
+
 @dataclass(frozen=True)
 class RetrievalCandidates:
     values: Tensor  # Already multiplied by current row mask exactly once.
@@ -307,10 +406,19 @@ class RetrievalState:
         present = (positions >= 0).reshape((-1,) + (1,) * (value.ndim - 1))
         return torch.where(present, value[positions.clamp_min(0)], torch.zeros_like(value[positions.clamp_min(0)]))
 
+    def write_counts(self, owner_ids: Tensor, row_ids: Tensor) -> Tensor:
+        """Exact current-lifetime write counts in read order; missing rows are 0.
+
+        Callers must pass the actual addresses chosen by exact/expert lookup.
+        Counts advance once per source block touching an address, and reset
+        after pruning/rebirth, matching the occurrence availability rule.
+        """
+        return self._gather(self.counts, self._positions(self._queries(owner_ids, row_ids))).detach()
+
     def write_block(self, owner_ids: Tensor, row_ids: Tensor, occurrence_values: Tensor,
                     event_codes: Tensor, *, block_indices: Mapping[int, int], mode: str,
                     alpha: float, base_rows: Tensor | None = None,
-                    state_cap: StateCapConfig | None = None) -> RetrievalState:
+                    state_cap: StateCapConfig | None = None, diagnostics=None) -> RetrievalState:
         """Average raw capped residual targets/codes once per (owner,row) block.
 
         Native mixed codes use alpha=.99 without bias correction; unigram uses
@@ -378,8 +486,12 @@ class RetrievalState:
             if not torch.equal(base_rows.detach(), bases[inverse]):
                 raise ValueError("native base rows must agree for every same-address event")
             means = means - bases
+        observer = (None if diagnostics is None else
+                    lambda triggered: diagnostics.record_projection(self.bank, "occ", triggered))
         if state_cap.mode != "none":
-            means = _clip_state_delta(means.double(), bases, state_cap)
+            means = _clip_state_delta(means.double(), bases, state_cap, projection_observer=observer)
+        elif observer is not None:
+            observer(torch.zeros(len(touched), dtype=torch.bool, device=self.device))
         mean_codes = event_codes.new_zeros(len(touched), self.code_dim).index_add(0, inverse, event_codes) / multiplicity[:, None]
         old_codes = self._gather(self.codes, positions)
         old_sums = self._gather(self.weight_sums, positions)

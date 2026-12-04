@@ -12,7 +12,7 @@ from looped_delta_ngram.train.qwen38.long_stream import (
 from looped_delta_ngram.train.qwen38.online import BudgetPopulation
 from looped_delta_ngram.train.qwen38.schedule import QueryBlock, Trajectory, UpdatePlan, WriteBlock
 from looped_delta_ngram.train.qwen38.v75 import make_v75_backend
-from test_qwen38_expert_independent import audit_model, config
+from test_qwen38_expert_independent import audit_model, calibrated_provider, config
 from test_qwen38_v75_integration import (
     FixtureTokenizer, assert_tree_exact, bound_stack, fixture_caps, new_addons,
 )
@@ -56,12 +56,12 @@ def test_expert_native_long_stream_adam_resume_keeps_fallback_and_next_update_ex
 
             def session(current, *, changed_threshold=False):
                 actual_cfg = replace(cfg, min_overlap=1) if changed_threshold else cfg
-                contract = FrozenRouterCodeProvider(actual_cfg, sites, torch.zeros(2, 8)).contract()
+                contract = calibrated_provider(actual_cfg, sites, torch.zeros(2, 8)).contract()
                 def factory(bridge):
                     return make_v75_backend(current, model, adapter, attention_capture=capture,
                         tokenizer=FixtureTokenizer(), policy=policy, prior_probabilities=template.priors,
                         prior_contract_sha256=policy.frequency_contract_sha256, caps_provider=fixture_caps,
-                        bridge=bridge, expert_provider=FrozenRouterCodeProvider(actual_cfg, sites, torch.zeros(2, 8)))
+                        bridge=bridge, expert_provider=calibrated_provider(actual_cfg, sites, torch.zeros(2, 8)))
                 return LongStreamTrainingSession(current, torch.optim.AdamW(current.parameters(), lr=.0001,
                     foreach=False), plan, policy=policy, history_tokens=0, backend_factory=factory,
                     manifest={"fixture": "native-expert-tbptt", "method": current.contract()},

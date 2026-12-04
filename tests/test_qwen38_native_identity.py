@@ -105,6 +105,27 @@ def test_v75_raw_load_checks_writer_before_earlier_feature_children(strict):
     exact_tree(module.state_dict(), before)
 
 
+@pytest.mark.parametrize("strict", [True, False])
+@pytest.mark.parametrize("bank", ["native", "unigram"])
+@pytest.mark.parametrize("legacy", ["missing_null", "gamma_parameters"])
+def test_v6_raw_load_rejects_legacy_gamma_before_copying_features(strict, bank, legacy):
+    module = new_addons()
+    before = snapshot(module)
+    candidate = copy.deepcopy(module.state_dict())
+    prefix = bank + "_readout."
+    if legacy == "missing_null":
+        del candidate[prefix + "b_null"]
+    else:
+        candidate[prefix + "rho_a"] = torch.tensor(.5)
+        candidate[prefix + "tau"] = torch.tensor(-3.)
+    for key, value in candidate.items():
+        if key.startswith("features.") and value.is_floating_point():
+            value.fill_(.271828)
+    with pytest.raises(ValueError, match="gamma-free null routing"):
+        module.load_state_dict(candidate, strict=strict)
+    exact_tree(module.state_dict(), before)
+
+
 def test_writer_and_main_method_identify_residual_targets():
     complete, residual = writer("complete_target"), writer()
     assert complete.contract_sha256 != residual.contract_sha256
@@ -112,7 +133,7 @@ def test_writer_and_main_method_identify_residual_targets():
     assert residual.contract()["native"]["target_parameterization"] == "base_plus_residual"
     addons = new_addons()
     method = addons.contract()
-    assert method["schema"] == "qwen38_v75_corresponding_method_v5"
+    assert method["schema"] == "qwen38_v75_corresponding_method_v6"
     assert method["writer"]["native"]["target_parameterization"] == "base_plus_residual"
     assert method["writer"]["native"]["target_output_std"] == 0.
     assert method["writer"]["unigram"]["target_parameterization"] == "complete_target"

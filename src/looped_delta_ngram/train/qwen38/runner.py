@@ -5,7 +5,8 @@ This module does not load weights, select a fusion point or launch GPUs.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field, fields
+import copy
 import json
 import math
 from numbers import Real
@@ -15,8 +16,81 @@ from torch import Tensor, nn
 from .adjoint import AdjointBackward, DirectBackward, MultiTensorAdjointBridge, StreamingAdjointBackward
 from .checkpoint import CheckpointBoundary, restore_checkpoint, save_checkpoint
 from .data import TokenizedUpdateStream
+from .online import OnlinePolicy
 from .retention import RetentionUpdateStream
 from .schedule import run_optimizer_update
+from .writer import TwoBankWriter
+from .retrieval import V75NullReadout
+
+
+def writer_parameter_diagnostics(module: nn.Module) -> dict[str, float]:
+    """Detached current parameter values for the actual two-bank writer.
+
+    The native/unigram_successor_projection_weight_norm fields are separate
+    full-weight L2 norms; unigram_direct_g is the signed linear bypass scalar,
+    not a sigmoid or magnitude. Disabled paths are omitted rather than zeroed.
+    This also works before the first update for an explicit initialization log.
+    """
+    writer = module if isinstance(module, TwoBankWriter) else getattr(module, "writer", None)
+    result = {}
+    if isinstance(writer, TwoBankWriter):
+        for name in ("native", "unigram"):
+            projection = getattr(writer, name).successor_projection
+            if projection is not None:
+                result[f"{name}_successor_projection_weight_norm"] = float(projection.weight.detach().double().norm())
+        direct = writer.unigram.direct_coefficient
+        if direct is not None:
+            result["unigram_direct_g"] = float(direct.detach())
+    if getattr(module, "readout_mode", None) == "v8_clean":
+        return result
+    for name in ("native", "unigram"):
+        gate = getattr(module, name + "_readout", None)
+        if isinstance(gate, V75NullReadout):
+            result[f"{name}_b_null"] = float(gate.b_null.detach())
+    return result
+
+
+def memory_diagnostics(module: nn.Module, backend=None) -> dict:
+    """Numeric observations only; no acceptance thresholds or training decisions.
+
+    Empty groups keep their counts but omit undefined rates/quantiles. The
+    backend owns one update's detached samples; initialization has parameters
+    only. This helper neither changes state nor participates in checkpoint
+    identity, model inputs, routing, loss or optimizer control.
+    """
+    getter = getattr(backend, "memory_diagnostics", None)
+    observations = getter() if callable(getter) else {}
+    result = {**observations, "parameters": writer_parameter_diagnostics(module)}
+
+    def omit_undefined(value):
+        if isinstance(value, dict):
+            return {key: omit_undefined(item) for key, item in value.items() if item is not None}
+        if isinstance(value, (list, tuple)):
+            return [omit_undefined(item) for item in value]
+        return value
+
+    return omit_undefined(result)
+
+
+def bind_clean_method(session_contract, module, expert_contract):
+    """Freeze the exact-only clean method independently of caller manifest labels."""
+    if getattr(module, "readout_mode", None) == "v8_clean":
+        if expert_contract is not None:
+            raise ValueError("V8 clean training cannot bind a validation expert provider")
+        session_contract["v8_clean_method"] = json.loads(json.dumps(
+            module.contract(), sort_keys=True, allow_nan=False))
+
+
+def validate_clean_backend_modules(backend, module):
+    """The backend must use the same add-ons that the session optimizer owns."""
+    if getattr(module, "readout_mode", None) != "v8_clean":
+        return
+    scope = getattr(backend, "read_scope", None)
+    for name, bound in (("writer", getattr(backend, "writer", None)),
+                        ("features", getattr(backend, "feature_producer", None)),
+                        ("fusion", getattr(scope, "fusion", None))):
+        if bound is not getattr(module, name):
+            raise ValueError(f"V8 clean backend {name} is not the session module's {name} instance")
 
 
 @dataclass(frozen=True)
@@ -25,6 +99,10 @@ class StepSummary:
 
     This is not a model-throughput measurement: framing, native token dropping
     and any model-binding work are not inferred from plan token counts.
+    memory_diagnostics replaces the earlier separate parameter/null logs.
+    Its parameter snapshot is post-update; all write/read observations are
+    from this update's original forwards. Compatibility properties below are
+    not dataclass fields and therefore do not duplicate serialized logs.
     """
     completed_updates: int
     kind: str
@@ -37,6 +115,15 @@ class StepSummary:
     written_tokens: int
     query_blocks: int
     query_input_tokens: int
+    memory_diagnostics: dict = field(default_factory=dict)
+
+    @property
+    def writer_parameter_diagnostics(self):
+        return self.memory_diagnostics.get("parameters", {})
+
+    @property
+    def null_routing_statistics(self):
+        return self.memory_diagnostics.get("routing", {})
 
 
 class TrainingSession:
@@ -52,10 +139,14 @@ class TrainingSession:
     A completed zero-gradient update advances the data cursor but does not
     advance Adam. No graph-bearing states are included in returned summaries
     or checkpoints. CUDA RNG capture is opt-in and bound into the manifest.
+    The V8 clean method also binds its online policy before the first write,
+    via policy= or the caller's JSON manifest["online_policy"]. This covers
+    budget populations, kappa, frequency-prior identity and native state cap.
     """
     def __init__(self, module: nn.Module, optimizer, stream: TokenizedUpdateStream | RetentionUpdateStream, *,
                  backend_factory, manifest: dict, backward_mode: str,
-                 query_batch_size: int, clip_norm: float, include_cuda_rng: bool, expert_contract: dict | None = None):
+                 query_batch_size: int, clip_norm: float, include_cuda_rng: bool,
+                 expert_contract: dict | None = None, policy: OnlinePolicy | None = None):
         if not isinstance(module, nn.Module) or type(stream) not in (TokenizedUpdateStream, RetentionUpdateStream):
             raise TypeError("session needs an nn.Module and a frozen tokenized or retention stream")
         if not callable(backend_factory):
@@ -91,6 +182,18 @@ class TrainingSession:
             "include_cuda_rng": include_cuda_rng, "checkpoint_boundary": "completed_update_empty_trajectories",
             "execution_topology": "single_process", "native_forward_cache": "disabled",
         }
+        bind_clean_method(bound_manifest["local_training_session"], module, expert_contract)
+        if policy is not None:
+            if not isinstance(policy, OnlinePolicy):
+                raise TypeError("policy must be an OnlinePolicy")
+            declared = json.loads(json.dumps(asdict(policy), allow_nan=False))
+            if bound_manifest.setdefault("online_policy", declared) != declared:
+                raise ValueError("caller manifest and supplied online policy differ")
+        if "v8_clean_method" in bound_manifest["local_training_session"]:
+            declared = bound_manifest.get("online_policy")
+            if (type(declared) is not dict or declared.get("readout") != "v8_clean"
+                    or set(declared) != {item.name for item in fields(OnlinePolicy)}):
+                raise ValueError("V8 clean training requires the complete online_policy in its checkpoint manifest")
         if expert_contract is not None:
             if type(expert_contract) is not dict or not expert_contract:
                 raise ValueError("expert_contract must be a complete frozen provider contract")
@@ -102,6 +205,12 @@ class TrainingSession:
         self.backward_mode, self.query_batch_size = backward_mode, query_batch_size
         self.clip_norm, self.include_cuda_rng = float(clip_norm), include_cuda_rng
         self._busy = self._failed = False
+        self._initial_diagnostics = memory_diagnostics(module)
+
+    @property
+    def initial_diagnostics(self):
+        """Frozen construction-time numbers for the trial/formal startup log."""
+        return copy.deepcopy(self._initial_diagnostics)
 
     @property
     def completed_updates(self):
@@ -126,8 +235,14 @@ class TrainingSession:
                         AdjointBackward(bridge) if self.backward_mode == "adjoint" else
                         StreamingAdjointBackward(bridge, self.query_batch_size))
             backend = self.backend_factory(bridge)
+            backend_clean = getattr(getattr(backend, "policy", None), "readout", None) == "v8_clean"
+            if backend_clean != ("v8_clean_method" in self._manifest["local_training_session"]):
+                raise ValueError("backend readout differs from the checkpoint-bound method")
+            if backend_clean and json.loads(json.dumps(asdict(backend.policy))) != self._manifest["online_policy"]:
+                raise ValueError("backend online policy differs from the checkpoint-bound budget, cap or prior")
             if getattr(backend, "expert_contract", None) != self._manifest["local_training_session"].get("expert_address"):
                 raise ValueError("backend expert provider differs from the checkpoint-bound session contract")
+            validate_clean_backend_modules(backend, self.module)
             applied = run_optimizer_update(plan, backend, self.optimizer,
                                            backward=backward, clip_norm=self.clip_norm)
             result = applied.execution
@@ -139,7 +254,8 @@ class TrainingSession:
                 normalized_loss=scalar(result.normalized_loss) if result.normalized_loss is not None else None,
                 gradient_norm=applied.gradient_norm, optimizer_step_applied=applied.optimizer_step_applied,
                 write_blocks=result.write_blocks, written_tokens=result.written_tokens,
-                query_blocks=result.query_blocks, query_input_tokens=result.query_input_tokens)
+                query_blocks=result.query_blocks, query_input_tokens=result.query_input_tokens,
+                memory_diagnostics=memory_diagnostics(self.module, backend))
             self.optimizer.zero_grad(set_to_none=True)
             self.stream.commit()
             return StepSummary(self.completed_updates, **values)

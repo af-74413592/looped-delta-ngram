@@ -85,8 +85,13 @@ def _locate(scores: Tensor, p: Tensor, T: Tensor, budget: float):
             active, full = (raw > 0) & (raw < 1), raw >= 1
             if not bool(active.any()):
                 mass = p[full].sum()
-                if float(mass) != budget:
-                    raise FloatingPointError("empty active set does not exactly fill the budget")
+                tolerance = 32 * torch.finfo(torch.float64).eps * max(1., budget)
+                if abs(float(mass) - budget) > tolerance:
+                    raise FloatingPointError("empty active set exceeds the budget rounding tolerance")
+                if not bool(full.any()) or bool(full.all()):
+                    # A one-sided plateau has no finite two-sided midpoint;
+                    # keep the q that already certified this classification.
+                    return active, full, q, "saturated_plateau"
                 low = (z[~full] / p[~full]).max().clamp_min(0.)
                 high = ((z[full] - T) / p[full]).min()
                 if not bool(low <= high):
@@ -256,8 +261,8 @@ tests the forward shift invariance, not the specified stop-gradient path.
         active, upper, q_value, degenerate, diagnostics = _locate_with_hint(
             z, p, T, budget, warm_start_q)
         if degenerate is not None:
-            # The finite saturated plateau uses its midpoint and the existing
-            # zero subgradient convention, including a collapsed interval.
+            # Use the certified plateau q (midpoint for a finite two-sided
+            # interval) with the existing zero subgradient convention.
             q = q_value + zero_graph
         else:
             # Algebraically sum_A(p*z_prime/T)+sum_U(p)-B divided by

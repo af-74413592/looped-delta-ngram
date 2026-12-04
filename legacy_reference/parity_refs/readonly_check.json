@@ -1,0 +1,13 @@
+{
+  "dev": {
+    "files": 379,
+    "changed": [],
+    "root": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master"
+  },
+  "bucket": {
+    "files": 68,
+    "changed": [],
+    "root": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta"
+  },
+  "dev_head": "7cee6963fb6171e8f6b7d204deaf8a0e4eeea127"
+}

@@ -1,9 +1,8 @@
-"""Explicit candidate unigram branch at the native second-layer PLE output.
+"""Configurable unigram branch at the native second-layer PLE output.
 
 The reference PLE has already completed its projections, gates and convolution
 when this hook runs. This independent branch bypasses that convolution. It is
-added before the outer four-stream residual addition and attention HC. Neither
-mode is selected as the formal recipe; initialization and precision are required.
+added before the outer four-stream residual addition and attention HC.
 Only complete, unpacked TP1/PP1/CP1/EP1, non-SP forwards are supported by the
 model binding. This module does not alter the original PLE or its lookup tables.
 """
@@ -81,11 +80,11 @@ class UnigramResidualFusion(nn.Module):
             nn.init.normal_(self.projection.weight, std=config.projection_std)
 
     def contract(self):
-        return {"schema": "qwen38_unigram_ple_output_candidate_v1", **asdict(self.config),
+        return {"schema": "qwen38_unigram_ple_output_v1", **asdict(self.config),
                 "input_width": 2560, "residual_streams": 4, "output_width": 10240,
                 "site": "second-layer PLE output, after native convolution, before outer residual and attention HC",
                 "native_ple": "unchanged", "new_branch_convolution": False,
-                "zero_base": True, "projection_bias": False, "formal_recipe": False}
+                "zero_base": True, "projection_bias": False}
 
     def forward(self, native_output: Tensor, unigram: Tensor, valid_mask: Tensor) -> Tensor:
         if (not isinstance(native_output, Tensor) or native_output.layout != torch.strided
@@ -140,7 +139,8 @@ class ScopedUnigramFusion:
         self._request = ContextVar("qwen38_unigram_fusion", default=None)
         self._running = False
 
-    def run(self, model_call: Callable, *, unigram: Tensor, valid_mask: Tensor):
+    def run(self, model_call: Callable, *, unigram: Tensor, valid_mask: Tensor,
+            require_native_grad: bool = False):
         if not callable(model_call):
             raise TypeError("model_call must be a zero-argument callable")
         if self._running:
@@ -154,6 +154,8 @@ class ScopedUnigramFusion:
             count += 1
             if count != 1:
                 raise RuntimeError("bound native PLE must execute exactly once")
+            if require_native_grad and (not isinstance(output, Tensor) or not output.requires_grad):
+                raise RuntimeError("native PLE output lost the training delta gradient")
             return self.fusion(output, unigram, valid_mask)
 
         self._running = True

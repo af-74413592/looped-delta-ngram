@@ -31,7 +31,7 @@ def test_actual_native_update_counts_two_forward_branches_per_frame(mode):
         QueryBlock, Trajectory, UpdatePlan, WriteBlock, run_optimizer_update,
     )
     from looped_delta_ngram.train.qwen38.v75 import make_v75_backend
-    from test_qwen38_expert_independent import audit_model, config
+    from test_qwen38_expert_independent import audit_model, calibrated_provider, config
     from test_qwen38_v75_integration import FixtureTokenizer, bound_stack, fixture_caps
 
     model, handles, routers, sites = audit_model()
@@ -43,7 +43,7 @@ def test_actual_native_update_counts_two_forward_branches_per_frame(mode):
             backend = make_v75_backend(addons, model, adapter, attention_capture=capture,
                 tokenizer=FixtureTokenizer(), policy=policy, prior_probabilities=template.priors,
                 prior_contract_sha256=policy.frequency_contract_sha256, caps_provider=fixture_caps,
-                bridge=bridge, expert_provider=FrozenRouterCodeProvider(replace(config(), min_overlap=0), sites, torch.zeros(2, 8)))
+                bridge=bridge, expert_provider=calibrated_provider(replace(config(), min_overlap=0), sites, torch.zeros(2, 8)))
             original_source = backend.source_forward
             original_query = backend.query_forward
             operations = (WriteBlock((0, 1, 0)), QueryBlock((2, 2, 2), (-100, 2, 2)))

@@ -66,7 +66,7 @@ def make_contextual_precision(adapter):
             result = super().identity()
             result.update({"contextual_protocol": PROTOCOL,
                 "contextual_implementation_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-                "delta_selection": "source masked mixed; query gamma and current mask times selected slot; exactly once",
+                "delta_selection": "source masked mixed; query current mask times selected mixed/old/new/null value exactly once; no gamma",
                 "base_overlay": "original effective T0 unchanged; contextual delta only in FP32 packet"})
             return result
 

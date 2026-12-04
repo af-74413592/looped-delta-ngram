@@ -1,0 +1,687 @@
+{
+  "schema": "memory_qa_posthoc_and_r_score_audit_v1",
+  "date": "2026-11-14",
+  "baseline_commit": "7cee696",
+  "scope": "Offline scoring, selection sidecars and native QA queue; no training or GPU launch.",
+  "snapshot": "results\\v75_posthoc_20261114\\snapshot_20261114T055815Z",
+  "snapshot_status": {
+    "checked_at_utc": "2026-11-14T05:58:02.602960+00:00",
+    "hostname": "ubuntu-Z690-UD-DDR4-V2",
+    "arms": {
+      "R": {
+        "last_update": {
+          "step": 41473,
+          "optimizer_step_applied": true,
+          "update_kind": "qa"
+        },
+        "validation_count": 40,
+        "last_validation_step": 40960
+      },
+      "X": {
+        "last_update": {
+          "step": 47358,
+          "optimizer_step_applied": true,
+          "update_kind": "qa"
+        },
+        "validation_count": 46,
+        "last_validation_step": 47104
+      }
+    },
+    "gpu": "0, NVIDIA GeForce RTX 4090, 22256 MiB, 81 %\n1, NVIDIA GeForce RTX 4090, 22162 MiB, 88 %\n"
+  },
+  "snapshot_receipt_sha256": "65d021a903769a38d779e6ac3b3a3ef97782343579f3d5f3cb56db71585abd21",
+  "original_runtime_source_audit": {
+    "source": "/data/codex-v75-slim-20261112/source_7df64644306c1ff3",
+    "remote_mutation": false,
+    "arms": {
+      "R": {
+        "files": 141,
+        "missing_or_different": []
+      },
+      "X": {
+        "files": 141,
+        "missing_or_different": []
+      }
+    }
+  },
+  "original_runtime_api": {
+    "eval_v7_campaign.py": {
+      "reconstruct_selected": "run, *, device='cuda:0', condition='normal'",
+      "read_frozen_plan": "path, kind",
+      "evaluate_cached": "runner, worlds, runtime, plan, out, *, kind",
+      "bind_evaluation_dataset": "runtime, training_worlds, evaluation_worlds, manifest, path, plan"
+    },
+    "train_v7_curriculum.py": {
+      "pool_state_receipt": "writer, contract"
+    }
+  },
+  "execution_source_policy": "The post-hoc evaluator requires --frozen-source, verifies every contract source before runtime imports, and keeps the new scorer separate.",
+  "scoring_policy_sha256": "aca8d72bbe9be0692313ff4a6a7b8507c033c90fcf8321dd06213e43be342ba8",
+  "raw_parity": {
+    "checkpoints": 86,
+    "rows": 27520,
+    "mismatches": 0,
+    "source_hashes_unchanged": true,
+    "audit_file": "results\\memory_qa_scoring_20261114\\raw_parity_and_score_decomposition.json",
+    "audit_sha256": "3e0526bdb5d50efb7582bf5277c94433037a983eae34b6d10b6e682fbcc967f9",
+    "frozen_reference_sources": {
+      "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram\\scripts\\v7_readout.py": "04d78cc43f6642dd48772d9ba49e2affd08e77f37549025934cfe51168d6c007",
+      "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram\\scripts\\v7_answer_contract.py": "7e4a161289f17e4014d1f750de9deebb1de63f4934e71507f7cc2660bc8bca25",
+      "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram\\scripts\\eval_v6_readout.py": "d5dfbc3bcc6863e77ca4ba5baded300540e5f13bcba7c4d4e4810ee32738abd0",
+      "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram\\scripts\\eval_v5_curriculum.py": "5f87e983f2d30c4747fa2347132d4bc1f9bdcfe5de8491548255de15285fca53"
+    }
+  },
+  "same_step": {
+    "step": 40960,
+    "R": {
+      "schema": "memory_qa_shared_lenient_macro_v1",
+      "scoring_policy_sha256": "aca8d72bbe9be0692313ff4a6a7b8507c033c90fcf8321dd06213e43be342ba8",
+      "readout_arm": "R",
+      "full_plan": true,
+      "questions": 320,
+      "headline": {
+        "group": "memory",
+        "label": "记忆题合计",
+        "total": 208,
+        "strict": {
+          "correct": 49,
+          "total": 208,
+          "rate": 0.23557692307692307
+        },
+        "lenient": {
+          "correct": 49,
+          "total": 208,
+          "rate": 0.23557692307692307
+        }
+      },
+      "groups": {
+        "memory": {
+          "label": "记忆题合计",
+          "total": 208,
+          "strict": {
+            "correct": 49,
+            "total": 208,
+            "rate": 0.23557692307692307
+          },
+          "lenient": {
+            "correct": 49,
+            "total": 208,
+            "rate": 0.23557692307692307
+          }
+        },
+        "unknown": {
+          "label": "该答 unknown",
+          "total": 56,
+          "strict": {
+            "correct": 32,
+            "total": 56,
+            "rate": 0.5714285714285714
+          },
+          "lenient": {
+            "correct": 34,
+            "total": 56,
+            "rate": 0.6071428571428571
+          }
+        },
+        "common": {
+          "label": "常识题",
+          "total": 56,
+          "strict": {
+            "correct": 13,
+            "total": 56,
+            "rate": 0.23214285714285715
+          },
+          "lenient": {
+            "correct": 56,
+            "total": 56,
+            "rate": 1.0
+          }
+        }
+      },
+      "strata": {
+        "babi_qa1/absent": {
+          "total": 8,
+          "strict": {
+            "correct": 5,
+            "total": 8,
+            "rate": 0.625
+          },
+          "lenient": {
+            "correct": 7,
+            "total": 8,
+            "rate": 0.875
+          }
+        },
+        "babi_qa1/common": {
+          "total": 8,
+          "strict": {
+            "correct": 3,
+            "total": 8,
+            "rate": 0.375
+          },
+          "lenient": {
+            "correct": 8,
+            "total": 8,
+            "rate": 1.0
+          }
+        },
+        "babi_qa1/memory": {
+          "total": 24,
+          "strict": {
+            "correct": 21,
+            "total": 24,
+            "rate": 0.875
+          },
+          "lenient": {
+            "correct": 21,
+            "total": 24,
+            "rate": 0.875
+          }
+        },
+        "babi_qa2/absent": {
+          "total": 8,
+          "strict": {
+            "correct": 1,
+            "total": 8,
+            "rate": 0.125
+          },
+          "lenient": {
+            "correct": 1,
+            "total": 8,
+            "rate": 0.125
+          }
+        },
+        "babi_qa2/common": {
+          "total": 8,
+          "strict": {
+            "correct": 2,
+            "total": 8,
+            "rate": 0.25
+          },
+          "lenient": {
+            "correct": 8,
+            "total": 8,
+            "rate": 1.0
+          }
+        },
+        "babi_qa2/memory": {
+          "total": 24,
+          "strict": {
+            "correct": 18,
+            "total": 24,
+            "rate": 0.75
+          },
+          "lenient": {
+            "correct": 18,
+            "total": 24,
+            "rate": 0.75
+          }
+        },
+        "controlled_relation_time/absent": {
+          "total": 40,
+          "strict": {
+            "correct": 26,
+            "total": 40,
+            "rate": 0.65
+          },
+          "lenient": {
+            "correct": 26,
+            "total": 40,
+            "rate": 0.65
+          }
+        },
+        "controlled_relation_time/common": {
+          "total": 40,
+          "strict": {
+            "correct": 8,
+            "total": 40,
+            "rate": 0.2
+          },
+          "lenient": {
+            "correct": 40,
+            "total": 40,
+            "rate": 1.0
+          }
+        },
+        "controlled_relation_time/memory": {
+          "total": 120,
+          "strict": {
+            "correct": 4,
+            "total": 120,
+            "rate": 0.03333333333333333
+          },
+          "lenient": {
+            "correct": 4,
+            "total": 120,
+            "rate": 0.03333333333333333
+          }
+        },
+        "hotpotqa/memory": {
+          "total": 40,
+          "strict": {
+            "correct": 6,
+            "total": 40,
+            "rate": 0.15
+          },
+          "lenient": {
+            "correct": 6,
+            "total": 40,
+            "rate": 0.15
+          }
+        }
+      },
+      "overall_diagnostic": {
+        "total": 320,
+        "strict": {
+          "correct": 94,
+          "total": 320,
+          "rate": 0.29375
+        },
+        "lenient": {
+          "correct": 139,
+          "total": 320,
+          "rate": 0.434375
+        }
+      },
+      "strict_macro": 0.4033333333333333,
+      "lenient_macro": 0.6458333333333333,
+      "selection_metric": "lenient_macro",
+      "macro_strata": [
+        "babi_qa1/absent",
+        "babi_qa1/common",
+        "babi_qa1/memory",
+        "babi_qa2/absent",
+        "babi_qa2/common",
+        "babi_qa2/memory",
+        "controlled_relation_time/absent",
+        "controlled_relation_time/common",
+        "controlled_relation_time/memory",
+        "hotpotqa/memory"
+      ],
+      "macro_weighting": "equal per registered stratum",
+      "selection_eligible": true,
+      "diagnostics": {
+        "incomplete": 11,
+        "duplicate_answer_lines": 0,
+        "trailing_text_after_answer": 2
+      }
+    },
+    "X": {
+      "schema": "memory_qa_shared_lenient_macro_v1",
+      "scoring_policy_sha256": "aca8d72bbe9be0692313ff4a6a7b8507c033c90fcf8321dd06213e43be342ba8",
+      "readout_arm": "X",
+      "full_plan": true,
+      "questions": 320,
+      "headline": {
+        "group": "memory",
+        "label": "记忆题合计",
+        "total": 208,
+        "strict": {
+          "correct": 30,
+          "total": 208,
+          "rate": 0.14423076923076922
+        },
+        "lenient": {
+          "correct": 30,
+          "total": 208,
+          "rate": 0.14423076923076922
+        }
+      },
+      "groups": {
+        "memory": {
+          "label": "记忆题合计",
+          "total": 208,
+          "strict": {
+            "correct": 30,
+            "total": 208,
+            "rate": 0.14423076923076922
+          },
+          "lenient": {
+            "correct": 30,
+            "total": 208,
+            "rate": 0.14423076923076922
+          }
+        },
+        "unknown": {
+          "label": "该答 unknown",
+          "total": 56,
+          "strict": {
+            "correct": 55,
+            "total": 56,
+            "rate": 0.9821428571428571
+          },
+          "lenient": {
+            "correct": 55,
+            "total": 56,
+            "rate": 0.9821428571428571
+          }
+        },
+        "common": {
+          "label": "常识题",
+          "total": 56,
+          "strict": {
+            "correct": 56,
+            "total": 56,
+            "rate": 1.0
+          },
+          "lenient": {
+            "correct": 56,
+            "total": 56,
+            "rate": 1.0
+          }
+        }
+      },
+      "strata": {
+        "babi_qa1/absent": {
+          "total": 8,
+          "strict": {
+            "correct": 8,
+            "total": 8,
+            "rate": 1.0
+          },
+          "lenient": {
+            "correct": 8,
+            "total": 8,
+            "rate": 1.0
+          }
+        },
+        "babi_qa1/common": {
+          "total": 8,
+          "strict": {
+            "correct": 8,
+            "total": 8,
+            "rate": 1.0
+          },
+          "lenient": {
+            "correct": 8,
+            "total": 8,
+            "rate": 1.0
+          }
+        },
+        "babi_qa1/memory": {
+          "total": 24,
+          "strict": {
+            "correct": 23,
+            "total": 24,
+            "rate": 0.9583333333333334
+          },
+          "lenient": {
+            "correct": 23,
+            "total": 24,
+            "rate": 0.9583333333333334
+          }
+        },
+        "babi_qa2/absent": {
+          "total": 8,
+          "strict": {
+            "correct": 8,
+            "total": 8,
+            "rate": 1.0
+          },
+          "lenient": {
+            "correct": 8,
+            "total": 8,
+            "rate": 1.0
+          }
+        },
+        "babi_qa2/common": {
+          "total": 8,
+          "strict": {
+            "correct": 8,
+            "total": 8,
+            "rate": 1.0
+          },
+          "lenient": {
+            "correct": 8,
+            "total": 8,
+            "rate": 1.0
+          }
+        },
+        "babi_qa2/memory": {
+          "total": 24,
+          "strict": {
+            "correct": 3,
+            "total": 24,
+            "rate": 0.125
+          },
+          "lenient": {
+            "correct": 3,
+            "total": 24,
+            "rate": 0.125
+          }
+        },
+        "controlled_relation_time/absent": {
+          "total": 40,
+          "strict": {
+            "correct": 39,
+            "total": 40,
+            "rate": 0.975
+          },
+          "lenient": {
+            "correct": 39,
+            "total": 40,
+            "rate": 0.975
+          }
+        },
+        "controlled_relation_time/common": {
+          "total": 40,
+          "strict": {
+            "correct": 40,
+            "total": 40,
+            "rate": 1.0
+          },
+          "lenient": {
+            "correct": 40,
+            "total": 40,
+            "rate": 1.0
+          }
+        },
+        "controlled_relation_time/memory": {
+          "total": 120,
+          "strict": {
+            "correct": 0,
+            "total": 120,
+            "rate": 0.0
+          },
+          "lenient": {
+            "correct": 0,
+            "total": 120,
+            "rate": 0.0
+          }
+        },
+        "hotpotqa/memory": {
+          "total": 40,
+          "strict": {
+            "correct": 4,
+            "total": 40,
+            "rate": 0.1
+          },
+          "lenient": {
+            "correct": 4,
+            "total": 40,
+            "rate": 0.1
+          }
+        }
+      },
+      "overall_diagnostic": {
+        "total": 320,
+        "strict": {
+          "correct": 141,
+          "total": 320,
+          "rate": 0.440625
+        },
+        "lenient": {
+          "correct": 141,
+          "total": 320,
+          "rate": 0.440625
+        }
+      },
+      "strict_macro": 0.7158333333333333,
+      "lenient_macro": 0.7158333333333333,
+      "selection_metric": "lenient_macro",
+      "macro_strata": [
+        "babi_qa1/absent",
+        "babi_qa1/common",
+        "babi_qa1/memory",
+        "babi_qa2/absent",
+        "babi_qa2/common",
+        "babi_qa2/memory",
+        "controlled_relation_time/absent",
+        "controlled_relation_time/common",
+        "controlled_relation_time/memory",
+        "hotpotqa/memory"
+      ],
+      "macro_weighting": "equal per registered stratum",
+      "selection_eligible": true,
+      "diagnostics": {
+        "incomplete": 8,
+        "duplicate_answer_lines": 0,
+        "trailing_text_after_answer": 0
+      }
+    },
+    "equal_step_memory_wins": {
+      "R": 38,
+      "X": 2,
+      "ties": 0,
+      "pairs": 40
+    },
+    "R_strict_fail_lenient_pass": {
+      "recall_header_trailing_whitespace_common": 37,
+      "recall_header_trailing_whitespace_unknown": 2,
+      "explanatory_prefix_common": 6,
+      "bare_answers": 0
+    },
+    "lenient_macro_R_minus_X_percentage_points": {
+      "memory_strata": 6.25,
+      "unknown_strata": -13.25,
+      "common_strata": 0,
+      "total": -7.0
+    },
+    "R_incomplete_with_correct_field": 0
+  },
+  "interim_selection": {
+    "R": {
+      "original_rule_selected": {
+        "step": 35840,
+        "writer_sha256": "ef67bedc5c64e57958effa497ed8d05b57bd0999a4424628323822bf8dfde0c0",
+        "summary_file": "validation/step_035840/summary.json",
+        "summary_sha256": "d3d107082dafac5e5731f77eafeb68d1be252dd520b6c52d7f0de7d610d087b7",
+        "metric": "original_selection_macro",
+        "score": 0.4425,
+        "checkpoint": "step_035840.pt"
+      },
+      "lenient_selected": {
+        "step": 38912,
+        "writer_sha256": "4641343ce9533885f336d0480c3bd02029637c5581a91745b141e2ff84760a82",
+        "summary_file": "validation/step_038912/summary.json",
+        "summary_sha256": "d3f4764d5e7d78e66086e282b3c079d03b810de11434a088125c78fd6c784967",
+        "metric": "lenient_macro",
+        "score": 0.6849999999999999,
+        "checkpoint": "step_038912.pt"
+      },
+      "selections_differ": true,
+      "required_test_jobs": [
+        {
+          "step": 38912,
+          "checkpoint": "step_038912.pt",
+          "writer_sha256": "4641343ce9533885f336d0480c3bd02029637c5581a91745b141e2ff84760a82",
+          "selected_by": [
+            "lenient_macro"
+          ],
+          "condition": "normal",
+          "split": "test",
+          "selection_uses_test": false,
+          "status": "await_final_validation_selection"
+        },
+        {
+          "step": 35840,
+          "checkpoint": "step_035840.pt",
+          "writer_sha256": "ef67bedc5c64e57958effa497ed8d05b57bd0999a4424628323822bf8dfde0c0",
+          "selected_by": [
+            "original_rule"
+          ],
+          "condition": "normal",
+          "split": "test",
+          "selection_uses_test": false,
+          "status": "await_final_validation_selection"
+        }
+      ]
+    },
+    "X": {
+      "original_rule_selected": {
+        "step": 16384,
+        "writer_sha256": "921c403af5ce577dca1d52d494fadecdd01affa8ad2abecd9063bc66eff62115",
+        "summary_file": "validation/step_016384/summary.json",
+        "summary_sha256": "8ceddbd2e5fb8832254a508fc7d1d3c89f670a7004bc76c369c97afab80fa46a",
+        "metric": "original_selection_macro",
+        "score": 0.7383333333333333,
+        "checkpoint": "step_016384.pt"
+      },
+      "lenient_selected": {
+        "step": 24576,
+        "writer_sha256": "c8b83d900cb771284ebc0ee2f28609b53ef78fb4bbad5c15fd51eabdcf6d91a2",
+        "summary_file": "validation/step_024576/summary.json",
+        "summary_sha256": "d54616d164e48a115be25ec44f5007ed8df94a6bb2d1029fd999fe484457fd33",
+        "metric": "lenient_macro",
+        "score": 0.7366666666666666,
+        "checkpoint": "step_024576.pt"
+      },
+      "selections_differ": true,
+      "required_test_jobs": [
+        {
+          "step": 24576,
+          "checkpoint": "step_024576.pt",
+          "writer_sha256": "c8b83d900cb771284ebc0ee2f28609b53ef78fb4bbad5c15fd51eabdcf6d91a2",
+          "selected_by": [
+            "lenient_macro"
+          ],
+          "condition": "normal",
+          "split": "test",
+          "selection_uses_test": false,
+          "status": "await_final_validation_selection"
+        },
+        {
+          "step": 16384,
+          "checkpoint": "step_016384.pt",
+          "writer_sha256": "921c403af5ce577dca1d52d494fadecdd01affa8ad2abecd9063bc66eff62115",
+          "selected_by": [
+            "original_rule"
+          ],
+          "condition": "normal",
+          "split": "test",
+          "selection_uses_test": false,
+          "status": "await_final_validation_selection"
+        }
+      ]
+    }
+  },
+  "amendment": "docs\\validation\\v75_selection_amendment_20261114.json",
+  "amendment_sha256": "53e63f07ab14f4b3e6e8ee32c4dfe7c2ea8ff3de93b4059bee46b181fc155663",
+  "validation": {
+    "tests": 101,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "passed": 101
+  },
+  "junit_sha256": "15c2621dfc3bb01fae6a1ee5f5d7d37adaae28001331eaef11bdfbfc6dd03754",
+  "source_sha256": {
+    "src/looped_delta_ngram/memory_qa_scoring.py": "d19709167fc879f751b538788fd82d2576acac1e65697410a1f6128288fe79b0",
+    "src/looped_delta_ngram/train/qwen38/qa_evaluation.py": "d3fba686e8294928b86368bf3627f8f6c98668729712bd9cdb0952dc91d18cbb",
+    "scripts/rescore_v75_evaluation.py": "36d3fa239320fc730d8cefffa4d6f365952f710517345e13fa9e3eb2b2fabc70",
+    "scripts/eval_v75_posthoc.py": "bd1065c0f42faed6880f7b1825b73cb36b1fe2e38bc057e119878f57621ca4eb",
+    "scripts/evaluate_qwen38_memory_qa.py": "bf951c638cb56ec28d9d5e959cee95331c3bf926c2a7fa7332b4bfb3dbda9a92",
+    "tests/test_memory_qa_scoring.py": "1781b276a363b880d76d3ddc6ff557b63b7953c72730b110cc1f575380dc0c62",
+    "tests/test_v75_posthoc_evaluation.py": "c0117e76d9fc8854428769d87953fccdf349dbbfc50e2d571bdd6f9e017c5c5b",
+    "tests/test_qwen38_qa_evaluation.py": "3c63b8a2c8005d7d57b8fd938f66b8c358c875e2e755ac37a6c7cbee140474dc"
+  },
+  "limits": [
+    "The 8B runs are still training; choices are interim and no held-out test generation was executed.",
+    "The amendment followed validation review; it was not preregistered. Both old/new selected checkpoints must be tested after finalization if different.",
+    "Native 3.8 code consumes existing evidence; actual model generation, frozen native data and measured drift acceptance remain unexecuted.",
+    "Strict grammar rejects whitespace in Recall headers by historical design. The saved results match that code; this audit identifies a reporting/selection mismatch with answer-content quality, not numerical corruption."
+  ],
+  "training_source_modified": false,
+  "remote_files_modified": false,
+  "new_gpu_jobs_started": false
+}

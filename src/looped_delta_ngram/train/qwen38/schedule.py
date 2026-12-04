@@ -24,6 +24,19 @@ def _tokens(values, *, labels=False, allow_empty=False) -> tuple[int, ...]:
     return values
 
 
+def normalize_question_kind(value, *, allow_raw=False):
+    """Explicit observability metadata only; never derive it from token IDs."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("question_kind must be memory, unknown/absent, common or None")
+    value = "unknown" if value == "absent" else value
+    allowed = ("memory", "unknown", "common", "raw") if allow_raw else ("memory", "unknown", "common")
+    if value not in allowed:
+        raise ValueError("question_kind must explicitly identify a supported question category")
+    return value
+
+
 @dataclass(frozen=True)
 class WriteBlock:
     token_ids: tuple[int, ...]
@@ -38,10 +51,12 @@ class WriteBlock:
 class QueryBlock:
     input_ids: tuple[int, ...]
     labels: tuple[int, ...]
+    question_kind: str | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "input_ids", _tokens(self.input_ids))
         object.__setattr__(self, "labels", _tokens(self.labels, labels=True))
+        object.__setattr__(self, "question_kind", normalize_question_kind(self.question_kind, allow_raw=True))
         if len(self.input_ids) != len(self.labels) or self.labels[0] != -100:
             raise ValueError("causal labels must match input length and ignore position zero")
         if any(label != -100 and label != token for token, label in zip(self.input_ids, self.labels)):
@@ -100,14 +115,15 @@ class UpdatePlan:
 
 def make_qa_trajectory(trajectory_id: str, source_blocks: Sequence[Sequence[int]],
                        prompt_ids: Sequence[int], target_ids: Sequence[int], *,
-                       world_id: str | None = None) -> Trajectory:
+                       world_id: str | None = None, question_kind: str | None = None) -> Trajectory:
     """Preserve each source boundary and give this question its own owner state."""
     prompt, target = _tokens(prompt_ids), _tokens(target_ids)
     operations = []
     for source in source_blocks:
         source = _tokens(source)
         operations.extend(WriteBlock(source[start:start + 128]) for start in range(0, len(source), 128))
-    operations.append(QueryBlock(prompt + target, (-100,) * len(prompt) + target))
+    operations.append(QueryBlock(prompt + target, (-100,) * len(prompt) + target,
+                                 normalize_question_kind(question_kind)))
     return Trajectory(trajectory_id, tuple(operations), world_id)
 
 
@@ -132,7 +148,7 @@ def make_raw_trajectory(trajectory_id: str, token_ids: Sequence[int], *,
         current = tokens[start:start + 512]
         if start:
             prefix = tokens[max(0, start - prefix_tokens):start]
-            operations.append(QueryBlock(prefix + current, (-100,) * len(prefix) + current))
+            operations.append(QueryBlock(prefix + current, (-100,) * len(prefix) + current, "raw"))
         if start + len(current) < len(tokens):
             operations.extend(WriteBlock(current[offset:offset + 128])
                               for offset in range(0, len(current), 128))
@@ -254,7 +270,7 @@ def execute_update(plan: UpdatePlan, backend: TrainingBackend) -> UpdateResult:
     """
     waves = ready_waves(plan)
     torch = _torch_if_available()
-    if torch is not None and not torch.is_grad_enabled():
+    if torch is not None and not torch.is_grad_enabled() and not getattr(backend, "inference_only", False):
         raise ValueError("training execution requires gradients enabled")
     states = {item.id: backend.create_state(item.id) for item in plan.trajectories}
     targets = dict.fromkeys(states, 0)
@@ -391,6 +407,8 @@ def run_optimizer_update(plan: UpdatePlan, backend: TrainingBackend, optimizer, 
     """
     if not isinstance(plan, UpdatePlan):
         raise TypeError("run_optimizer_update accepts exactly one UpdatePlan")
+    if getattr(backend, "inference_only", False):
+        raise ValueError("an inference-only backend cannot run an optimizer update")
     torch = _torch_if_available()
     if torch is None:
         raise RuntimeError("run_optimizer_update requires torch")

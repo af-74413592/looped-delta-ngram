@@ -1,10 +1,13 @@
 # Frozen expert-code fallback for Qwen3.8
 
-This optional path implements the 2026-11-13 decision: one formal Qwen3.8
-training trajectory, with expert fallback enabled only after a positive 8B
-zero-shot experiment and a separate frozen native calibration. Implementing
-the path does not establish either result. No training is launched by these
-APIs. The selected writer remains fresh `compact_bypass`; the address path
+For the current V8 clean validation ablation, see the [native training guide](qwen38_training.md).
+
+For the historical V7.5 counterpart, the 2026-11-15 user decision retains expert fallback and enables it during
+the sole Qwen3.8 training trajectory. The main backend requires its provider;
+exact-only execution is an explicitly named control. Missing registered
+false-acceptance or drift limits do not block an unregistered execution, and
+never imply that an acceptance gate passed. No native calibration, H200 cost
+measurement or training has been performed by these APIs. The selected writer remains fresh `compact_bypass`; the address path
 adds no trainable parameters.
 
 ## Read and write contract
@@ -24,7 +27,9 @@ routing code. Pruning removes its address code; rebirth requires a new write.
 The latest code describes one occurrence, not all facts mixed into the row.
 
 The selected donor supplies its residual and existing occurrence candidates,
-with the current donor mask applied once and the existing slot/gamma reader.
+with the current donor mask applied once and the selected slot reader. The
+v6 formal configuration includes null and has no gamma; expert fallback does
+not bypass the null decision.
 Native fallback then projects the resulting residual against the **receiving**
 row's radius `c * norm(T0_receiver)`, before adding the receiving T0. It never
 copies donor T0. Exact reads are unchanged. Unigram keeps its existing
@@ -66,7 +71,7 @@ encoding this is the declared source template plus current block, with the
 existing source-history policy; it is not silently expanded to the entire
 document history. Query frames contain their supplied causal prefix. It does not reuse
 memory-conditioned hidden states or deep-layer caches. Source and query code
-forwards have no autograd graph. The subsequent donor read, masks, gamma,
+forwards have no autograd graph. The subsequent donor read, masks, slot/null routing,
 receiver projection and query loss retain their normal value gradients.
 The address argmax has no new STE; the existing learned slot routing still
 has its declared straight-through gradient. Budget pruning can change the
@@ -75,13 +80,16 @@ mathematically independent of writer parameters.
 
 ## Configuration and recovery
 
-Pass an explicitly calibrated provider through the optional `expert_provider`
-argument of `make_v75_backend`; its default is `None`. The config requires
-model, native calibration and positive 8B evidence identities, dimensions,
-top-k and a fixed integer minimum overlap. `L * k + 1` disables fallback and
+Pass a provider with bound `threshold_evidence` through `expert_provider`
+to `make_v75_backend`; `expert_mode="required"` is the default. A missing
+provider is an error. Exact-only controls explicitly use
+`expert_mode="disabled_control"` and cannot also pass a provider. The config
+binds the model, native threshold evidence and 8B evidence identities,
+dimensions, top-k and a fixed integer minimum overlap. `L * k + 1` disables fallback and
 retains exact reads. These fields are provenance requirements, not an
 automatic assessment of whether the scientific evidence is positive: the
-caller must supply the verified artifacts. Never use fabricated identifiers
+caller must supply the verified artifacts. The 8B evidence identifier binds
+the observed experiment and does not declare its historical proxy gate passed. Never use fabricated identifiers
 or unit-test fixtures as native calibration.
 
 The provider contract binds means and capture sites as well as the matching
@@ -119,9 +127,12 @@ set-overlap oracle, cache invalidation and direct/streaming forward counting.
 It embeds both CPU microbenchmark reports with cold and post-update rebuilds.
 The 84 published 8B reference files remain unchanged; GPU acceptance is still pending.
 
-Native enablement still requires the actual router paths/layouts, frozen
-means and threshold calibration, model identity/precision validation and
-8B quality evidence. Calibrate conditional on exact misses against the real
+Native execution still requires actual router paths/layouts, frozen means,
+bound threshold provenance and model identity/precision validation. The 8B
+experiment motivated retention as a candidate: memory improved 50 to 52 of
+208 with no lost correct answers, but its historical source-support proxy
+gate failed and drift was incomplete. A source-support proxy is not an answer
+error rate. Calibrate conditional on exact misses against the real
 active candidate distribution, using independent calibration/evaluation
 worlds; record false acceptance, correct acceptance, rejection, generation
 benefit and drift. A high closed-set top-1 alone does not satisfy this gate.
@@ -217,3 +228,36 @@ peaks and fallback/donor reuse. Also measure the registered long-stream row
 sizes and common-code stress case. Do not infer full-model cost from the CPU
 fixture or a warm lookup microbenchmark. Native enablement requires this
 measured budget; no native GPU timing has been recorded by this change.
+
+## Native threshold evidence and unregistered execution
+
+`expert_calibration.py` binds model, means, capture sites, dimensions and
+trigger identity to immutable threshold evidence. The conservative native DEV
+rule chooses one plus the maximum overlap of determinate unsupported reads;
+if no negative observation exists it uses L*k+1, reports that evidence gap
+and accepts no fallback. Each sample records its identifier, best overlap
+and supported/unsupported/unclear/no-candidate label. Coverage, unsupported
+acceptance among negatives and unsupported-source share among accepted reads
+have separate denominators. Zero observed unsupported acceptance on the
+calibration sample is not a population guarantee or semantic correctness.
+
+An explicitly declared native code-fraction rule is available for an
+unregistered exploratory run. It has no default fraction and does not copy
+269. Its provenance is never described as measured DEV calibration. Both
+rules leave registered scientific acceptance unregistered/not_assessed until
+real limits and measurements exist; invalid identities or changed means
+still fail validation. Threshold evidence and execution state enter provider
+and session contracts, so they cannot change silently across continuation.
+
+The user confirmed on 2026-11-15 that H200 hardware has not yet been rented.
+The actual native DEV calibration, paired H200 expert-off/on cycle timing,
+and expert-on representation drift are pending. The current single-process
+backend is not a complete four-H200 launcher.
+
+The [2026-11-15 enablement receipt](validation/qwen38_expert_training_review_20261115.json)
+records 65 targeted CPU tests passed, with no failures or skips. The
+[independent review](validation/qwen38_expert_training_independent_review_20261115.json)
+verified source/test identities and the scope above. Native model/DEV SHA
+fields are caller-supplied identities: the future loader must verify actual
+weight and data artifacts. These checks do not establish native DEV quality,
+H200 timing, representation drift or a distributed runtime.

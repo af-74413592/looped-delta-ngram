@@ -1,0 +1,18 @@
+{
+  "schema": "v75_posthoc_selection_amendment_v1",
+  "declared_at": "2026-11-14T13:59:00+08:00",
+  "declared_after_validation_review": true,
+  "selection_uses_test": false,
+  "rationale": "After inspecting validation curves and the R/X formatting asymmetry, the user requested that the main endpoint report memory questions separately and checkpoint selection use the same normally completed lenient answer parser in both arms. This is a post-validation-review amendment, not a preregistered rule.",
+  "headline_group": "memory",
+  "validation_group_counts": {"memory": 208, "unknown": 56, "common": 56},
+  "reported_scores": ["strict", "lenient"],
+  "new_selection_metric": "lenient_macro",
+  "macro_weighting": "equal weight across the ten frozen validation strata",
+  "termination": "normal EOS completion is required in both arms",
+  "eligibility_and_ties": "preserve original eligible/full-plan gate and earliest step on ties",
+  "counterfactual": "retain the exact historical macro_selection_accuracy selection, including the historical Hotpot official-EM exception; also report the new strict_macro separately",
+  "heldout_comparison": "once training and all validation are complete, evaluate both selected checkpoints on the same frozen test protocol if their steps differ; deduplicate if they are the same",
+  "running_training": "do not alter the frozen source, running process, original selection.json or best.pt",
+  "native_qwen38": "use a new memory-QA profile with this shared scoring policy and required drift acceptance before formal selection"
+}

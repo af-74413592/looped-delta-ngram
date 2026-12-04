@@ -20,10 +20,10 @@ from .native_capture import NativeBaseCollector, NativeBaseObservation
 from .state import ActiveRowBank
 
 
-def _owners(value: Tensor, *, device) -> None:
+def _owners(value: Tensor, *, device=None) -> None:
     if (not isinstance(value, Tensor) or value.layout != torch.strided
             or value.dtype != torch.long or value.ndim != 1 or not value.numel()
-            or value.device != device or bool((value < 0).any())):
+            or (device is not None and value.device != device) or bool((value < 0).any())):
         raise ValueError("owner_ids must be nonempty nonnegative int64 [lanes] on the bank device")
 
 
@@ -41,6 +41,17 @@ class NativeReadBatch:
     local_owner_ids: Tensor
     owner_keys: Tensor
     owner_ids: Tensor
+
+    @classmethod
+    def base_only(cls, owner_ids: Tensor) -> NativeReadBatch:
+        """Use the adapter's T0-only protocol while a bound split reader supplies the delta."""
+        _owners(owner_ids)
+        keys, local = torch.unique(owner_ids, sorted=True, return_inverse=True)
+        return cls(None, local, keys, owner_ids.detach().clone())
+
+    @property
+    def adapter_mode(self):
+        return "evidence" if self.state is None else "query"
 
 
 def build_native_read_batch(bank: ActiveRowBank, masks: Tensor, owner_ids: Tensor,
@@ -181,7 +192,8 @@ class NativeSourceEncoder:
 
     def encode(self, model_call: Callable[[], Any], *, input_ids: Tensor,
                valid_mask: Tensor, write_mask: Tensor, owner_ids: Tensor,
-               bank: ActiveRowBank, masks: Tensor) -> NativeSourceObservation:
+               bank: ActiveRowBank, masks: Tensor, base_only: bool = False) -> NativeSourceObservation:
+        """Use base_only when model_call supplies the native delta through its own split reader."""
         if self._running:
             raise RuntimeError("nested or concurrent source encoding is unsupported")
         if not callable(model_call):
@@ -241,13 +253,13 @@ class NativeSourceEncoder:
         handle = None
         try:
             with torch.no_grad():
-                binding = build_native_read_batch(bank, masks, owner_ids,
-                    self.adapter.layout, detach=True)
+                binding = (NativeReadBatch.base_only(owner_ids) if base_only else
+                           build_native_read_batch(bank, masks, owner_ids, self.adapter.layout, detach=True))
                 with NativeBaseCollector(self.adapter) as collector:
                     handle = self.output_layer.register_forward_pre_hook(before_head, with_kwargs=True)
                     _, base = collector.run_native(lambda: self.adapter.run_native(
                         until_head, input_ids=input_ids, valid_mask=valid_mask,
-                        owner_ids=binding.local_owner_ids, mode="query", state=binding.state),
+                        owner_ids=binding.local_owner_ids, mode=binding.adapter_mode, state=binding.state),
                         write_mask=write_mask)
                 if len(observed) != 1:
                     raise RuntimeError("source encoding did not capture the head input exactly once")

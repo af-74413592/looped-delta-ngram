@@ -2,19 +2,81 @@
 
 This work belongs to **looped-delta-ngram**, on `master`. The original
 `delta-ngram` repository is a pinned reference implementation for the native
-backbone interface. The running 8B V7.5 experiment is separate.
+backbone interface.
 
-The main method now follows the explicit
-[V7.5 correspondence contract](qwen38_v75_correspondence.md): four source
-features, first-input-then-output successors, K=2/code-64/gamma and fixed
-framing. Persistent numerical memory with update-boundary TBPTT and kappa=1024
-is the new 3.8 extension. Generic components and historical fixture recipes
-below remain available, but the three-feature or mixed-only path is not the
-selected counterpart. Target hidden widths are native 256 and unigram 128,
-with a shared zero-initialized scalar E/U-next bypass before the unigram target
-cap. Add-ons are initialized from scratch; Paper 2 D1 is not imported. Explicit
-`compact` and `wide` controls remain available. The main method requires a calibrated native
-post-write state cap and uses only a target cap for zero-base unigram EMA.
+## Qwen3.8-Flash-Next V8 clean
+
+Use `V8CleanQwen38Addons` and `make_v8_clean_backend` from
+[`train.qwen38.v8_clean`](../src/looped_delta_ngram/train/qwen38/v8_clean.py).
+The 16 native heads retain the model's physical bigram/trigram addresses.
+Within each source block, all events at the same owner and row contribute one mean target.
+Each native row takes a fixed 0.02 step towards that target, followed by the
+calibrated projection about its frozen base. Each unigram takes a 1/n step,
+where n counts blocks writing that row. Both writers use the detached next
+input embedding. A block boundary or masked successor contributes zero.
+The unigram target also has the compact scalar embedding bypass.
+
+Budget scores use one observation per block that writes a given owner and row.
+Let `s_n` be the mean of that block's event scores and `n` the row's write-block
+count including this block. The first write sets `z_1 = s_1`. Subsequent writes
+set `z_n = (1 - w_n) * z_(n-1) + w_n * s_n`. Unigram uses `w_n = 1/n`.
+Native uses the bias-corrected weight `w_n = 0.02 / (1 - 0.98**n)`, evaluated
+with `-expm1(n * log(0.98))` in the denominator. The score of each earlier
+native block therefore has weight proportional to `0.98**age`, where age counts
+later blocks that wrote this row. An untouched row keeps its score.
+Pruning a zero-mask row removes its score and write count, so the next write
+starts at `n = 1`. Both banks retain the gradient through earlier block scores.
+The historical `v75_slots` and `mixed` readouts keep the latest writing block's mean score.
+
+Source encoding, QA and continuation use the same budget mask and single
+value per row. Native PLE reads the base plus the masked delta with split
+FP32 delta projection. The unigram bank adds its masked zero-base value.
+On both source and query forwards, the reference adapter runs in its
+`evidence` mode with `state=None` to capture T0 and physical addresses.
+The split reader gathers the native residual from the bound main-card
+snapshot, including during expert-enabled queries. Use the same split reader
+with empty memory for the zero point in drift measurements.
+The training policy uses kappa 1024. Provide budget and cap values calibrated
+on the native model. The add-ons contain the native source pools and writers.
+
+```python
+from looped_delta_ngram.train.qwen38.online import OnlinePolicy
+from looped_delta_ngram.train.qwen38.model_binding import discover_qwen38_modules
+from looped_delta_ngram.train.qwen38.v8_clean import V8CleanQwen38Addons, make_v8_clean_backend
+
+language_model, _, _ = discover_qwen38_modules(frozen_model)
+device = language_model.embedding.word_embeddings.weight.device
+addons = V8CleanQwen38Addons(features, vocab_size=vocab_size, accumulation="float32").to(device=device)
+policy = OnlinePolicy(prior_sha256, populations, readout="v8_clean", state_caps=calibrated_state_caps)
+backend = make_v8_clean_backend(
+    addons, frozen_model, adapter, attention_capture=capture, tokenizer=tokenizer,
+    policy=policy, prior_probabilities=priors, prior_contract_sha256=prior_sha256,
+    caps_provider=calibrated_target_caps,
+)
+```
+
+Pass `policy=policy` to `TrainingSession` or `LongStreamTrainingSession` and record the frozen model, tokenizer
+and unigram cap calibration identities in its manifest. For validation, load the
+clean checkpoint, call `addons.eval()`, construct the backend with
+`inference_only=True`, and run the full validation episode inside `with torch.no_grad()`.
+To measure borrowing, also supply `expert_provider`
+bound to native router-logit means and native DEV threshold evidence. Source
+encoding always reads exact rows. During writes, the latest source code is
+registered on each active row for later QA and continuation queries. Only
+those queries may borrow on an exact miss. Wrap the expert-enabled queries
+in `with backend.read_scope.observe_expert_reads(callback)` to receive one
+`ExpertReadEvent` per eligible address. For each bank, the borrowing rate
+is `borrowed / (borrowed + miss)`. Compare each
+borrowed row against independent support labels to measure incorrect borrowing.
+Measure quality and drift in each validation mode. CPU fixtures exercise the loaded-model
+binding, optimizer update and checkpoint continuation. Full-model calibration,
+quality, drift and throughput require the native model.
+
+## Historical V7.5 counterpart
+
+The [V7.5 contract](qwen38_v75_correspondence.md) and its explicit
+`make_v75_backend` entry reproduce the previous multi-slot experiments and
+their checkpoints. The implementation history below refers to those runs.
 
 The Paper 2 reference code supplies a reusable native adapter; the mcore
 calling convention was taken from the reviewed cached
@@ -75,7 +137,7 @@ The original adjoint tests use toy masks, codes and occurrence tensors. The
 integrated writer/state tests now produce scores and differentiable masks and
 carry their gradients through queries. Native bridge tests use the optional
 reference adapter/state classes. Native occurrence-slot retrieval is now
-connected; MoE expert-code extraction remains absent. Local continuation covers the frozen tokenized
+connected; frozen MoE router-code extraction is implemented, with real-model capture sites and native calibration still pending. Local continuation covers the frozen tokenized
 cursor and complete module/optimizer/CPU-RNG boundary through the actual
 writer/EMA/budget components. It does not establish full-model or per-rank
 native runtime continuation, concrete data preparation, or CUDA RNG parity.
@@ -150,7 +212,7 @@ parameter/row census and synthetic million-address checks are described in
 [the scaling contract](qwen38_v75_correspondence.md#scaling-changes-and-measured-boundaries).
 Earlier receipts retain their historical source identities and results.
 
-The current fresh compact-bypass revision passed **1893 tests, 1 skipped**
+The earlier fresh compact-bypass revision passed **1893 tests, 1 skipped**
 in the complete offline CPU suite. The skip is the optional unavailable local
 Qwen tokenizer. The [compact-bypass receipt](validation/qwen38_compact_bypass_review.json)
 records zero-scalar parity, trainable scalar and MLP gradients, shared capped
@@ -160,6 +222,14 @@ All 84 frozen V7.5 source hashes still match. This is CPU component and
 tiny-backbone integration evidence; no full-model GPU training was started.
 
 ## Training semantics that must remain explicit
+
+The [v6 null-readout review](validation/qwen38_v6_null_readout_review.json)
+records 564 distinct passing targeted CPU tests for the current method,
+including native-shaped integration, metadata-only null statistics, source
+read preservation, exact resume and budget-boundary checks. The separate
+[QA postprocessing review](validation/memory_qa_policy_review_20261114.json)
+records 101 tests and the 27,520-row V7.5 scoring audit. Neither is a completed
+full-model trial or formal training run.
 
 ### Logical update and causal boundaries
 
@@ -486,8 +556,8 @@ and learned gates remain FP32. `accumulation="native"` casts the branch before
 the final add, while `"float32"` adds in FP32 and casts back to the native output
 dtype. Outer autocast does not silently replace this declared branch precision.
 The generic configurations differ in capacity, computation and arithmetic.
-The V7.5 counterpart explicitly selects broadcast with fixed unit fusion
-gates, plus the separate learned gamma readout; full-model empty-memory
+The v6 counterpart explicitly selects broadcast with fixed unit fusion
+gates and gamma-free slot/null routing; full-model empty-memory
 identity still requires measurement.
 
 `ScopedUnigramFusion` installs a temporary hook after the reference adapter's
@@ -564,6 +634,45 @@ The caller also supplies a nonempty model/runtime/recipe manifest; the session
 adds dataset, stream, backward, clipping, topology and CUDA-RNG identities.
 Construction requires a fresh stream; resume uses the complete checkpoint.
 
+The trial and formal run use the same unified numeric log contract below.
+`StepSummary.memory_diagnostics` replaces the earlier separate parameter/null
+log fields. `dataclasses.asdict(summary)` serializes it once. The old
+`writer_parameter_diagnostics` and `null_routing_statistics` attributes remain
+read-only compatibility views, not additional serialized fields. These
+observations define no acceptance thresholds, automatic stops or training
+decisions. They do not change the checkpoint method or training recipe.
+
+| Observation | Scope and definition |
+| --- | --- |
+| Budget scores | `budget_scores`: every source block, owner and budget population; mean, population standard deviation (`correction=0`), minimum and maximum of raw z entering the actual solve. Includes retained old rows and new row-averaged scores before pruning. This is z, not shifted z-prime, raw per-event scores or surviving-only scores. |
+| Native write scale | `native_write`: median, linear-interpolated p95 and maximum of the same-address/block mean complete target minus T0, divided by `c * norm(T0)`, before EMA/projection. Split by updated row count 1 and >=2. Counts are row write-block counts; pruning and recreation starts at 1. Zero-radius samples are counted separately and never divided by an epsilon. |
+| State projection | `projection`: native/unigram, mixed/occurrence separately; strict pre-projection `norm > radius` numerator and update denominator. The occurrence denominator counts each new aggregate once, not both stored slots. Unigram's disabled state cap records zero triggers for actual writes; its smooth target cap is a different operation. |
+| Four-slot routing | `routing[bank]`: mixed/old/new/null counts and ratios, overall and by selected address write count 1, 2-5 and >5. Count 0 has its own bucket. Expert fallback uses the donor address's count. Null also has explicit memory/unknown/common question groups, plus raw/unclassified groups. |
+| Read contribution | `routing[bank]["read_contribution"]`: median and p95 of every valid query read's norm of the selected masked residual. Includes null/miss zeros and existing native receiver-cap effects after expert fallback, before frozen native projection or unigram fusion. No T0 and no second mask multiplication. Native counts each 160-wide head separately; unigram counts each 2560-wide row. |
+| Parameters | `parameters`: native/unigram successor-projection full-weight L2/Frobenius norms, signed `unigram_direct_g`, and native/unigram b_null. Unavailable paths are omitted. |
+
+All rates and quantiles pool the actual observations within one successful
+optimizer update; they do not average block-level quantiles. Budget score
+summaries retain each block separately. Statistics retain no autograd graph
+or GPU tensors. Empty groups keep numeric counts and omit undefined derived
+statistics in the serialized log. Valid address-masked query positions include
+prompt and teacher-forced target-prefix positions. Sources, padding and
+backward replay are excluded from routing/contribution observations. Each
+update has a fresh accumulator, including persistent-memory TBPTT sessions;
+TBPTT still preserves the underlying row write counts. Failed updates return
+no successful summary.
+
+`session.initial_diagnostics` is a frozen construction-time parameter snapshot
+for the startup record. Parameters in each StepSummary are post-update.
+`writer_parameter_diagnostics(addons)` remains available for an explicit
+parameter snapshot, including after restoring a checkpoint. Set
+`TokenizedQA.question_kind` or the retention/query equivalent explicitly to
+memory, unknown (absent is normalized), or common. These annotations only
+group observations; they never enter routing or prediction. Instrumentation
+being available does not imply that a full-model trial has been run.
+The [unified-log validation receipt](validation/qwen38_unified_logs_review_20261114.json)
+records regression coverage and the precise collection contract.
+
 The following composition assumes the caller has already bound the model,
 optimizer, immutable token records and every required native callback. It is
 an API sketch, not a model-loading entrypoint or a selected training recipe:
@@ -583,7 +692,9 @@ session = TrainingSession(
     backward_mode="streaming", query_batch_size=1,
     clip_norm=declared_clip_norm, include_cuda_rng=False,
 )
+# Startup numeric record: session.initial_diagnostics
 summary = session.step()
+# Per-update record: dataclasses.asdict(summary)["memory_diagnostics"]
 session.save("checkpoints/update-1.pt")  # The destination must be new.
 # A new session with matching bindings starts with a fresh stream, then:
 # resumed_session.restore("checkpoints/update-1.pt")
@@ -765,6 +876,13 @@ predeclare the comparison rule before judging the new schedule; investigate
 systematic shifts even when individual differences resemble the old noise.
 
 ### Evaluation and measured cost
+
+The memory-QA endpoint now uses the [shared reporting and selection policy](memory_qa_evaluation_policy.md):
+memory questions are the headline, unknown/common are separate, and all groups
+show strict and completed lenient scores. `MemoryQAEvaluationQueue` selects
+only the ten-stratum `lenient_macro` from frozen per-question raw evidence;
+it retains checkpoint identities, the first-result rule and required drift
+acceptance. The offline worker does not implement native generation.
 
 The evaluation queue is bound persistently to one training-contract SHA256.
 A changed contract must use a new queue. Publish only a fully saved checkpoint;
@@ -952,6 +1070,11 @@ stable nonsaturated set A, with fully open set U, q is reconstructed as
 `(sum_A(p*z_prime) + T*(sum_U(p)-B)) / sum_A(p*p)` inside the score graph.
 Gradients therefore pass through the current q; the warm cache is neither a
 learned parameter nor a frozen multiplier. It need not increase with N.
+In the cold locator, an empty active set accepts its saturated mass only when
+`abs(mass - B) <= 32 * eps64 * max(1, B)`; larger residuals still fail.
+A one-sided empty/full plateau retains the finite q that established its
+classification. The finite two-sided midpoint and all nondegenerate solution
+and gradient calculations remain unchanged.
 Diagnostics report search iterations, fallback and rounding deficit, not a
 measured speedup. The controller requires an explicit B and a declared budget
 population; it does not silently choose B=10 or shared versus per-bank budgets.
@@ -978,7 +1101,8 @@ With a pretrained base, the intended read algebra remains
 
 \[
 T_{\rm source}=T^0+m\Delta,\qquad
-T_{\rm query}=T^0+\gamma m\Delta_{\rm selected}.
+T_{\rm query}=T^0+m\Delta_{\rm selected},\qquad
+\Delta_{\rm null}=0.
 \]
 
 Do not multiply the frozen base by m, or repeatedly store `m*Delta` back into
@@ -986,7 +1110,8 @@ the raw row. Recompute after every committed source block through the same
 controller; queries and generation do not update the exposure ledger by
 themselves. No separate hardening rule is enabled. The native bridge exports
 the integrated masks for native source/query reads. The V7.5 counterpart now
-selects broadcast unigram fusion with unit fusion gates and contextual gamma;
+selects broadcast unigram fusion with unit fusion gates and contextual
+four-way slot/null routing, with no rho_a or tau;
 complete generation, cache behavior, native precision/empty-identity checks
 and full-model acceptance remain unfinished.
 Independent streams own independent controllers. An immutable
@@ -1000,20 +1125,24 @@ forward and potentially different budget binding even for short streams. It
 must not replace default inference or select the training checkpoint. See the
 [separate 8B diagnostic](v75_kappa_diagnostic.md).
 
-Expert-code soft reads remain disabled in this training implementation. The
-future interface must bind model/tokenizer/code/threshold identities, use only
+The main training backend now requires expert fallback under the 2026-11-15
+user decision; exact-only runs are explicit disabled controls. The
+interface binds model/code/threshold identities, uses only
 the current world's live candidates, and distinguish an **online-memory miss**
 from the always-available native T0 lookup. The dense-model MLP-neuron code used
 in earlier probes is not automatically a MoE router-expert code. Layer count,
 code width, static-code construction, drift threshold and extra inference work
-must be established on 3.8 rather than copied from 8B. These items are tracked
-without changing the training objective or enabling unvalidated soft reads.
+must be established on 3.8 rather than copied from 8B. Explicit unregistered
+execution is allowed while scientific limits are absent; missing evidence
+never produces a passed gate. Native measurement is still pending.
 
 ### Drift measurement and hard acceptance
 
 The primary metrics follow **Paper 2's Qwen3.8 representation drift** protocol.
-For this implementation they are preregistered **hard upper-bound acceptance
-criteria**, evaluated before benefit assessment. The
+When numerical bounds have been registered, they are **hard upper-bound
+acceptance criteria**, evaluated before an accepted benefit claim. The
+2026-11-15 user direction permits execution without those numbers; such
+measurements remain unregistered/not_assessed rather than passed. The
 [`drift` module](../src/looped_delta_ngram/train/qwen38/drift.py) now implements
 scoped module capture, frozen references, the measurements and the gate. Actual
 full-model hook bindings, concrete probe/token artifacts, numerical thresholds
@@ -1128,7 +1257,8 @@ The later [compact-storage/search review](validation/qwen38_expert_efficiency_re
 records 1968 offline tests passed. It adds uint16 code storage, validated old
 checkpoint conversion, exact grouped inverted lookup and scoped cost probes.
 Its CPU timings include cold and post-write rebuilds; paired real-model
-expert-off/on timing remains required before enabling the path for training.
+expert-off/on timing remains a pending native pretraining measurement; the
+training recipe already includes the path by user decision.
 
 The table separates implemented training components from remaining native
 runtime, recipe and evidence requirements. Component gaps have closed; a
@@ -1138,11 +1268,11 @@ complete model/data launcher and formal evaluation are still unfinished.
 | --- | --- | --- |
 | 1. Qwen3.8 writer | Main V7.5 counterpart fixes H/R4/p_forward/p_backward, head embeddings and E/U-next; fresh target hidden widths 256/128 plus zero-initialized unigram scalar bypass, native state cap and unigram target cap | Produce native attention calibration and cap values; load actual weights/data and validate the full-model path. Native complete-row EMA and physical collisions remain declared adaptations. |
 | 2. Training budget m and caps | Connected EMA/exposure/budget/mask/pruning chain; array-based physical-bucket DF priors, cached p0, leveled exposure counts and typed boundary snapshots | Run the real frozen corpus through the actual model to build and verify the prior artifact; select B, bank allocation, smoothing and cap values, then validate full-stream feasibility and behavior. Tiny fixture frequencies are not the real corpus prior. |
-| 3. Unigram readout and fusion | Main counterpart uses K=2 occurrences, code-64 routing and gamma in both banks; zero-base unigram broadcast with unit fusion gates after native PLE convolution; source mixed reads and query contextual reads are wired | Validate the native mean-stream query representation, accumulation precision, full-model empty identity and learning. Generic alternative fusion modules remain available but are not the selected V7.5 counterpart. |
+| 3. Unigram readout and fusion | Main counterpart uses K=2 occurrences, code-64 routing plus one learned null logit per bank; no gamma parameters; zero-base unigram broadcast with unit fusion gates after native PLE convolution; source mixed reads and query contextual reads are wired | Validate the native mean-stream query representation, null-use traces, accumulation precision, full-model empty identity and learning. Generic alternative fusion modules remain available but are not the selected counterpart. |
 | 4. Real native forward and multiple GPUs | Single-process backend plus audited public-mcore `Qwen38ModelBinding` for an already loaded frozen eval model; exact layer-number-2 PLE binding, one label shift, native token CE and bounded reader backward; combined CPU stack test | Implement actual weights/runtime loading and acceptance on the real checkpoint; add EP/TP/PP/CP/SP schedules, dummy collectives, global denominator and gradient SUM. Recompute/packing/CUDA graphs are unsupported. Validate native precision and measure H200 memory/throughput. |
 | 5. Data stream and checkpoint/resume | Four-QA/one-raw flow; within-update retention and explicit cross-update long-stream windows. LongStreamTrainingSession keeps numerical memory and kappa clocks, cuts old graphs, and atomically saves the complete boundary state | Freeze actual native tokenizer/data/splits, long-task content and intermediate/old-task query curriculum. Prove full-model/CUDA continuation and add required per-rank/scheduler/scaler/cache state. Mid-window graphs are not checkpointed. |
-| 6. Inference-time m | Same integrated per-block score/budget/state chain; native T0 retained, K=2/code-64/gamma contextual reads and the selected broadcast unigram path support scoped loaded-model forwards | Validate real-model precision and empty identity, complete generation/cache integration, bind actual priors and evaluate the frozen native inference protocol. |
-| 7. Qwen3.8 expert codes | Optional frozen router-code branch; exact-first same-owner/head active-row fallback; donor value gradients, receiver-native cap and boundary index recovery. [Contract and limits](qwen38_expert_codes.md). Disabled by default | Bind and validate actual router-logit sites/means and native identity; obtain positive 8B zero-shot evidence, freeze native thresholds and measure benefit, false acceptance, drift and overhead. No native quality result or generation-cache implementation is implied. |
+| 6. Inference-time m | Same integrated per-block score/budget/state chain; native T0 retained, K=2/code-64 plus null contextual reads and the selected broadcast unigram path support scoped loaded-model forwards; b_null=-inf disables null for inference | Validate real-model precision and empty identity, complete generation/cache integration, bind actual priors and evaluate the frozen native inference protocol. |
+| 7. Qwen3.8 expert codes | Required frozen router-code branch in the main backend; exact-first same-owner/head active-row fallback; donor value gradients, receiver-native cap and boundary index recovery. [Contract and limits](qwen38_expert_codes.md). Explicit exact-only control available | Bind and validate actual router-logit sites/means and native identity; retain observed 8B evidence and freeze native thresholds and measure benefit, false acceptance, drift and overhead. No native quality result or generation-cache implementation is implied. |
 | 8. Concrete evaluation suite | Immutable handoff, repeat records and persistent required-drift selection with protocol/report revalidation | Freeze real data/condition/metric/decoding manifests and implement the full native executor, including retention, natural-text behavior, expert-code controls and noise repeats. Formal 3.8 queues must enable require_drift; validate the complete measurement-to-selection path. |
 | 9. Drift detection | Explicit 49-location capture, fixed references, pooled relative RMS, immutable bound manifests and fail-closed benefit/selection gate | Bind actual native hook sites and frozen probes/tokenization/reference/threshold artifacts; run all registered measurements and repeats. Define any separately selected runtime response. KL/argmax/NLL remain supplementary. |
 
@@ -1158,8 +1288,31 @@ Shared-prefix reuse remains optional performance work. Bounded reader backward
 is implemented, with native numerical and full-update resource measurements
 still required. The complete training launcher depends on the remaining parts
 of items 1-5 and a native validation subset from item 8; formal claims also
-require the actual drift protocol measurements. Record expert-code reads as
-disabled unless the calibrated optional provider is explicitly bound, and distinguish the implemented masks, native bridge and candidate
+require the actual drift protocol measurements. Record expert-code reads and their actual threshold provenance from the
+required provider contract; exact-only controls must be explicitly declared, and distinguish the implemented masks, native bridge and candidate
 unigram fusion from unvalidated formal fusion and unfinished generation. The new branch has not inherited
 old PLE precision acceptance by sharing a vector width. CPU preparation
 remains component-level evidence.
+
+### 2026-11-15 execution decision
+
+Expert codes are included during training. `make_v75_backend` defaults to
+`expert_mode="required"`; `disabled_control` is explicit and rejects a provider.
+Threshold evidence binds native model/means/sites/trigger and records whether
+it came from measured DEV or an explicit unregistered native code-fraction
+rule. Neither mode invents a registered FPR/drift limit. The conservative DEV
+rule, its coverage and failure cases are described in the
+[expert-code contract](qwen38_expert_codes.md#native-threshold-evidence-and-unregistered-execution).
+Provider/session identity rejects changed provenance on continuation.
+
+H200 hardware is not yet rented, as confirmed by the user. Actual native DEV,
+expert-on drift and paired runtime costs remain pending, as does the complete
+four-GPU training launcher. CPU component tests are not these measurements.
+
+The [2026-11-15 enablement receipt](validation/qwen38_expert_training_review_20261115.json)
+records 65 targeted CPU tests passed, with no failures or skips. The
+[independent review](validation/qwen38_expert_training_independent_review_20261115.json)
+verified source/test identities and the scope above. Native model/DEV SHA
+fields are caller-supplied identities: the future loader must verify actual
+weight and data artifacts. These checks do not establish native DEV quality,
+H200 timing, representation drift or a distributed runtime.

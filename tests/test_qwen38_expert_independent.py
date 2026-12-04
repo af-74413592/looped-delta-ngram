@@ -12,7 +12,7 @@ from looped_delta_ngram.train.qwen38.expert_code import (
 )
 from looped_delta_ngram.train.qwen38.online import BudgetPopulation, OnlineReadView
 from looped_delta_ngram.train.qwen38.long_stream import restore_trajectory_state, trajectory_state_dict
-from looped_delta_ngram.train.qwen38.retrieval import RetrievalState, V75ReadoutGate
+from looped_delta_ngram.train.qwen38.retrieval import RetrievalState, V75ReadoutGate, V75NullReadout
 from looped_delta_ngram.train.qwen38.state import ActiveRowBank, COMPLETE_ROW_EMA, StateCapConfig
 from test_qwen38_model_binding import make_frame
 from looped_delta_ngram.train.qwen38.v75 import make_v75_backend
@@ -29,6 +29,28 @@ def one_cpu_thread():
 
 def config(**kwargs):
     return ExpertCodeConfig(2, 8, 2, 1, "a" * 64, "b" * 64, "c" * 64, **kwargs)
+
+
+def calibrated_provider(cfg, sites, means):
+    """Synthetic CPU evidence only; not a real Qwen3.8 calibration."""
+    import hashlib
+    from looped_delta_ngram.train.qwen38.expert_calibration import (
+        ExpertThresholdEvidence, NativeDevExpertObservation, expert_address_identity,
+    )
+    address = expert_address_identity(model_identity_sha256=cfg.model_identity_sha256,
+        layers=cfg.layers, units=cfg.units, top_k=cfg.top_k,
+        means_sha256=hashlib.sha256(means.float().cpu().contiguous().numpy().tobytes()).hexdigest(),
+        router_sites=sites, only_after_exact_hit=cfg.only_after_exact_hit)
+    if cfg.min_overlap == 0:
+        evidence = ExpertThresholdEvidence(address, cfg.layers * cfg.top_k,
+            "native_code_fraction_unregistered", "CPU fixture execution", overlap_fraction=0.)
+    else:
+        evidence = ExpertThresholdEvidence(address, cfg.layers * cfg.top_k,
+            "native_dev_zero_observed_unsupported", "CPU fixture execution", "d" * 64,
+            "synthetic donor source-support labels", (NativeDevExpertObservation(
+                "negative-0", cfg.min_overlap - 1, "unsupported"),))
+    actual = replace(cfg, calibration_sha256=evidence.identity_sha256)
+    return FrozenRouterCodeProvider(actual, sites, means, threshold_evidence=evidence)
 
 
 def layout(width=4):
@@ -93,7 +115,8 @@ def test_latest_source_event_survives_prune_and_missing_rebirth_code_is_rejected
 
 @pytest.mark.parametrize("occurrence", [False, True])
 @pytest.mark.parametrize("mask_value", [.25, .025])
-def test_receiver_cap_bounds_final_read_preserving_the_projection_gradient(occurrence, mask_value):
+@pytest.mark.parametrize("router", [V75ReadoutGate, V75NullReadout])
+def test_receiver_cap_bounds_final_read_preserving_the_projection_gradient(occurrence, mask_value, router):
     code = [[0, 1], [0, 1]]
     delta = torch.zeros(1, 160)
     delta[0, :2] = torch.tensor([3., 4.])
@@ -105,8 +128,10 @@ def test_receiver_cap_bounds_final_read_preserving_the_projection_gradient(occur
             torch.ones(1, 64), block_indices={0: 1}, mode=COMPLETE_ROW_EMA, alpha=.99)
         view = replace(view, native_rows=replace(view.native_rows, counts=torch.tensor([2])),
                        native_retrieval=retrieval)
-    gate = V75ReadoutGate(2, hidden_size=2)
-    gate.force_open, gate.force_mixed = True, not occurrence
+    gate = router(2, hidden_size=2)
+    gate.force_mixed = not occurrence
+    if isinstance(gate, V75ReadoutGate):
+        gate.force_open = True
     if occurrence:
         with torch.no_grad():
             gate.bias_mixed.fill_(-100.)
@@ -125,6 +150,24 @@ def test_receiver_cap_bounds_final_read_preserving_the_projection_gradient(occur
     torch.testing.assert_close(delta.grad[0, :2], expected_gradient, atol=2e-8, rtol=2e-6)
     torch.testing.assert_close(mask.grad, torch.tensor([0. if mask_value == .25 else 3.]), atol=1e-7, rtol=2e-6)
     assert receiver.grad is None
+
+
+def test_expert_donor_null_read_stays_zero_after_receiver_cap():
+    code = [[0, 1], [0, 1]]
+    view, index = native_view([0], [1], [code], masks=torch.tensor([.25]))
+    owners, requested = torch.tensor([0]), torch.tensor([2])
+    selected, fallback = select_expert_rows(index, "native", view, owners, requested,
+        torch.tensor([code]), layout=layout())
+    assert selected.tolist() == [1] and fallback.tolist() == [True]
+    gate = V75NullReadout(2, hidden_size=2)
+    with torch.no_grad():
+        gate.b_null.fill_(100.)
+    actual = expert_contextual_read(index, "native", view, owners, requested, torch.ones(1, 2), gate,
+        torch.tensor([code]), layout=layout(), receiver_base=torch.ones(1, 160),
+        native_state_cap=StateCapConfig("native_relative", .1))
+    assert actual.count_nonzero() == 0
+    assert actual.requires_grad
+    assert view.native_masks.item() == .25
 
 
 def test_disabled_endpoint_keeps_exact_contextual_output_bitwise():
@@ -236,7 +279,7 @@ def test_backend_indexes_only_written_body_and_rejects_incomplete_or_changed_ide
     model, handles, _, sites = audit_model()
     try:
         with bound_stack(model=model) as (_, addons, adapter, old_backend, capture):
-            provider = FrozenRouterCodeProvider(config(), sites, torch.zeros(2, 8))
+            provider = calibrated_provider(config(), sites, torch.zeros(2, 8))
             policy = replace(old_backend.policy,
                 populations=(BudgetPopulation("shared", ("native", "unigram"), 100.),))
             backend = make_v75_backend(addons, model, adapter, attention_capture=capture,

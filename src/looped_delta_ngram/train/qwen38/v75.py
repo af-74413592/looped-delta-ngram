@@ -1,4 +1,4 @@
-"""An explicit V7.5-method counterpart for the native Qwen3.8 model.
+"""Historical two-slot V7.5 implementation for archived Qwen3.8 experiments.
 
 This is not an 8B checkpoint conversion. Hidden/table widths, native T0 and
 physical addressing belong to Qwen3.8; calibration and corpus artifacts must
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import json
+import warnings
 
 import torch
 from torch import nn
@@ -16,7 +17,7 @@ from torch import nn
 from .backend import SourceFraming
 from .fusion import UnigramFusionConfig, UnigramResidualFusion
 from .online import OnlinePolicy
-from .retrieval import V75ReadoutGate
+from .retrieval import V75NullReadout
 from .source_observer import FrozenSuccessorLookup, V75SourceObserver
 from .successor import SuccessorConfig
 from .writer import BankWriterConfig, TwoBankWriter
@@ -72,10 +73,10 @@ class V75Qwen38Addons(nn.Module):
                 unigram_head_dim=32, vocab_size=vocab_size,
                 native=native_cfg, unigram=unigram_cfg,
                 successor=SuccessorConfig("v75_hidden", unigram_direct_bypass=direct_bypass))
-        self.native_readout = V75ReadoutGate(4 * 2560 + 32, 2560, code_dim=64, seed=seed)
-        self.unigram_readout = V75ReadoutGate(4 * 2560 + 32, 2560, code_dim=64, seed=seed)
-        # Gamma is the learned read gate. The model-specific broadcast itself
-        # adds no second trainable gate or narrow read projection.
+        self.native_readout = V75NullReadout(4 * 2560 + 32, 2560, code_dim=64, seed=seed)
+        self.unigram_readout = V75NullReadout(4 * 2560 + 32, 2560, code_dim=64, seed=seed)
+        # Null selection suppresses a read; the selected value has no gamma.
+        # The model-specific broadcast adds no trainable gate or projection.
         self.fusion = UnigramResidualFusion(UnigramFusionConfig(
             "broadcast", "fixed", (1., 1., 1., 1.), None, accumulation))
 
@@ -84,11 +85,16 @@ class V75Qwen38Addons(nn.Module):
         # Features precede writer in module traversal; reject an old writer
         # before even those caller-owned pooling parameters can be changed.
         self.writer._validate_target_semantics(state_dict, prefix + "writer.")
+        for bank in ("native_readout.", "unigram_readout."):
+            keys = prefix + bank
+            if (keys + "b_null" not in state_dict
+                    or any(keys + old in state_dict for old in ("rho_a", "tau"))):
+                raise ValueError("main readout checkpoint requires gamma-free null routing; legacy gamma checkpoints cannot be converted")
         super()._load_from_state_dict(state_dict, prefix, local_metadata, strict,
                                      missing_keys, unexpected_keys, error_msgs)
 
     def contract(self):
-        result = {"schema": "qwen38_v75_corresponding_method_v5",
+        result = {"schema": "qwen38_v75_corresponding_method_v6",
                 "variant": "v75_structure_" + self.writer_variant,
                 "initialization": {"mode": "fresh_addons", "seed": self.initialization_seed,
                     "paper2_d1_warm_start": False,
@@ -98,16 +104,16 @@ class V75Qwen38Addons(nn.Module):
                     "writer_score_outputs": "normal std=.001; bias log(.05/.95)",
                     "successor_hidden_projections": "zero bias-free weights",
                     "direct_scalar": "zero when enabled; unconstrained linear parameter",
-                    "readouts": "fresh seeded routing projections and declared gamma defaults",
+                    "readouts": "fresh seeded routing projections; per-bank b_null=-1; no rho_a or tau",
                     "feature_pool": "caller-supplied native calibration initialization",
                     "frozen_model": "reuse existing backbone, native T0 and native readout",
-                    "resume": "explicit matching-method checkpoint only"},
+                    "resume": "explicit matching-method checkpoint only; no legacy gamma checkpoint conversion"},
                 "source_features": self.features.contract(), "writer": self.writer.contract(),
                 "native_readout": self.native_readout.contract(),
                 "unigram_readout": self.unigram_readout.contract(), "fusion": self.fusion.contract(),
                 "source_template": SOURCE_PREFIX, "source_history_tokens": 0,
                 "source_reads": "masked mixed state, no occurrence routing or gamma",
-                "query_reads": "K=2 occurrence routing and gamma with current m once",
+                "query_reads": "hard/ST mixed, old, new, zero-null routing; current m times selected value once; no gamma",
                 "native_read_precision": {
                     "required_protocol": "qwen38_contextual_split_native_base_fp32_delta_v1",
                     "base": "unchanged native BF16 projection of effective T0",
@@ -167,6 +173,8 @@ def validate_runtime_method(addons: V75Qwen38Addons, policy: OnlinePolicy, frami
     """Fail closed when constructing a main-method native backend."""
     if not isinstance(addons, V75Qwen38Addons) or policy.readout != "v75_slots":
         raise ValueError("main V7.5 method requires both-bank K=2 routing")
+    if not all(isinstance(gate, V75NullReadout) for gate in (addons.native_readout, addons.unigram_readout)):
+        raise ValueError("main native method requires gamma-free null routing in both banks")
     if framing.history_tokens != 0 or framing.features_include_history or framing.suffix_ids:
         raise ValueError("V7.5 source frames have a fixed prefix and only the current body")
     if not framing.prefix_ids:
@@ -181,26 +189,52 @@ def validate_runtime_method(addons: V75Qwen38Addons, policy: OnlinePolicy, frami
 
 def make_v75_backend(addons: V75Qwen38Addons, model, adapter, *, attention_capture,
                      tokenizer, policy: OnlinePolicy, prior_probabilities,
-                     prior_contract_sha256: str, caps_provider, bridge=None, expert_provider=None):
-    """Construct the complete main-method backend from its required artifacts.
+                     prior_contract_sha256: str, caps_provider, bridge=None, expert_provider=None,
+                     expert_mode: str = "required"):
+    """Construct the deprecated two-slot backend for historical runs.
 
     Use this in an update-local backend factory. The caller owns the native
     model, attention capture lifetime, optimizer and immutable corpus priors.
     Native state-cap coefficient c is explicit in policy. The cap provider
     supplies native_caps=None and calibrated unigram target radii only.
+    The selected training run requires the frozen expert provider. Exact-only
+    controls must explicitly request expert_mode="disabled_control". Native
+    threshold evidence may declare an authorized exploratory/unregistered
+    operating rule; missing scientific limits do not become a claimed pass.
     No full-model loading or implicit numerical calibration occurs here.
     """
     from .backend import NativeTrainingBackend
+    from .expert_code import FrozenRouterCodeProvider
+    warnings.warn("The two-slot Qwen3.8 backend is deprecated. Use make_v8_clean_backend for new runs.",
+                  DeprecationWarning, stacklevel=2)
+    if expert_mode == "required":
+        if not isinstance(expert_provider, FrozenRouterCodeProvider):
+            raise ValueError("main Qwen3.8 training requires a frozen expert provider")
+        if expert_provider.threshold_evidence is None:
+            raise ValueError("main Qwen3.8 expert training requires explicit native threshold provenance")
+        expert_provider.contract()  # Reject stale model/mean/threshold identities before any forward.
+    elif expert_mode == "disabled_control":
+        if expert_provider is not None:
+            raise ValueError("disabled_control cannot also install an expert provider")
+    else:
+        raise ValueError("expert_mode must be required or disabled_control")
     framing = source_framing(tokenizer)
     validate_runtime_method(addons, policy, framing)
     if not callable(caps_provider):
         raise TypeError("unigram target caps require an explicit calibrated cap provider")
     binding, scope, observer = addons.bind(model, adapter,
         attention_capture=attention_capture, vocab_size=addons.writer.vocab_size, expert_provider=expert_provider)
-    return NativeTrainingBackend(adapter=adapter, output_layer=binding.output_layer,
+    backend = NativeTrainingBackend(adapter=adapter, output_layer=binding.output_layer,
         writer=addons.writer, feature_producer=addons.features, policy=policy,
         prior_probabilities=prior_probabilities, prior_contract_sha256=prior_contract_sha256,
         framing=framing, source_forward=binding.source_forward,
-        query_forward=binding.query_forward, fusion_identity="qwen38_v75_contextual_split_readout_v2",
+        query_forward=binding.query_forward, fusion_identity="qwen38_v75_contextual_split_readout_v3",
         execution_topology="single_process", bridge=bridge, caps_provider=caps_provider,
         source_observer=observer, read_scope=scope, expert_provider=expert_provider)
+    backend.expert_execution_status = {"mode": expert_mode,
+        "code_parameters": "frozen native backbone; no address-code optimizer",
+        "threshold_origin": (None if expert_provider is None else expert_provider.threshold_evidence.origin),
+        "registered_acceptance_status": "unregistered",
+        "native_drift_status": "not_assessed_by_backend",
+        "h200_cost_status": "not_measured_by_backend"}
+    return backend

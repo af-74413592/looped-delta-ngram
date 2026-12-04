@@ -1,7 +1,9 @@
 # Qwen3.8 counterpart of the running V7.5 method
 
-This is the method contract selected on 2026-11-12. It supersedes the earlier
-three-feature, mixed-only candidate as the main training implementation.
+This is the method contract selected on 2026-11-12 and revised on 2026-11-14
+for the single formal 3.8 run: gamma-free queries with a learned null slot.
+It supersedes the earlier three-feature, mixed-only candidate and the v5
+gamma readout as the main training implementation.
 The native model still requires its own weights, tokenizer, attention
 calibration, corpus priors and calibrated cap values. CPU fixtures establish
 component behavior; they are not full-model training or quality evidence.
@@ -26,10 +28,18 @@ records the subsequent necessary fixes and their targeted validation; the v4
 full-suite count is not presented as a v5 full-model or full-suite result.
 The v5 related suite passed 70 tests with no skips, including actual BF16 base
 projections and FP32 selected-delta packets in CPU fixtures.
+The [v6 readout review](validation/qwen38_v6_null_readout_review.json) records
+564 passing targeted CPU tests for gamma removal, null routing, explicit
+per-kind diagnostics, checkpoint rejection and the budget rounding boundary.
+It does not reuse the older full-suite counts or establish full-model acceptance.
 The subsequent [expert-code extension](qwen38_expert_codes.md) adds a separate
 frozen address branch; the code-64 routing projections below retain their
-existing role. The extension is disabled by default and is conditioned on
-positive 8B evidence plus native calibration before the sole formal 3.8 run.
+existing role. The 2026-11-15 decision includes the extension during the sole
+formal 3.8 training run: the main backend requires a provider with native
+threshold evidence, while exact-only execution is an explicit control.
+Missing scientific FPR/drift limits allow an unregistered execution, never
+a passed acceptance result. Native calibration and H200 measurements remain
+pending; the old 269 overlap threshold is not inherited.
 
 ## V7.5 correspondence and native adaptations
 
@@ -41,8 +51,8 @@ positive 8B evidence plus native calibration before the sole formal 3.8 run.
 | Score | Four source features + head embedding + detached old row + target-minus-old + log1p count | Native old row is T0+delta; unigram old row is zero-base state. The score's target path remains differentiable. |
 | Online update | One averaged update per touched row/block, fixed alpha=.99; independent budget m | Native uses complete-row EMA around frozen T0, without zero-base bias correction. Unigram uses the V7.5 bias-corrected rule. Native physical collisions are averaged; there is no exact-key collision replacement. |
 | Occurrences | K=2 unweighted recent occurrence values and codes; first occurrence is pending until recurrence | Native occurrence residual is mean complete target minus T0. Each bank has its own row namespace. |
-| Routing and gamma | 64-wide codes, hard-forward/soft-backward selection among mixed/oldest/newest; gamma uses the mixed code | Query hidden is the mean of the four pre-PLE 2560-wide streams, with gradient preserved. Codes are routing codes, not expert codes. |
-| Reads | Source encoding reads masked mixed memory; query reads route slots and apply gamma and current m once | Native T0 is retained. Unigram is broadcast after native PLE convolution to the four residual streams; there is no extra trainable fusion gate. |
+| Query routing | 64-wide codes for mixed/oldest/newest; append a zero-value null candidate with scalar logit b_null | Each bank has its own b_null initialized to -1; null has no code or projection. Hard-forward/softmax-STE routing is retained. No rho_a, tau or gamma is constructed. Query hidden remains the differentiable mean of four pre-PLE streams. |
+| Reads | Source encoding still reads masked mixed memory; query injection is current m times the selected value, including null or an expert donor's candidates | Native T0 is retained. Unigram is broadcast after native PLE convolution to the four residual streams; there is no extra trainable fusion gate. |
 | Framing and data | Fixed source prefix `<\|im_start\|>user\n`, current body only; four QA updates followed by one raw continuation update | Prefix is tokenized by the actual native tokenizer. Four independent QA owners per QA update, one raw owner per raw update. Corpus/splits and long-stream windows are explicit artifacts. |
 
 [`V75Qwen38Addons`](../src/looped_delta_ngram/train/qwen38/v75.py) fixes these
@@ -74,8 +84,8 @@ the score, EMA and occurrence paths. There is no native direct bypass.
 
 `V75Qwen38Addons(..., writer_variant="compact_bypass")` is the default.
 `compact` selects the same narrow writer without a bypass; `wide` selects
-unigram hidden 2560 without a bypass. The main configuration has 10,269,389
-add-on parameters, compared with 10,269,388 for compact and 47,707,596 for
+unigram hidden 2560 without a bypass. The main configuration has 10,269,387
+add-on parameters, compared with 10,269,386 for compact and 47,707,594 for
 wide. The shared scalar provides a token-dependent embedding direction, not
 an arbitrary full-rank target map; alignment with the injection space still
 needs full-model validation.
@@ -88,18 +98,52 @@ output weight and bias are exactly zero. Unigram also initializes its final
 target weight and bias exactly to zero. Both score output weights retain
 std .001 and score bias log(.05/.95).
 Successor hidden projections and the enabled direct scalar start at zero.
-Routing projections and gamma use their declared fresh defaults. The caller
+Routing projections use their declared fresh defaults and both b_null scalars
+start at -1; the new readouts do not construct gamma parameters. The caller
 supplies a newly constructed calibrated `V75SourceFeatures` for a fresh run;
 the addon constructor does not reset caller-owned pooling parameters.
 Frozen backbone weights, native T0 and native readout are reused.
 
-The method contract is v5 and records the variant, residual parameterization
-and fresh initialization.
+The method contract is v6 and records the variant, residual parameterization,
+fresh initialization and gamma-free null routing. Old v5 readout states are
+rejected before parameter mutation, including non-strict raw state loading.
 Completed-boundary resume remains explicit and requires matching manifests
 and tensor/optimizer signatures. An old wide or D1 checkpoint is not silently
 converted into the new main configuration. The writer's semantic identity
 also guards raw parameter loading, including non-strict loading; a missing
 or mismatched identity cannot reinterpret old complete-target parameters as f.
+
+## Query null slot for the single formal run
+
+The four logits are `[cos_mixed + bias_mixed, cos_old + bias_occurrence,
+cos_new + bias_occurrence, b_null]`, with unavailable occurrence slots masked.
+Values remain `[mixed, occ_old, occ_new, 0]`, each real candidate already
+containing the current budget mask once. Null introduces only one FP32 scalar
+per bank. The output uses hard argmax in the forward and softmax straight-through
+gradients; there is no separate gamma multiplier.
+
+At initialization, `bias_mixed=1` and clipped cosine is at least -1, so the
+mixed logit is at least zero and `b_null=-1` cannot win. The forward is bitwise
+equal to the three-way reader with gamma open. Setting b_null to negative
+infinity disables null for an inference ablation and restores that three-way
+forward without training another model. Gradients need not match between a
+four-way softmax and the three-way control even when their hard forward agrees.
+With nonzero candidate values and a nonzero read-loss signal, b_null receives
+a gradient; the initial all-zero memory state can legitimately give zero
+routing gradients until written values begin to learn.
+
+Trial and formal training share the unified `StepSummary.memory_diagnostics`
+contract in [the training guide](qwen38_training.md): per-block raw budget z,
+native target/radius quantiles by updated count, per-bank mixed/occurrence
+projection rates, four-slot routing by actual read-address count, null by
+question kind, actual masked-read norm quantiles and parameter snapshots.
+All are numeric observations with no threshold, automatic cutoff or new
+training decision. Sources, padding and backward replay do not contribute to
+query statistics; expert reads use donor counts and the final receiver-capped
+contribution. Kind metadata is never a routing input. Full-model trial and
+generation integration remain pending.
+The [unified-log review](validation/qwen38_unified_logs_review_20261114.json)
+supersedes the earlier log-field contract without changing the v6 method.
 
 For native, the score still sees the complete-row error
 `(T0 + f) - (T0 + delta)`, and the mixed update remains

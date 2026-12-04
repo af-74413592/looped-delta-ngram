@@ -1,0 +1,115 @@
+{
+  "schema": "qwen38_expert_training_enablement_review_v1",
+  "status": "cpu_verified",
+  "repository": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master",
+  "git_head": "7cee6963fb6171e8f6b7d204deaf8a0e4eeea127",
+  "baseline": "existing working tree including uncommitted v6 null-readout/logging changes; not a clean checkout",
+  "scope": "three qwen38 source files and eight related test files; no docs or frozen 8B source edited by this patch",
+  "files": [
+    {
+      "path": "tests/test_qwen38_expert_benchmark.py",
+      "before_sha256": "9281c80ff356da41bab5f6ad4fa602e5ee5f6b9117c59c1ce9ca2d27014d969e",
+      "after_sha256": "9b03d429e1c0b98b0da1fef38ba1fb18769a73d8adcccb96ca49f2ff6a0cccff",
+      "absolute_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_expert_benchmark.py",
+      "bytes": 6671
+    },
+    {
+      "path": "tests/test_qwen38_expert_calibration.py",
+      "before_sha256": null,
+      "after_sha256": "b3bf4634e058ab1f1e7ddeac5569b6d7538840d8d58ce544eb8253e2d0a66e12",
+      "absolute_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_expert_calibration.py",
+      "bytes": 6044
+    },
+    {
+      "path": "tests/test_qwen38_expert_independent.py",
+      "before_sha256": "afafeb4e4fdcc987a1d60adceaaa5e7f99b279ecd24b72cd65d607ebced12ce5",
+      "after_sha256": "e3e82610b2ff597bd2631dd7502709ffc762c138c65be99dab72d82c02b36b9f",
+      "absolute_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_expert_independent.py",
+      "bytes": 19904
+    },
+    {
+      "path": "tests/test_qwen38_expert_integration.py",
+      "before_sha256": "c1212a1a01b2603ef671262449530abebcb9a601c7613155a2400272b5ff345d",
+      "after_sha256": "baa05c7ec7d143643811c399b9da96ae15de31ec235cf606a5a81e460e719f20",
+      "absolute_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_expert_integration.py",
+      "bytes": 6126
+    },
+    {
+      "path": "tests/test_qwen38_null_logging.py",
+      "before_sha256": "9cf13549c43ef50fc4438537bb7f56b6928ab6cf7757f6b743dd7222ad5a6e0d",
+      "after_sha256": "e0caca0d90ab783d0f3a68f10dab0a01c005f86b1fafc12b3ac36934792f6566",
+      "absolute_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_null_logging.py",
+      "bytes": 12461
+    },
+    {
+      "path": "tests/test_qwen38_read_diagnostics.py",
+      "before_sha256": "0b7be0115e6c88f363a9e8423548f0c96607250ebb0dcfc525ce8b9ada8ca733",
+      "after_sha256": "3790189789dd346784410046b3cc43128bf7216e1a237e4d5504cef1172d4844",
+      "absolute_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_read_diagnostics.py",
+      "bytes": 11571
+    },
+    {
+      "path": "tests/test_qwen38_unified_logging.py",
+      "before_sha256": "8b9e830df3438721d9f0ecd86fd113dfbcf4c269d93e25cf8ffe1f082881d600",
+      "after_sha256": "274b6f21f9f2502c6900e4f5f2e4efe1f01f03fc697ec0155027dd10245fc60d",
+      "absolute_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_unified_logging.py",
+      "bytes": 5425
+    },
+    {
+      "path": "tests/test_qwen38_v75_integration.py",
+      "before_sha256": "e0143ba049843a9629053de6f0963af96d5ce8000b1b05a0757e9ea1f04f4dbc",
+      "after_sha256": "f39cde7f8b09086dc01b9070131f39d7f63d750f1072b1d3f5d8ceedd1c5dbaa",
+      "absolute_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_v75_integration.py",
+      "bytes": 42149
+    },
+    {
+      "path": "src/looped_delta_ngram/train/qwen38/expert_calibration.py",
+      "before_sha256": null,
+      "after_sha256": "00d1b245d721bc36c100429f171b7f6deff7414a9b9b747c7266573cec477b39",
+      "absolute_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\expert_calibration.py",
+      "bytes": 9500
+    },
+    {
+      "path": "src/looped_delta_ngram/train/qwen38/expert_code.py",
+      "before_sha256": "0a39d715e2eadae6e082724815d1d36b43608b62beb45aaaa17a0af47c463b87",
+      "after_sha256": "ab5adfd4f9a3166f56ae7ac30dc839400a0a58e2195c62441f9c7a20ac766a69",
+      "absolute_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\expert_code.py",
+      "bytes": 28618
+    },
+    {
+      "path": "src/looped_delta_ngram/train/qwen38/v75.py",
+      "before_sha256": "a548aa87639660e3d0a75048ed33498e37ad871a23205a0a68a25902af5bfddf",
+      "after_sha256": "59d4400e96e1208d2c031a926bc27bae793f6427ff386d102516f70ba00eeb29",
+      "absolute_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\v75.py",
+      "bytes": 15988
+    }
+  ],
+  "test_summary": {
+    "tests": "65",
+    "failures": "0",
+    "errors": "0",
+    "skipped": "0",
+    "time": "199.358"
+  },
+  "junit_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\qwen38_expert_training_20261115\\pytest_v1.xml",
+  "junit_sha256": "93fc6d17a5619f77bdfecd66dd56fed33e0eeeb5b04d805cd22fbc7debeb1213",
+  "test_files": [
+    "tests/test_qwen38_expert_benchmark.py",
+    "tests/test_qwen38_expert_calibration.py",
+    "tests/test_qwen38_expert_independent.py",
+    "tests/test_qwen38_expert_integration.py",
+    "tests/test_qwen38_null_logging.py",
+    "tests/test_qwen38_read_diagnostics.py",
+    "tests/test_qwen38_unified_logging.py",
+    "tests/test_qwen38_v75_integration.py"
+  ],
+  "gpu_jobs_launched": false,
+  "real_qwen38_dev_threshold_measured": false,
+  "h200_cost_measured": false,
+  "real_qwen38_drift_measured": false,
+  "frozen_code_branch": "same frozen native backbone, no memory, no gradient; writer/value paths remain trainable",
+  "default_training": "make_v75_backend expert_mode=required; explicit disabled_control permits exact-only controls",
+  "threshold_provenance": "native DEV max determinate unsupported overlap + 1; no negative evidence yields L*k+1, reports no negative evidence. Explicit native fraction exploration is separately marked unregistered. No inherited 269/default fraction.",
+  "acceptance_status": "unregistered / not_assessed; missing numeric FPR/drift limits does not block explicitly directed exploratory execution; malformed provenance still fails",
+  "runtime_limit": "loaded-model backend single_process; no executable full-model Qwen3.8 loader/distributed launcher in this patch"
+}

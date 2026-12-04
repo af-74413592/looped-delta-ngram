@@ -1,4 +1,4 @@
-"""Candidate second-layer fusion; CPU arithmetic/hook checks, not full-model acceptance."""
+"""CPU arithmetic and hook checks for second-layer unigram fusion."""
 from contextvars import Context
 from concurrent.futures import ThreadPoolExecutor
 
@@ -89,7 +89,10 @@ def test_linear_projection_has_no_bias_zero_prior_and_full_gradient_path():
     assert bool(fusion.gate_logits.grad.count_nonzero())
     assert bool(read.grad.count_nonzero())
     description = fusion.contract()
-    assert not description["projection_bias"] and not description["formal_recipe"]
+    assert description["schema"] == "qwen38_unigram_ple_output_v1"
+    assert (description["projection"], description["gate"]) == ("linear", "sigmoid")
+    assert "formal_recipe" not in description
+    assert not description["projection_bias"]
     assert not description["new_branch_convolution"]
 
 

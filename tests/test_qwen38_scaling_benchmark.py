@@ -13,10 +13,10 @@ from benchmark_qwen38_scaling import (
 
 
 @pytest.mark.parametrize("native,unigram,bypass,total", [
-    (128, 128, False, 8_606_156),
-    (256, 128, False, 10_269_388),
-    (256, 128, True, 10_269_389),
-    (256, 2560, False, 47_707_596),
+    (128, 128, False, 8_606_154),
+    (256, 128, False, 10_269_386),
+    (256, 128, True, 10_269_387),
+    (256, 2560, False, 47_707_594),
 ])
 def test_parameter_formula_matches_real_meta_modules(native, unigram, bypass, total):
     analytic = parameter_census(native, unigram, unigram_direct_bypass=bypass)
@@ -34,8 +34,8 @@ def test_default_census_matches_the_main_addon_constructor():
         calibration_identity_sha256="b" * 64, capture_identity_sha256="a" * 64)
     with torch.device("meta"):
         addons = V75Qwen38Addons(features, vocab_size=4, accumulation="float32")
-    assert sum(parameter.numel() for parameter in addons.parameters()) == 10_269_389
-    assert actual_parameter_count() == parameter_census()["total"] == 10_269_389
+    assert sum(parameter.numel() for parameter in addons.parameters()) == 10_269_387
+    assert actual_parameter_count() == parameter_census()["total"] == 10_269_387
     assert addons.writer.successor_config.unigram_direct_bypass is True
 
 
@@ -94,10 +94,10 @@ def test_analytic_cli_writes_parseable_reviewable_receipt(tmp_path):
     main(["--output", str(destination)])
     actual = json.loads(destination.read_text(encoding="utf-8"))
     assert actual == analytic_report()
-    assert actual["schema"] == "qwen38_scaling_census_v2"
-    assert actual["main_native256_unigram128_bypass"]["total"] == 10_269_389
-    assert actual["compact_native256_unigram128"]["total"] == 10_269_388
-    assert actual["wide_control_native256_unigram2560"]["total"] == 47_707_596
+    assert actual["schema"] == "qwen38_scaling_census_v3"
+    assert actual["main_native256_unigram128_bypass"]["total"] == 10_269_387
+    assert actual["compact_native256_unigram128"]["total"] == 10_269_386
+    assert actual["wide_control_native256_unigram2560"]["total"] == 47_707_594
     assert actual["main_parameter_saving_vs_wide"] == 37_438_207
     assert actual["main_fp32_parameter_gradient_adam_byte_saving_vs_wide"] == 37_438_207 * 16
     assert actual["historical_width_expansion_parameter_increase"] == 39_101_440

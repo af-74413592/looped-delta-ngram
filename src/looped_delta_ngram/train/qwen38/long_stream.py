@@ -11,6 +11,7 @@ this module never invents labels or concatenates independently named owners.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, fields, replace
+import copy
 import hashlib
 import json
 import math
@@ -25,7 +26,7 @@ from .checkpoint import CheckpointBoundary, restore_checkpoint, save_checkpoint
 from .controller import BudgetController
 from .online import OnlineMemory, OnlinePolicy, ScoredBank
 from .retrieval import RetrievalState
-from .runner import StepSummary
+from .runner import StepSummary, bind_clean_method, memory_diagnostics, validate_clean_backend_modules
 from .schedule import Trajectory, UpdatePlan, WriteBlock, run_optimizer_update
 from .state import ActiveRowBank
 from .expert_code import ExpertCodeIndex
@@ -33,6 +34,8 @@ from .expert_code import ExpertCodeIndex
 
 _STATE_SCHEMA = "qwen38_detached_long_stream_state_v2"
 _EXPERT_STATE_SCHEMA = "qwen38_detached_long_stream_state_v3"
+# v1 stores the last block score and lacks the history needed for a cross-block mean.
+_CLEAN_STATE_SCHEMA = "qwen38_v8_clean_detached_long_stream_state_v2"
 
 
 def _hash(value):
@@ -72,14 +75,18 @@ def trajectory_state_dict(state: NativeTrajectoryState) -> dict:
     if not isinstance(state, NativeTrajectoryState):
         raise TypeError("persistent state must be NativeTrajectoryState")
     memory = state.memory
-    result = {"schema": _STATE_SCHEMA, "policy": asdict(memory.policy),
+    clean = memory.policy.readout == "v8_clean"
+    if clean and state.expert_index is not None:
+        raise ValueError("V8 clean training state cannot carry a validation expert index")
+    result = {"schema": _CLEAN_STATE_SCHEMA if clean else _STATE_SCHEMA, "policy": asdict(memory.policy),
             "owner_name": state.owner_name, "owner_id": state.owner_id,
             "source_history": list(state.source_history),
-            "native": _bank_record(memory.native), "unigram": _bank_record(memory.unigram),
-            "native_retrieval": _retrieval_record(memory.native_retrieval),
-            "unigram_retrieval": _retrieval_record(memory.unigram_retrieval),
-            "controllers": [{"owner": owner, "population": name, "state": controller.tensor_state_dict()}
-                            for (owner, name), controller in sorted(memory.controllers.items())]}
+            "native": _bank_record(memory.native), "unigram": _bank_record(memory.unigram)}
+    if not clean:
+        for bank in ("native", "unigram"):
+            result[bank + "_retrieval"] = _retrieval_record(getattr(memory, bank + "_retrieval"))
+    result["controllers"] = [{"owner": owner, "population": name, "state": controller.tensor_state_dict()}
+                             for (owner, name), controller in sorted(memory.controllers.items())]
     if state.expert_index is not None:
         state.expert_index.check_memory(memory)
         result["schema"] = _EXPERT_STATE_SCHEMA
@@ -90,10 +97,16 @@ def trajectory_state_dict(state: NativeTrajectoryState) -> dict:
 def restore_trajectory_state(record, *, policy: OnlinePolicy, history_tokens: int,
                              device="cpu") -> NativeTrajectoryState:
     """Validate into detached new storage; bind the actual backend afterwards."""
-    expert = type(record) is dict and record.get("schema") == _EXPERT_STATE_SCHEMA
-    _exact(record, ("schema", "policy", "owner_name", "owner_id", "source_history", "native", "unigram",
-                    "native_retrieval", "unigram_retrieval", "controllers") + (("expert_index",) if expert else ()), "trajectory state")
-    if record["schema"] not in (_STATE_SCHEMA, _EXPERT_STATE_SCHEMA) or _hash(record["policy"]) != _hash(asdict(policy)):
+    clean = policy.readout == "v8_clean"
+    accepted = (_CLEAN_STATE_SCHEMA,) if clean else (_STATE_SCHEMA, _EXPERT_STATE_SCHEMA)
+    if type(record) is not dict or record.get("schema") not in accepted:
+        raise ValueError("long-stream state schema differs from the readout policy")
+    expert = record["schema"] == _EXPERT_STATE_SCHEMA
+    keys = ("schema", "policy", "owner_name", "owner_id", "source_history", "native", "unigram", "controllers")
+    if not clean:
+        keys += ("native_retrieval", "unigram_retrieval")
+    _exact(record, keys + (("expert_index",) if expert else ()), "trajectory state")
+    if _hash(record["policy"]) != _hash(asdict(policy)):
         raise ValueError("long-stream state schema or policy differs")
     name, owner, history = record["owner_name"], record["owner_id"], record["source_history"]
     if (type(name) is not str or not name.strip() or type(owner) is not int or owner < 0
@@ -111,7 +124,7 @@ def restore_trajectory_state(record, *, policy: OnlinePolicy, history_tokens: in
         banks.append(ScoredBank(bank, _copy_tensor(value["scores"], device=device),
                                 _copy_tensor(value["masks"], device=device),
                                 None if value["priors"] is None else _copy_tensor(value["priors"], device=device)))
-        value = record[bank_name + "_retrieval"]
+        value = None if clean else record[bank_name + "_retrieval"]
         if value is None:
             retrievals.append(None)
         else:
@@ -230,7 +243,15 @@ class FrozenLongStreamPlan:
 
     @property
     def sha256(self):
-        return _hash({"schema": "qwen38_long_stream_windows_v1", "windows": [asdict(w) for w in self.windows],
+        windows = [asdict(window) for window in self.windows]
+        # Preserve legacy plan identities when no question labels were bound.
+        # Explicit categories are hashed, so resume cannot relabel observations.
+        for window in windows:
+            for trajectory in window["trajectories"]:
+                for operation in trajectory["operations"]:
+                    if operation.get("question_kind", False) is None:
+                        operation.pop("question_kind")
+        return _hash({"schema": "qwen38_long_stream_windows_v1", "windows": windows,
                       "max_write_blocks_per_owner": self.max_write_blocks_per_owner})
 
     def expected_owners(self, completed_updates, history_tokens):
@@ -270,6 +291,9 @@ class LongStreamTrainingSession:
             raise TypeError("long stream needs a module and frozen window plan")
         if not isinstance(policy, OnlinePolicy) or not callable(backend_factory):
             raise TypeError("long stream needs an explicit policy and backend factory")
+        clean = policy.readout == "v8_clean"
+        if clean != (getattr(module, "readout_mode", None) == "v8_clean"):
+            raise ValueError("V8 clean policy and trainable module must select the same method")
         if type(history_tokens) is not int or history_tokens < 0:
             raise ValueError("history_tokens must be an explicit nonnegative integer")
         if backward_mode not in ("direct", "adjoint", "streaming"):
@@ -296,6 +320,7 @@ class LongStreamTrainingSession:
             "query_batch_size": query_batch_size, "clip_norm": float(clip_norm), "include_cuda_rng": include_cuda_rng,
             "gradient_history": "cut_after_each_completed_update", "state_lifetime": "entire_frozen_plan",
             "execution_topology": "single_process", "native_forward_cache": "disabled"}
+        bind_clean_method(bound["long_stream_session"], module, expert_contract)
         if expert_contract is not None:
             if type(expert_contract) is not dict or not expert_contract:
                 raise ValueError("expert_contract must be a complete frozen provider contract")
@@ -309,6 +334,12 @@ class LongStreamTrainingSession:
         self.clip_norm, self.include_cuda_rng = float(clip_norm), include_cuda_rng
         self._completed_updates, self._states, self._expected = 0, {}, {}
         self._busy = self._failed = False
+        self._initial_diagnostics = memory_diagnostics(module)
+
+    @property
+    def initial_diagnostics(self):
+        """Frozen construction-time numbers for the trial/formal startup log."""
+        return copy.deepcopy(self._initial_diagnostics)
 
     @property
     def completed_updates(self):
@@ -332,6 +363,8 @@ class LongStreamTrainingSession:
             raise ValueError("persistent owner set differs from the committed plan")
         for name, (owner, count, history) in expected.items():
             state = states[name]
+            if state.memory.policy != self.policy:
+                raise ValueError("persistent memory policy differs from the session")
             expert_contract = self._manifest["long_stream_session"].get("expert_address")
             if (state.expert_index is None) != (expert_contract is None):
                 raise ValueError("persistent expert mode differs from the session manifest")
@@ -363,9 +396,10 @@ class LongStreamTrainingSession:
             backend = self.backend_factory(bridge)
             if getattr(backend, "expert_contract", None) != self._manifest["long_stream_session"].get("expert_address"):
                 raise ValueError("backend expert provider differs from the checkpoint-bound session contract")
-            backend.set_initial_states(self._states)
             if backend.policy != self.policy or backend.framing.history_tokens != self.history_tokens:
                 raise ValueError("backend policy/framing differs from the persistent-state contract")
+            validate_clean_backend_modules(backend, self.module)
+            backend.set_initial_states(self._states)
             applied = run_optimizer_update(window, backend, self.optimizer, backward=backward, clip_norm=self.clip_norm)
             result = applied.execution
             changed = {name: detach_trajectory_state(state) for name, state in result.final_states}
@@ -380,7 +414,8 @@ class LongStreamTrainingSession:
             summary = StepSummary(following, window.kind, scalar(result.loss_sum), result.target_count,
                 scalar(result.normalized_loss) if result.normalized_loss is not None else None,
                 applied.gradient_norm, applied.optimizer_step_applied, result.write_blocks, result.written_tokens,
-                result.query_blocks, result.query_input_tokens)
+                result.query_blocks, result.query_input_tokens,
+                memory_diagnostics=memory_diagnostics(self.module, backend))
             self.optimizer.zero_grad(set_to_none=True)
             self._expected.update(expected_changes)
             self._states, self._completed_updates = states, following
@@ -398,9 +433,10 @@ class LongStreamTrainingSession:
 
     def save(self, path):
         self._validate_states(self._states, self._expected)
+        schema = _CLEAN_STATE_SCHEMA if self.policy.readout == "v8_clean" else _STATE_SCHEMA
         return save_checkpoint(path, self.module, self.optimizer, boundary=self.boundary,
             manifest=self._manifest, data_cursor=self._cursor(), include_cuda_rng=self.include_cuda_rng,
-            boundary_state={"schema": _STATE_SCHEMA, "completed_updates": self.completed_updates,
+            boundary_state={"schema": schema, "completed_updates": self.completed_updates,
                             "states": [trajectory_state_dict(state) for state in self._states.values()]})
 
     def restore(self, path):
@@ -416,7 +452,8 @@ class LongStreamTrainingSession:
             candidates["count"] = count
         def validate_state(record):
             _exact(record, ("schema", "completed_updates", "states"), "long-stream boundary")
-            if (record["schema"] != _STATE_SCHEMA or type(record["completed_updates"]) is not int
+            schema = _CLEAN_STATE_SCHEMA if self.policy.readout == "v8_clean" else _STATE_SCHEMA
+            if (record["schema"] != schema or type(record["completed_updates"]) is not int
                     or record["completed_updates"] != candidates["count"] or type(record["states"]) is not list):
                 raise ValueError("long-stream state boundary differs from cursor")
             states = {}

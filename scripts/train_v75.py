@@ -1,4 +1,4 @@
-"""Train the published Qwen3-8B V7.5 recipe with frozen QA/raw inputs.
+"""Historical Qwen3-8B V7.5 training helpers for reproducing archived runs.
 
 This entry binds the existing trainer to fixed .99 bias-corrected EMA,
 first-input-then-output successor features, and the slim V7.5 QA stream.
@@ -63,4 +63,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit("Two-slot V7.5 training is retired. Use train_v8_clean.py for a new 8B run.")

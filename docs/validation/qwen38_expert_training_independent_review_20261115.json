@@ -1,0 +1,40 @@
+{
+  "reviewer": "/root/v75_postprocessing",
+  "status": "pass_for_cpu_component_scope_with_explicit_loader_provenance_limit",
+  "review_only": true,
+  "production_files_modified": false,
+  "gpu_actions": false,
+  "tests_rerun": false,
+  "validation_receipt_verified": {
+    "source_and_test_files": 11,
+    "all_sha256_match": true,
+    "junit_sha256_match": true,
+    "tests": 65,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 199.358
+  },
+  "checks_passed": [
+    "make_v75_backend defaults to required and rejects missing provider or missing threshold evidence before model binding",
+    "disabled_control is explicit and rejects an accompanying provider",
+    "Evidence binds declared model identity, actual copied FP32 means bytes, router sites, L, units, k and trigger",
+    "The evidence SHA and derived integer threshold must match the provider configuration",
+    "Native DEV max determinate unsupported overlap plus one is explicitly an operating heuristic, not a registered quality gate",
+    "No observed determinate negative produces L*k+1, null false-acceptance rate and fallback_can_accept=false",
+    "Explicit native fraction origin requires fraction and execution direction and remains unregistered/not_assessed",
+    "Provider contracts include full threshold evidence and reject changed means/configuration during an update",
+    "TrainingSession and LongStreamTrainingSession bind the full provider contract at empty and populated boundaries and reject changed restoration identities",
+    "Five updated main-repository documents consistently retain expert training, no inherited 269, no claimed native DEV/drift/H200 measurements and pending model loader/distributed launcher"
+  ],
+  "integration_limit": {
+    "severity": "explicit_pending_native_loader_requirement",
+    "description": "model_identity_sha256 and dev_manifest_sha256 are caller-supplied provenance claims. The component validates their format and consistent binding, but does not load/hash actual checkpoint or DEV files. FrozenRouterCodeProvider.bind checks model/adapter object correspondence and router sites; it does not compare actual loaded weight bytes against model_identity_sha256.",
+    "code_locations": [
+      "src/looped_delta_ngram/train/qwen38/expert_calibration.py:150",
+      "src/looped_delta_ngram/train/qwen38/expert_code.py:367"
+    ],
+    "current_documentation": "docs/qwen38_expert_codes.md explicitly assigns verified artifact provision to the caller, and documents that the native loader and real measurements are pending.",
+    "implication": "Do not describe this CPU patch as verification of an actual native checkpoint or DEV artifact. The future real-model loader must produce and cross-check those identities before such a claim. This is not an H200-rental or numeric-threshold approval requirement."
+  }
+}

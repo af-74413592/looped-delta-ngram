@@ -32,7 +32,8 @@ def test_source_mixed_and_query_occurrence_enter_one_fp32_packet_with_unchanged_
         precision.delta_observer = packets.append
         precision.observer = reports.append
         handle = ple.key_proj.register_forward_pre_hook(lambda mod, args: bases.append(args[0].detach().clone()))
-        gate_handle = addons.native_readout.register_forward_hook(lambda mod, args, out: routed.append(out))
+        gate_handle = addons.native_readout.register_forward_hook(
+            lambda mod, args, out: routed.append(out[0] if isinstance(out, tuple) else out))
         try:
             _, encoded = source(backend, state, (0, 1, 2))
             packet = packets[-1]
@@ -46,7 +47,6 @@ def test_source_mixed_and_query_occurrence_enter_one_fp32_packet_with_unchanged_
             with torch.no_grad():
                 addons.native_readout.bias_mixed.fill_(-4.)
                 addons.native_readout.bias_occurrence.fill_(4.)
-                addons.native_readout.tau.fill_(0.)
             result = query(backend, state)
             packet = packets[-1]
             assert packet["dense_delta"].dtype == torch.float32

@@ -235,7 +235,7 @@ def bound_stack(*, addons=None, model=None, bridge=None, host=False, policy=None
         with adapter_context(ple, layout) as adapter:
             backend = make_v75_backend(addons, model, adapter, attention_capture=capture,
                 tokenizer=FixtureTokenizer(), policy=policy, prior_probabilities=priors,
-                prior_contract_sha256=FREQUENCY_ID, caps_provider=fixture_caps, bridge=bridge)
+                prior_contract_sha256=FREQUENCY_ID, caps_provider=fixture_caps, bridge=bridge, expert_mode="disabled_control")
             yield model, addons, adapter, backend, capture
             assert backend.read_scope._bound.get() is None and not backend.read_scope._running
             assert adapter._read.get() is None and not model.output_layer._forward_pre_hooks
@@ -278,6 +278,13 @@ def test_builder_source_features_successor_head_score_and_raw_slots_are_connecte
         assert method["source_features"]["features"] == ["H", "R4", "p_forward", "p_backward"]
         assert method["writer"]["native_head_dim"] == method["writer"]["unigram_head_dim"] == 32
         assert method["native_readout"]["code_dim"] == method["unigram_readout"]["code_dim"] == 64
+        assert method["schema"] == "qwen38_v75_corresponding_method_v6"
+        assert backend.readout_contract["schema"] == "qwen38_v75_scoped_readout_v3"
+        for bank in ("native", "unigram"):
+            gate = getattr(addons, bank + "_readout")
+            assert method[bank + "_readout"]["candidates"] == ["mixed", "old", "new", "null"]
+            assert method[bank + "_readout"]["gamma"] == "absent"
+            assert gate.b_null.item() == -1. and not hasattr(gate, "rho_a") and not hasattr(gate, "tau")
         assert method["target_hidden_widths"] == {"native": 256, "unigram": 128}
         assert method["score_hidden_widths"] == {"native": 128, "unigram": 128}
         assert addons.writer.native.config.cap_mode == "none"
@@ -398,7 +405,7 @@ def test_builder_source_features_successor_head_score_and_raw_slots_are_connecte
                 handle.remove()
 
 
-def test_source_reads_old_mixed_memory_ignores_slots_gamma_and_does_not_write():
+def test_source_reads_old_mixed_memory_ignores_slots_null_router_and_does_not_write():
     with bound_stack() as (model, addons, adapter, backend, capture):
         # This exercises nonzero learned memory; fresh two-bank values are zero.
         with torch.no_grad():
@@ -414,14 +421,15 @@ def test_source_reads_old_mixed_memory_ignores_slots_gamma_and_does_not_write():
         assert not torch.equal(blank[0].v75_observation.summed_attention,
                                remembered[0].v75_observation.summed_attention)
         # Poison only occurrence state; source still sees the exact same mixed
-        # values. Query routing/gamma flags must also have no source effect.
+        # values. Query routing/null controls must also have no source effect.
         memory = state.memory
         poisoned = replace(memory, **{name + "_retrieval": replace(getattr(memory, name + "_retrieval"),
             occurrence_values=getattr(memory, name + "_retrieval").occurrence_values * 100.)
             for name in ("native", "unigram")})
         altered = replace(state, memory=poisoned)
         for gate in (addons.native_readout, addons.unigram_readout):
-            gate.force_open, gate.force_mixed = True, True
+            with torch.no_grad():
+                gate.b_null.fill_(100.)
         _, same = source(backend, altered, (0, 1, 2))
         assert torch.equal(same[0].observation.hidden, remembered[0].observation.hidden)
         assert torch.equal(same[0].v75_observation.summed_attention,
@@ -431,14 +439,15 @@ def test_source_reads_old_mixed_memory_ignores_slots_gamma_and_does_not_write():
         assert model.output_layer.calls == 0
 
 
-def test_query_actual_slot_routing_current_mask_and_gamma_apply_once_at_native_boundary():
+def test_query_actual_slot_routing_mask_once_and_null_baseline_at_native_boundary():
     with bound_stack() as (model, addons, adapter, backend, capture):
         # A nonzero learned-residual fixture makes single versus double mask
         # application observable. Fresh native outputs are exactly zero now.
         with torch.no_grad():
             addons.writer.native.target[-1].bias.fill_(.025)
             addons.writer.unigram.target[-1].bias.fill_(.025)
-        state = backend.create_state("owner")
+        empty = backend.create_state("owner")
+        state = empty
         state, _ = write(backend, state, (0, 1, 2))
         state, _ = write(backend, state, (0, 2, 1))
         calls = {"native": [], "unigram": []}
@@ -448,7 +457,6 @@ def test_query_actual_slot_routing_current_mask_and_gamma_apply_once_at_native_b
             with torch.no_grad():
                 gate.bias_mixed.fill_(-4.)
                 gate.bias_occurrence.fill_(4.)
-                gate.tau.fill_(0.)  # Keep gamma visibly inside (0,1).
             handles.append(gate.register_forward_hook(
                 lambda module, args, out, name=name: calls[name].append((args, out))))
         try:
@@ -457,13 +465,14 @@ def test_query_actual_slot_routing_current_mask_and_gamma_apply_once_at_native_b
             for name in calls:
                 assert len(calls[name]) == 1
                 args, actual = calls[name][0]
+                if isinstance(actual, tuple):
+                    actual = actual[0]
                 values, codes, hidden, hits, available = args
                 gate = getattr(addons, name + "_readout")
                 weights, chosen, _ = gate.route(codes, hidden, available)
-                gamma, _ = gate.openings(codes[:, 0], hidden)
-                assert bool((chosen > 0).all()) and bool(((gamma > 0) & (gamma < 1)).all())
+                assert bool(((chosen > 0) & (chosen < 3)).all())
                 assert available.all() and hits.all()
-                torch.testing.assert_close(actual, gamma[:, None] * (weights[..., None] * values).sum(1))
+                torch.testing.assert_close(actual, (weights[:, :3, None] * values).sum(1), rtol=0, atol=0)
                 raw = getattr(state.memory, name + "_retrieval")
                 bank = getattr(state.memory, name)
                 token_rows = torch.tensor((0, 1, 2))
@@ -474,12 +483,19 @@ def test_query_actual_slot_routing_current_mask_and_gamma_apply_once_at_native_b
                 torch.testing.assert_close(values[:, 1:], raw.occurrence_values[pos] * mask[:, None, None])
                 assert not torch.allclose(values[:, 1:], raw.occurrence_values[pos] * mask.square()[:, None, None])
                 assert hidden.shape == (len(row_ids), 2560)
-            # With both routes forced open/mixed, the query changes through the
-            # bound readout, proving these modules are on the actual CE path.
+            # Forcing null suppresses both actual bank reads. The native T0
+            # path remains identical to an empty-memory query.
             for gate in (addons.native_readout, addons.unigram_readout):
-                gate.force_open, gate.force_mixed = True, True
+                with torch.no_grad():
+                    gate.b_null.fill_(100.)
             other = query(backend, state)
             assert not torch.equal(other.loss_sum, result.loss_sum)
+            for name in calls:
+                actual = calls[name][-1][1]
+                actual = actual[0] if isinstance(actual, tuple) else actual
+                assert actual.count_nonzero() == 0
+            blank = query(backend, empty)
+            torch.testing.assert_close(other.loss_sum, blank.loss_sum, rtol=0, atol=0)
         finally:
             for handle in handles:
                 handle.remove()
@@ -535,8 +551,7 @@ def test_full_v75_direct_streaming_gradients_and_frozen_backbone_match(tmp_path)
                              "writer.unigram.direct_coefficient",
                              "native_readout.code_projection.weight", "unigram_readout.code_projection.weight",
                              "native_readout.query_projection.weight", "unigram_readout.query_projection.weight",
-                             "native_readout.rho_a", "unigram_readout.rho_a",
-                             "native_readout.tau", "unigram_readout.tau",
+                             "native_readout.b_null", "unigram_readout.b_null",
                              "native_readout.bias_mixed", "unigram_readout.bias_mixed"):
                     gradient = dict(addons.named_parameters())[name].grad
                     assert gradient is not None and torch.isfinite(gradient).all(), name
@@ -613,7 +628,7 @@ def test_complete_v75_long_stream_resume_across_qa_raw_cycle_keeps_detached_memo
                 backend = make_v75_backend(current, model, adapter, attention_capture=capture,
                     tokenizer=FixtureTokenizer(), policy=template_backend.policy,
                     prior_probabilities=template_backend.priors, prior_contract_sha256=FREQUENCY_ID,
-                    caps_provider=fixture_caps, bridge=bridge)
+                    caps_provider=fixture_caps, bridge=bridge, expert_mode="disabled_control")
                 original_source_batch = backend.source_batch
 
                 def observed_source_batch(inputs):
@@ -648,7 +663,18 @@ def test_complete_v75_long_stream_resume_across_qa_raw_cycle_keeps_detached_memo
         np.random.seed(733)
         torch.manual_seed(733)
         run = session(addons)
-        summaries = [run.step() for _ in range(5)]
+        summaries = []
+        for _ in range(5):
+            summary = run.step()
+            expected = {"native_successor_projection_weight_norm": float(addons.writer.native.successor_projection.weight.detach().double().norm()),
+                        "unigram_successor_projection_weight_norm": float(addons.writer.unigram.successor_projection.weight.detach().double().norm()),
+                        "unigram_direct_g": float(addons.writer.unigram.direct_coefficient.detach()),
+                        "native_b_null": float(addons.native_readout.b_null.detach()),
+                        "unigram_b_null": float(addons.unigram_readout.b_null.detach())}
+            assert summary.writer_parameter_diagnostics == expected
+            assert all(type(value) is float for value in summary.writer_parameter_diagnostics.values())
+            json.dumps(summary.writer_parameter_diagnostics, allow_nan=False)
+            summaries.append(summary)
         assert [summary.kind for summary in summaries] == ["qa", "qa", "qa", "qa", "raw"]
         assert [summary.write_blocks for summary in summaries] == [4, 4, 4, 4, 1]
         assert all(summary.optimizer_step_applied for summary in summaries)

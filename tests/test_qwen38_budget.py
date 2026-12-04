@@ -15,6 +15,7 @@ from looped_delta_ngram.train.qwen38.budget import (
     COLD_BISECTION_STEPS,
     TEMPERATURE_FLOOR,
     WARM_ACTIVE_SET_STEPS,
+    _locate,
     _solve_fixed_temperature,
     solve_budget,
 )
@@ -217,6 +218,83 @@ def test_degenerate_and_boundary_cases_match_frozen_oracle(scores, p, budget, de
         assert result.diagnostics.path == "cold_bisection"
         assert result.diagnostics.fallback_reason == "saturated_plateau_requires_cold"
         assert not result.active.any() and not gradient.any()
+
+
+@pytest.mark.parametrize("scores,p,budget,full", [
+    ([10., 10., 0.], [.1, .2, .7], .3, [True, True, False]),
+    ([0., 100.], [.7, .3], .1 + .2, [False, True]),
+])
+def test_cold_plateau_accepts_fp64_mass_roundoff_and_retains_conservative_masks(
+        scores, p, budget, full):
+    scores = torch.tensor(scores, dtype=torch.float64, requires_grad=True)
+    p = torch.tensor(p, dtype=torch.float64)
+    full = torch.tensor(full)
+    # The same mathematical .3 is rounded differently by .1 + .2. Both
+    # signs of this residual formerly failed the exact-equality cold guard.
+    assert float(p[full].sum()) != budget
+    result = solve_budget(scores, p, budget=budget)
+    tolerance = 32 * torch.finfo(torch.float64).eps * max(1., budget)
+    assert result.degenerate == "saturated_plateau"
+    assert result.diagnostics.path == "cold_bisection"
+    assert not result.active.any() and torch.equal(result.upper, full)
+    assert result.weighted_sum <= budget and result.native_weighted_sum <= budget
+    assert 0 <= result.rounding_deficit <= tolerance
+    assert torch.isfinite(result.q) and result.q >= 0
+    gradient = torch.autograd.grad(result.m.sum() + result.q, scores)[0]
+    assert not gradient.any()
+
+
+@pytest.mark.parametrize("full_rows", [1, 10])
+def test_cold_plateau_accepts_the_declared_scaled_tolerance_boundary(full_rows):
+    # Large finite scores make the candidate collapse onto a clipping
+    # boundary; no tensor operation or active-set decision is mocked.
+    scores = torch.tensor([1.] + [1e20] * full_rows, dtype=torch.float64)
+    p = torch.tensor([1.] + [.3] * full_rows, dtype=torch.float64)
+    mass = float(p[1:].sum())
+    budget = mass + 32 * torch.finfo(torch.float64).eps * max(1., mass)
+    active, full, q, degenerate = _locate(scores, p, scores.new_tensor(1.), budget)
+    assert degenerate == "saturated_plateau" and not active.any()
+    assert torch.equal(full, torch.tensor([False] + [True] * full_rows))
+    assert torch.isfinite(q) and q >= 0
+    assert abs(float(p[full].sum()) - budget) <= (
+        32 * torch.finfo(torch.float64).eps * max(1., budget))
+
+
+@pytest.mark.parametrize("full_rows", [1, 10])
+@pytest.mark.parametrize("residual", [64 * torch.finfo(torch.float64).eps, 1e-8])
+def test_cold_plateau_still_rejects_residuals_outside_scaled_tolerance(full_rows, residual):
+    scores = torch.tensor([1.] + [1e20] * full_rows, dtype=torch.float64)
+    p = torch.tensor([1.] + [.3] * full_rows, dtype=torch.float64)
+    mass = float(p[1:].sum())
+    budget = mass + residual * max(1., mass)
+    assert abs(mass - budget) > 32 * torch.finfo(torch.float64).eps * max(1., budget)
+    with pytest.raises(FloatingPointError, match="empty active set.*rounding tolerance"):
+        _locate(scores, p, scores.new_tensor(1.), budget)
+
+
+@pytest.mark.parametrize("rows", [1, 2])
+@pytest.mark.parametrize("budget", [1e-20, 1e-16])
+def test_tiny_positive_budget_accepts_one_sided_zero_plateau_without_empty_reduction(rows, budget):
+    scores = torch.zeros(rows, dtype=torch.float64, requires_grad=True)
+    p = torch.full((rows,), 1. / rows, dtype=torch.float64)
+    result = solve_budget(scores, p, budget=budget)
+    assert result.bound and result.degenerate == "saturated_plateau"
+    assert not result.active.any() and not result.upper.any()
+    assert torch.isfinite(result.q) and result.q >= 0
+    assert not result.m.any() and result.weighted_sum == 0
+    assert result.native_weighted_sum == 0 and result.rounding_deficit == budget
+    assert result.rounding_deficit <= 32 * torch.finfo(torch.float64).eps
+    gradient = torch.autograd.grad(result.m.sum() + result.q, scores)[0]
+    assert not gradient.any()
+
+
+def test_cold_locator_all_full_endpoint_keeps_its_certified_q():
+    scores = torch.ones(2, dtype=torch.float64)
+    p = scores.clone()
+    active, full, q, degenerate = _locate(scores, p, scores.new_tensor(1.), 2.)
+    assert degenerate == "saturated_plateau" and not active.any() and full.all()
+    assert torch.isfinite(q) and q >= 0
+    assert torch.equal(((scores - q * p) / 1.).clamp(0., 1.), torch.ones_like(p))
 
 
 @pytest.mark.parametrize("scores,p,budget,hint,reason", [

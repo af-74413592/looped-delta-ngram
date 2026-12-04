@@ -20,6 +20,11 @@ from .expert_lookup import native_head_ids, search_expert_candidates
 from .expert_storage import code_ids, code_storage_dtype, code_storage_view, stored_codes, take_code_rows
 
 
+EXPERT_SOURCE_READ = "Source reads exact rows only. Writes register the latest source code on each active row."
+EXPERT_QUERY_FALLBACK = ("Only QA and continuation queries may borrow on an exact miss, "
+                         "within the same owner and, for native rows, the same head.")
+
+
 def _sha(value):
     return type(value) is str and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
 
@@ -54,8 +59,9 @@ class ExpertCodeConfig:
                 "selection": "exact active address first; same owner and native head",
                 "code": "stable top-k of centered frozen logits; one latest source code per active row",
                 "address_gradient": "none; active set may depend on earlier pruning",
-                "native_read": "donor residual, projected against receiver T0 after existing routing/gamma/mask",
-                "write": "exact addresses only", "source_read": "unchanged exact mixed memory"}
+                "native_read": "donor residual after configured row routing and current mask once; fallback also bounded against receiver T0",
+                "write": "exact addresses only", "source_read": EXPERT_SOURCE_READ,
+                "expert_fallback": EXPERT_QUERY_FALLBACK}
 
     @property
     def identity_sha256(self):
@@ -292,19 +298,27 @@ def select_expert_rows(index, bank, view, owners, rows, query_codes, *, layout, 
 
 
 def expert_contextual_read(index, bank, view, owners, rows, hidden, gate, query_codes, *,
-                           layout, eligible=None, receiver_base=None, native_state_cap=None):
+                           layout, eligible=None, receiver_base=None, native_state_cap=None,
+                           return_selected_rows=False):
+    """Optionally expose detached donor addresses alongside the unchanged read."""
     selected, fallback = select_expert_rows(index, bank, view, owners, rows, query_codes,
                                            layout=layout, eligible=eligible)
     result = view.contextual_read(bank, owners, selected, hidden, gate)
-    active = getattr(view, bank + "_rows")
-    if bank == "native" and bool(fallback.any()):
-        if (not isinstance(native_state_cap, StateCapConfig) or native_state_cap.mode != "native_relative"
-                or not isinstance(receiver_base, Tensor) or receiver_base.shape != (len(rows), active.width)):
-            raise ValueError("native fallback requires the receiver T0 and explicit relative cap")
-        indices = fallback.nonzero().flatten()
-        clipped = _clip_state_delta(result[indices].double(), receiver_base[indices], native_state_cap)
-        result = result.index_copy(0, indices, clipped)
-    return result
+    if bank == "native":
+        result = project_native_fallback(result, fallback, receiver_base, native_state_cap)
+    return (result, selected.detach()) if return_selected_rows else result
+
+
+def project_native_fallback(result, fallback, receiver_base, native_state_cap):
+    """Clip only borrowed masked deltas to the frozen receiver's radius."""
+    indices = fallback.nonzero().flatten()
+    if not len(indices):
+        return result
+    if (not isinstance(native_state_cap, StateCapConfig) or native_state_cap.mode != "native_relative"
+            or not isinstance(receiver_base, Tensor) or receiver_base.shape != result.shape):
+        raise ValueError("native fallback requires the receiver T0 and explicit relative cap")
+    clipped = _clip_state_delta(result[indices].double(), receiver_base[indices], native_state_cap)
+    return result.index_copy(0, indices, clipped)
 
 
 @dataclass(frozen=True)
@@ -331,7 +345,7 @@ class FrozenRouterCodeProvider:
     supplies a verified module interface; paths are never guessed here.
     """
 
-    def __init__(self, config, sites, means):
+    def __init__(self, config, sites, means, *, threshold_evidence=None):
         if not isinstance(config, ExpertCodeConfig) or len(sites) != config.layers:
             raise ValueError("router sites must match the explicit expert configuration")
         if any(not isinstance(site, RouterLogitSite) for site in sites) or len({s.module_path for s in sites}) != len(sites):
@@ -341,12 +355,22 @@ class FrozenRouterCodeProvider:
             raise ValueError("frozen calibration means must match all router sites")
         self.config, self.sites, self.means = config, tuple(sites), means.detach().clone().float()
         self.binding, self.adapter = None, None
+        if threshold_evidence is not None:
+            from .expert_calibration import ExpertThresholdEvidence
+            if not isinstance(threshold_evidence, ExpertThresholdEvidence):
+                raise TypeError("native threshold evidence must use the validated immutable record")
+        self.threshold_evidence = threshold_evidence
+        self.contract()  # Validate native provenance before binding or forwarding.
 
     def contract(self):
         means_hash = hashlib.sha256(self.means.cpu().contiguous().numpy().tobytes()).hexdigest()
-        return {**self.config.contract(), "router_sites": [asdict(s) for s in self.sites],
+        result = {**self.config.contract(), "router_sites": [asdict(s) for s in self.sites],
                 "means_sha256": means_hash, "forward": "separate frozen no-memory full causal prefix; no KV cache",
                 "clean_ple_precision": "original native PLE path, outside the owned memory split scope; no external split wrapper"}
+        if self.threshold_evidence is not None:
+            self.threshold_evidence.validate_provider(self.config, self.sites, means_hash)
+            result["native_threshold_evidence"] = self.threshold_evidence.state_dict()
+        return result
 
     @property
     def identity_sha256(self):

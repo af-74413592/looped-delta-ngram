@@ -1,0 +1,8 @@
+{
+  "mean_budget": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v7_budget.py",
+  "warm_budget": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\budget.py",
+  "bucket_budget": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\budget.py",
+  "addressing": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\addressing.py",
+  "text": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\text.py",
+  "scoring": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\memory_qa_scoring.py"
+}

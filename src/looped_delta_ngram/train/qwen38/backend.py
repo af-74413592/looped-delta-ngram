@@ -20,7 +20,7 @@ from torch import Tensor
 from torch.nn import functional as F
 
 from .adjoint import MultiTensorAdjointBridge
-from .native_bridge import NativeSourceEncoder, NativeSourceObservation, build_native_read_batch
+from .native_bridge import NativeReadBatch, NativeSourceEncoder, NativeSourceObservation, build_native_read_batch
 from .online import OnlineMemory, OnlinePolicy
 from .priors import SparsePriorMapping
 from .array_priors import ArrayPriorMapping
@@ -28,6 +28,9 @@ from .schedule import QueryResult, _tokens
 from .writer import TwoBankWriter
 from .source_observer import V75SourceObservation, V75SourceObserver
 from .expert_code import ExpertCodeIndex, FrozenRouterCodeProvider, validate_codes
+from .retrieval import V75NullReadout
+from .routing_diagnostics import QueryRoutingAccumulator
+from .write_diagnostics import WriteDiagnostics
 
 
 @dataclass(frozen=True)
@@ -80,6 +83,10 @@ class NativeForwardFrame:
     write_mask: Tensor
     feature_mask: Tensor
     owner_id: int
+    # Observability only: these never enter model/router inputs or eligibility.
+    question_kind: str | None = None
+    routing_observer: Callable | None = None
+    inference_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -143,13 +150,16 @@ class NativeTrainingBackend:
                  fusion_identity: str, execution_topology: str,
                  bridge: MultiTensorAdjointBridge | None = None, caps_provider: Callable | None = None,
                  source_observer: V75SourceObserver | None = None, read_scope=None,
-                 expert_provider: FrozenRouterCodeProvider | None = None):
+                 expert_provider: FrozenRouterCodeProvider | None = None, inference_only: bool = False):
         if execution_topology != "single_process":
             raise ValueError("this backend has no distributed collective implementation")
         if not isinstance(fusion_identity, str) or not fusion_identity.strip():
             raise ValueError("an explicit model unigram-fusion binding identity is required")
         if not isinstance(writer, TwoBankWriter) or not isinstance(policy, OnlinePolicy):
             raise TypeError("writer and policy must use the two-bank training interfaces")
+        if type(inference_only) is not bool or (inference_only and
+                (policy.readout != "v8_clean" or bridge is not None or writer.training)):
+            raise ValueError("inference_only requires an eval-mode V8 clean writer and no adjoint bridge")
         if not isinstance(framing, SourceFraming):
             raise TypeError("source framing must be explicit")
         if any(not callable(fn) for fn in (feature_producer, source_forward, query_forward)):
@@ -159,11 +169,21 @@ class NativeTrainingBackend:
         if bridge is not None and not isinstance(bridge, MultiTensorAdjointBridge):
             raise TypeError("bridge must be the scheduler's registered adjoint bridge")
         if source_observer is not None and not isinstance(source_observer, V75SourceObserver):
-            raise TypeError("source_observer must bind actual attention and frozen E/U observations")
+            raise TypeError("source_observer must bind actual attention and frozen successor observations")
         if (writer.successor_config.mode != "none") != (source_observer is not None):
             raise ValueError("enabled successor features require their source-only observation path")
-        if (policy.readout == "v75_slots") != (read_scope is not None):
-            raise ValueError("V7.5 slot state and contextual read scope must be enabled together")
+        if (policy.readout in ("v75_slots", "v8_clean")) != (read_scope is not None):
+            raise ValueError("read scope must match the selected online policy")
+        clean = policy.readout == "v8_clean"
+        if clean != (getattr(read_scope, "readout_mode", None) == "v8_clean"):
+            raise ValueError("V8 clean requires its exact-row read scope")
+        if clean:
+            from .source_observer import FrozenInputSuccessorLookup
+            if (writer.successor_config.mode != "input_embedding" or source_observer is None
+                    or not isinstance(source_observer.successor_lookup, FrozenInputSuccessorLookup)):
+                raise ValueError("V8 clean requires source-only input embedding successors")
+            if expert_provider is not None and not inference_only:
+                raise ValueError("V8 clean expert fallback is inference only")
         if read_scope is not None:
             if (getattr(read_scope, "adapter", None) is not adapter
                     or not callable(getattr(read_scope, "bind", None))):
@@ -177,7 +197,7 @@ class NativeTrainingBackend:
                     or expert_provider.adapter is not adapter
                     or expert_provider.binding is not getattr(query_forward, "__self__", None)
                     or policy.state_caps.native.mode != "native_relative"):
-                raise ValueError("expert fallback requires a bound clean provider, V7.5 scope and receiver-relative cap")
+                raise ValueError("expert fallback requires a bound provider, read scope and receiver-relative cap")
         if prior_contract_sha256 != policy.frequency_contract_sha256:
             raise ValueError("prior contract differs from the online policy")
         if not isinstance(prior_probabilities, Mapping):
@@ -214,14 +234,33 @@ class NativeTrainingBackend:
         # hashes, for the real runtime's frozen calibration/run manifest.
         self.readout_contract = (None if read_scope is None else
             json.loads(json.dumps(read_scope.contract(), sort_keys=True, allow_nan=False)))
-        self.expert_provider = expert_provider
-        self.expert_contract = None if expert_provider is None else expert_provider.contract()
+        self.inference_only, self.expert_provider = inference_only, expert_provider
+        self._provider_contract = None if expert_provider is None else expert_provider.contract()
+        self.expert_contract = self._provider_contract
+        if clean and expert_provider is not None:
+            self.expert_contract = {"provider_identity_sha256": expert_provider.identity_sha256,
+                "mode": "v8_clean_inference", "readout": self.readout_contract}
         self.device = next(writer.parameters()).device
         self._owners: dict[str, int] = {}
         self._initial_states: dict[str, NativeTrajectoryState] = {}
         self._initial_states_set = False
         self._next_owner = 0
         self._binding = object()
+        self._null_routing = None if clean else QueryRoutingAccumulator()
+        self._write_diagnostics = WriteDiagnostics(clean=clean)
+
+    def null_routing_statistics(self):
+        """Detached per-update query counts; see routing_diagnostics for denominators."""
+        accumulator = getattr(self, "_null_routing", None)
+        return accumulator.snapshot() if accumulator is not None else {}
+
+    def memory_diagnostics(self):
+        """One update's detached write/read numbers; no training decisions."""
+        writes = getattr(self, "_write_diagnostics", None)
+        result = writes.snapshot() if writes is not None else {}
+        if self.policy.readout != "v8_clean":
+            result["routing"] = self.null_routing_statistics()
+        return result
 
     def set_initial_states(self, states: Mapping[str, NativeTrajectoryState]):
         """Explicit TBPTT boundary: rebind detached persistent states once.
@@ -297,7 +336,7 @@ class NativeTrainingBackend:
     def _expert_codes(self, frame):
         if self.expert_provider is None:
             return None
-        if self.expert_provider.contract() != self.expert_contract:
+        if self.expert_provider.contract() != self._provider_contract:
             raise ValueError("frozen expert provider or calibration changed during the update")
         codes = self.expert_provider(frame)
         validate_codes(codes, self.expert_provider.config, shape=frame.input_ids.shape, device=frame.input_ids.device)
@@ -337,6 +376,7 @@ class NativeTrainingBackend:
         for item in inputs:
             state = self._state(item)
             frame = self._source_frame(state, item.block.token_ids)
+            # The writer registers these codes on active rows for later queries.
             expert_codes = self._expert_codes(frame)
             unigram = self._unigram_read(frame, state.memory)
             scope = (self.read_scope.bind(frame, state.memory.reader_view())
@@ -347,13 +387,14 @@ class NativeTrainingBackend:
                 observation = self.encoder.encode(lambda: self.source_forward(frame, unigram),
                     input_ids=frame.input_ids, valid_mask=frame.address_mask, write_mask=frame.write_mask,
                     owner_ids=torch.tensor([state.owner_id], device=self.device),
-                    bank=state.memory.native.rows, masks=state.memory.native.masks)
+                    bank=state.memory.native.rows, masks=state.memory.native.masks,
+                    base_only=self.policy.readout == "v8_clean")
             outputs.append(EncodedSource(state, item.block.token_ids, frame, observation,
                                          None if auxiliary is None else auxiliary.result, expert_codes))
         return tuple(outputs)
 
     def write_batch(self, inputs, encoded):
-        if not torch.is_grad_enabled():
+        if not torch.is_grad_enabled() and not self.inference_only:
             raise RuntimeError("write_batch must preserve the writer graph")
         if len(inputs) != len(encoded):
             raise ValueError("source encoding lane count differs")
@@ -377,7 +418,7 @@ class NativeTrainingBackend:
             events = self.writer(features, base, observation.input_ids,
                 state.memory.memory, owner_ids=observation.owner_ids, successor=successor, **caps)
             codes = None
-            if self.read_scope is not None:
+            if self.policy.readout == "v75_slots":
                 codes = {name: getattr(self.read_scope, name + "_gate").encode_events(
                     *self.writer.event_code_inputs(features, base, bank=name))
                     for name in ("native", "unigram")}
@@ -385,15 +426,16 @@ class NativeTrainingBackend:
             index = controller.ledger.block_count if controller is not None else 0
             memory = state.memory.apply_block(events, block_indices={state.owner_id: index},
                 prior_probabilities=self.priors, prior_contract_sha256=self.prior_contract_sha256,
-                event_codes=codes).state
+                event_codes=codes, diagnostics=self._write_diagnostics).state
             expert_index = state.expert_index
             if expert_index is not None:
                 if source.expert_codes is None:
                     raise ValueError("source encoding lacks its frozen expert address codes")
-                expert_events = {}
-                for name in ("native", "unigram"):
-                    _, batches, positions, _ = self.writer.event_code_inputs(features, base, bank=name)
-                    expert_events[name] = source.expert_codes[batches, positions]
+                # Writer event order is (batch, token[, native head]). Each
+                # token uses its frozen code for all sixteen native events.
+                token_codes = source.expert_codes[source.frame.write_mask]
+                expert_events = {"unigram": token_codes,
+                                 "native": token_codes.repeat_interleave(16, dim=0)}
                 expert_index = expert_index.updated(memory, events, expert_events)
             history = state.source_history + item.block.token_ids
             history = history[-self.framing.history_tokens:] if self.framing.history_tokens else ()
@@ -401,7 +443,7 @@ class NativeTrainingBackend:
         return tuple(outputs)
 
     def query_batch(self, inputs):
-        if not torch.is_grad_enabled():
+        if not torch.is_grad_enabled() and not self.inference_only:
             raise RuntimeError("query_batch must preserve the reader graph")
         outputs = []
         for item in inputs:
@@ -413,22 +455,31 @@ class NativeTrainingBackend:
             ids = torch.tensor([ids], device=self.device, dtype=torch.long)
             labels = torch.tensor([labels], device=self.device, dtype=torch.long)
             valid = torch.ones_like(ids, dtype=torch.bool)
+            observer = (self._null_routing.observer(item.block.question_kind)
+                        if self.policy.readout == "v75_slots" and any(isinstance(getattr(self.read_scope, bank + "_gate"), V75NullReadout)
+                            for bank in ("native", "unigram")) else None)
             frame = NativeForwardFrame(ids, valid, valid, labels, torch.zeros_like(valid),
-                                       torch.zeros_like(valid), state.owner_id)
+                                       torch.zeros_like(valid), state.owner_id,
+                                       question_kind=item.block.question_kind, routing_observer=observer,
+                                       inference_only=self.inference_only)
             expert_codes = self._expert_codes(frame)
             payload = (self.bridge.prepare_query(state.memory.reader_payload()).reader_payload
                        if self.bridge is not None else None)
             view = state.memory.reader_view(payload)
-            binding = build_native_read_batch(view.native_rows, view.native_masks,
-                torch.tensor([state.owner_id], device=self.device), self.adapter.layout, detach=False)
+            owners = torch.tensor([state.owner_id], device=self.device)
+            if self.policy.readout == "v8_clean":
+                binding = NativeReadBatch.base_only(owners)
+            else:
+                binding = build_native_read_batch(view.native_rows, view.native_masks, owners, self.adapter.layout,
+                    detach=self.inference_only and not torch.is_grad_enabled())
             unigram = self._unigram_read(frame, view)
             scope = (self.read_scope.bind(frame, view, expert_index=state.expert_index,
                         expert_codes=expert_codes, native_state_cap=self.policy.state_caps.native)
                      if self.read_scope is not None else nullcontext())
-            with scope:
+            with scope, (observer if observer is not None else nullcontext()):
                 losses, _ = self.adapter.run_native(lambda: self.query_forward(frame, unigram),
                     input_ids=ids, valid_mask=valid, owner_ids=binding.local_owner_ids,
-                    mode="query", state=binding.state)
+                    mode=binding.adapter_mode, state=binding.state)
             if (not isinstance(losses, Tensor) or losses.shape != labels.shape
                     or losses.device != labels.device or not losses.is_floating_point()
                     or not bool(torch.isfinite(losses).all())):

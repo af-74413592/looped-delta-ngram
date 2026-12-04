@@ -1,0 +1,2807 @@
+{
+  "schema": "pre_unification_archive",
+  "original_dev_head": "7cee6963fb6171e8f6b7d204deaf8a0e4eeea127",
+  "policy": "Original source bytes are copied without editing; weights and large datasets are excluded by an explicit file allowlist.",
+  "original_files": {
+    "docs/figures/v75_qa_scoring_20261114.png": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\figures\\v75_qa_scoring_20261114.png",
+      "sha256": "9f8897b44dd967825e2b1aadb2135e2bc4055334e5fb77ebbf4b88e881d6b8bc",
+      "bytes": 213558,
+      "kind": "dev"
+    },
+    "docs/memory_qa_evaluation_policy.md": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\memory_qa_evaluation_policy.md",
+      "sha256": "5112ff089b51d27971a32c0aa13218f9b8fdc1093ec2ed3aaf73cad6f7934500",
+      "bytes": 5534,
+      "kind": "dev"
+    },
+    "docs/v75_score_audit_20261114.md": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\v75_score_audit_20261114.md",
+      "sha256": "f2229f953f0a329e4b7546cc7001219ab6119177ce5da39cc31a708efba42443",
+      "bytes": 4394,
+      "kind": "dev"
+    },
+    "docs/v8_8b.md": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\v8_8b.md",
+      "sha256": "ddaa74fa646fb3a3b66c2cbf52bc1eb60debc01a6e811a2e4db754091736b932",
+      "bytes": 12958,
+      "kind": "dev"
+    },
+    "docs/validation/memory_qa_policy_review_20261114.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\memory_qa_policy_review_20261114.json",
+      "sha256": "cecaf3100d30b8c503b353be63b5e2de0f6d2616aafe5f8fa300f659c76b2ca4",
+      "bytes": 21067,
+      "kind": "dev"
+    },
+    "docs/validation/qwen38_expert_training_independent_review_20261115.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\qwen38_expert_training_independent_review_20261115.json",
+      "sha256": "ed010b920d1725720d6474b5d953990ea777a7683c413b75f692ee40280c3c7f",
+      "bytes": 2853,
+      "kind": "dev"
+    },
+    "docs/validation/qwen38_expert_training_review_20261115.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\qwen38_expert_training_review_20261115.json",
+      "sha256": "131ed57ec4de68f606b6586382070d9b516dbcced0b4ac230217f037b9db1bdb",
+      "bytes": 6659,
+      "kind": "dev"
+    },
+    "docs/validation/qwen38_unified_logs_review_20261114.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\qwen38_unified_logs_review_20261114.json",
+      "sha256": "85bd4b3dd5515de0956f526ef2b054ccac09d09d1801bd23d5dbc7fa1380a4c8",
+      "bytes": 7678,
+      "kind": "dev"
+    },
+    "docs/validation/qwen38_v6_null_readout_review.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\qwen38_v6_null_readout_review.json",
+      "sha256": "70cc1abf95fbca4b137eadc552dbbc744edab75f415f870c3c5be47771a364b4",
+      "bytes": 10462,
+      "kind": "dev"
+    },
+    "docs/validation/v75_selection_amendment_20261114.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\v75_selection_amendment_20261114.json",
+      "sha256": "53e63f07ab14f4b3e6e8ee32c4dfe7c2ea8ff3de93b4059bee46b181fc155663",
+      "bytes": 1564,
+      "kind": "dev"
+    },
+    "scripts/eval_v75_posthoc.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\eval_v75_posthoc.py",
+      "sha256": "bd1065c0f42faed6880f7b1825b73cb36b1fe2e38bc057e119878f57621ca4eb",
+      "bytes": 15669,
+      "kind": "dev"
+    },
+    "scripts/eval_v85_first_place.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\eval_v85_first_place.py",
+      "sha256": "8fd725c45651f9911d1dcd1ecb9baf24e977f6b082df1f95c7e36a1a12310e02",
+      "bytes": 21351,
+      "kind": "dev"
+    },
+    "scripts/eval_v85_terminal.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\eval_v85_terminal.py",
+      "sha256": "33eabee7264aa7ec270ff91a025983299cf8ac70656cbc2142a423d6f659e409",
+      "bytes": 3320,
+      "kind": "dev"
+    },
+    "scripts/eval_v8_clean.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\eval_v8_clean.py",
+      "sha256": "977f30a2c0cdb9a3ddfc6ae5445a8e5a9bec9c4af7e8c3b7b6f67c59075f0c35",
+      "bytes": 11345,
+      "kind": "dev"
+    },
+    "scripts/eval_v8_selector.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\eval_v8_selector.py",
+      "sha256": "6105d387fc4c41b176c271183bb0271fcf3fe66647c8ce5217b8af5c99ee4996",
+      "bytes": 39928,
+      "kind": "dev"
+    },
+    "scripts/evaluate_qwen38_memory_qa.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\evaluate_qwen38_memory_qa.py",
+      "sha256": "bf951c638cb56ec28d9d5e959cee95331c3bf926c2a7fa7332b4bfb3dbda9a92",
+      "bytes": 3263,
+      "kind": "dev"
+    },
+    "scripts/rescore_v75_evaluation.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\rescore_v75_evaluation.py",
+      "sha256": "36d3fa239320fc730d8cefffa4d6f365952f710517345e13fa9e3eb2b2fabc70",
+      "bytes": 11863,
+      "kind": "dev"
+    },
+    "scripts/run_v85_zero_shot.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\run_v85_zero_shot.py",
+      "sha256": "ddab27b054b17152badbe663a6cc4f72026402508506160dbcd9b7ff959ada88",
+      "bytes": 5087,
+      "kind": "dev"
+    },
+    "scripts/train_v8.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\train_v8.py",
+      "sha256": "dd9f1807f0e1b2a4bfbc0d1f1e83f8f0291b2c190248c71fee48e52bffa4588a",
+      "bytes": 129,
+      "kind": "dev"
+    },
+    "scripts/train_v85.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\train_v85.py",
+      "sha256": "259bf56ddfbba1589a2aafeb02b6580847888e99a9abdb361811d9d0001c5bce",
+      "bytes": 173,
+      "kind": "dev"
+    },
+    "scripts/train_v8_clean.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\train_v8_clean.py",
+      "sha256": "21cda634fe61bf8c91b23bbde85c2bc870714a4e174fe2fa896fb27ca5b00c8a",
+      "bytes": 27571,
+      "kind": "dev"
+    },
+    "scripts/v85_fork_training.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v85_fork_training.py",
+      "sha256": "0b2ed66c19764a4259e87780594d6ecce766f88f31a21031cf7451eae9449b16",
+      "bytes": 15015,
+      "kind": "dev"
+    },
+    "scripts/v85_write.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v85_write.py",
+      "sha256": "a669ddb7225e4cf0ac675f23e54f1850590483b60bd8f83cc39c3c4f7280a00b",
+      "bytes": 4873,
+      "kind": "dev"
+    },
+    "scripts/v8_clean_expert.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v8_clean_expert.py",
+      "sha256": "2b52d738dc469b924dee3819927723765499fefbe7e5166a1a09ca7477a72b82",
+      "bytes": 9478,
+      "kind": "dev"
+    },
+    "scripts/v8_clean_raw_lm.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v8_clean_raw_lm.py",
+      "sha256": "75946f5c0a6dc396ea065d770757a545cb9b620bf421a04fcdad230a03586473",
+      "bytes": 6804,
+      "kind": "dev"
+    },
+    "scripts/v8_clean_runtime.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v8_clean_runtime.py",
+      "sha256": "4dd8b0fcd589980fb798de3e000d142022f4f893416c438df3cfd7dafa1ed91f",
+      "bytes": 13470,
+      "kind": "dev"
+    },
+    "scripts/v8_fork_training.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v8_fork_training.py",
+      "sha256": "0279e7e9e326fa8980241a391b6f418800350670ea05e62febb6893e705e6df3",
+      "bytes": 36583,
+      "kind": "dev"
+    },
+    "scripts/v8_raw_lm.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v8_raw_lm.py",
+      "sha256": "84bdb09353ab7b106aeb3aa7bdde657e8933fdad3535e41f43e59ff8f70607d1",
+      "bytes": 6285,
+      "kind": "dev"
+    },
+    "scripts/v8_readout.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v8_readout.py",
+      "sha256": "df85e74745f519d6cd695bbb1aa1cd98fef2fed254a8a64a6ffc333ca485288d",
+      "bytes": 31333,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/memory_qa_scoring.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\memory_qa_scoring.py",
+      "sha256": "8c50205bca1dd82df8ca14e6743a0e63f7abc4b28b16f45650830362a45d8c37",
+      "bytes": 11485,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/expert_calibration.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\expert_calibration.py",
+      "sha256": "00d1b245d721bc36c100429f171b7f6deff7414a9b9b747c7266573cec477b39",
+      "bytes": 9500,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/qa_evaluation.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\qa_evaluation.py",
+      "sha256": "d3fba686e8294928b86368bf3627f8f6c98668729712bd9cdb0952dc91d18cbb",
+      "bytes": 13799,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/routing_diagnostics.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\routing_diagnostics.py",
+      "sha256": "a11f25632f3013037cf9b4af7d3205e9c47320429431940759877751ad2c000c",
+      "bytes": 8115,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/v8_clean.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\v8_clean.py",
+      "sha256": "9c782ca1657a4e1e306e1e44d28d806b0cd07ea79b72b0ba55a14c98d87acade",
+      "bytes": 8540,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/write_diagnostics.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\write_diagnostics.py",
+      "sha256": "cfab8b0a80bcbb749fc384c65c22db469bddf70e63babf5f2dd54b94e943882d",
+      "bytes": 5897,
+      "kind": "dev"
+    },
+    "tests/test_eval_v85_first_place.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_eval_v85_first_place.py",
+      "sha256": "e4105081d9d3b9a66f79162543d155502fd0250db068fb7b4032fbbec42dcc5e",
+      "bytes": 10101,
+      "kind": "dev"
+    },
+    "tests/test_memory_qa_scoring.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_memory_qa_scoring.py",
+      "sha256": "b93897fde16851c1c6ac453e88eaba16e79b5acffd0cf2cafdf5392b1fddcfde",
+      "bytes": 12740,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_expert_calibration.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_expert_calibration.py",
+      "sha256": "b3bf4634e058ab1f1e7ddeac5569b6d7538840d8d58ce544eb8253e2d0a66e12",
+      "bytes": 6044,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_null_logging.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_null_logging.py",
+      "sha256": "e0caca0d90ab783d0f3a68f10dab0a01c005f86b1fafc12b3ac36934792f6566",
+      "bytes": 12461,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_null_readout.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_null_readout.py",
+      "sha256": "439390e6adf73d15db8dfda9fa98b95438b00e4a0d68b151e911349915242749",
+      "bytes": 9982,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_qa_evaluation.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_qa_evaluation.py",
+      "sha256": "3c63b8a2c8005d7d57b8fd938f66b8c358c875e2e755ac37a6c7cbee140474dc",
+      "bytes": 11024,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_read_diagnostics.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_read_diagnostics.py",
+      "sha256": "3790189789dd346784410046b3cc43128bf7216e1a237e4d5504cef1172d4844",
+      "bytes": 11571,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_unified_logging.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_unified_logging.py",
+      "sha256": "274b6f21f9f2502c6900e4f5f2e4efe1f01f03fc697ec0155027dd10245fc60d",
+      "bytes": 5425,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_v8_clean_integration.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_v8_clean_integration.py",
+      "sha256": "4250c126551f2b4f4d2a3c1eb83d0e42a6b750925c33814b093da156dfecb207",
+      "bytes": 17230,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_v8_clean_readout.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_v8_clean_readout.py",
+      "sha256": "66211c3068730a790997b6ce9ace6ca33c16bd34a9681d756a87f6296751e3a3",
+      "bytes": 12451,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_v8_clean_runtime.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_v8_clean_runtime.py",
+      "sha256": "4ed82abbd680816e761d14492f62429679862bb4165a726c9dfa3547fb289323",
+      "bytes": 11820,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_v8_clean_writer.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_v8_clean_writer.py",
+      "sha256": "60998b1f88aa99a98e9803be8f1d99cbad7069ac3aa0548973c16ed3a75df8a0",
+      "bytes": 6291,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_write_diagnostics.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_write_diagnostics.py",
+      "sha256": "aa74401f5530821ecc9860c016ce36d42086069c0a8e00c9b99e854c97d5ff8f",
+      "bytes": 10110,
+      "kind": "dev"
+    },
+    "tests/test_v75_posthoc_evaluation.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v75_posthoc_evaluation.py",
+      "sha256": "c0117e76d9fc8854428769d87953fccdf349dbbfc50e2d571bdd6f9e017c5c5b",
+      "bytes": 22923,
+      "kind": "dev"
+    },
+    "tests/test_v85_fork_training.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v85_fork_training.py",
+      "sha256": "8414e5788614dfab46cba66035e4a93cd7bfb7c7c4e84e536989ba286e72d2ff",
+      "bytes": 15116,
+      "kind": "dev"
+    },
+    "tests/test_v85_write.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v85_write.py",
+      "sha256": "a29702c0a66e8c75f7936f29eeffe427c4f2cefc5c47e8c85314bc4459a44eff",
+      "bytes": 8507,
+      "kind": "dev"
+    },
+    "tests/test_v8_clean_eval_8b.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v8_clean_eval_8b.py",
+      "sha256": "5a6f179a5ce0db014facfaf6d89be9ab5bbc12bc2146014a4d34b06f129c7f6e",
+      "bytes": 7997,
+      "kind": "dev"
+    },
+    "tests/test_v8_clean_expert.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v8_clean_expert.py",
+      "sha256": "86b07b1bb8de6ea65fdd62907fb579110759687ea77105bc7d56e15da2b78214",
+      "bytes": 4300,
+      "kind": "dev"
+    },
+    "tests/test_v8_clean_runtime_8b.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v8_clean_runtime_8b.py",
+      "sha256": "0fec3e16fe82e0facd5219cd43826c06dbc660bba6586eedb5ce647f971265c1",
+      "bytes": 12008,
+      "kind": "dev"
+    },
+    "tests/test_v8_clean_training_8b.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v8_clean_training_8b.py",
+      "sha256": "ec2449461d843c3528e767dc7b9bfa766805739c71d84447b2728c1023ac3dd9",
+      "bytes": 9103,
+      "kind": "dev"
+    },
+    "tests/test_v8_fork_training.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v8_fork_training.py",
+      "sha256": "388f97b63236427dc6d225c501cfeba8a157207cc9b2f150ff87398de21f61e2",
+      "bytes": 21962,
+      "kind": "dev"
+    },
+    "tests/test_v8_raw_lm.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v8_raw_lm.py",
+      "sha256": "105e88b82b968b084723775c91595b8a74d84a8440cd175698a49ae548ba6f29",
+      "bytes": 12994,
+      "kind": "dev"
+    },
+    "tests/test_v8_readout.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v8_readout.py",
+      "sha256": "fd110697260c178acc9c339173c6715295be4c7f392631902c0b95cebafdeee2",
+      "bytes": 32826,
+      "kind": "dev"
+    },
+    "tests/test_v8_selector_evaluation.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v8_selector_evaluation.py",
+      "sha256": "8c12854e7b711ceb0d3d2104858fbe9c9b5f5aa119c94b3e8b8b52eee0ea5b0e",
+      "bytes": 18365,
+      "kind": "dev"
+    },
+    ".gitattributes": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\.gitattributes",
+      "sha256": "57649e59ffd9932a8eef4c3c6cc772d2328f4e2ef00e347de83b15ff2af6c511",
+      "bytes": 48,
+      "kind": "dev"
+    },
+    ".gitignore": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\.gitignore",
+      "sha256": "d1d8a2db17dcb43c33c802b28bd5987eb2ea075e6526c017e8600a8dfa510b85",
+      "bytes": 159,
+      "kind": "dev"
+    },
+    "README.md": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\README.md",
+      "sha256": "7be03e6e7be3371dc93989f169100c4875676286af08f1575a971f1f58fa5e9b",
+      "bytes": 18755,
+      "kind": "dev"
+    },
+    "configs/checkpoint528_eval.yaml": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\configs\\checkpoint528_eval.yaml",
+      "sha256": "9385ecb526360d99b6ebac72e0f13d3b7adff55441a9e2d31a0130b7bebf51e6",
+      "bytes": 243,
+      "kind": "dev"
+    },
+    "configs/continue400.yaml": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\configs\\continue400.yaml",
+      "sha256": "2044d7dabb1007ae8f3c2d54418fcbee343162f549cedc2ebe104c1e6162bb22",
+      "bytes": 178,
+      "kind": "dev"
+    },
+    "configs/curriculum32to528.yaml": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\configs\\curriculum32to528.yaml",
+      "sha256": "c454aa20d376cc5ec3119a2e1d25b27f0ccad2fcd77875a278d28ecb20fc747d",
+      "bytes": 227,
+      "kind": "dev"
+    },
+    "configs/gate_path.yaml": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\configs\\gate_path.yaml",
+      "sha256": "74bc5f4e0e0bb412b4d47e03f7bfc3788f4a4bcc47d0ef4290f3ff80a64317b2",
+      "bytes": 180,
+      "kind": "dev"
+    },
+    "configs/hops_eval.yaml": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\configs\\hops_eval.yaml",
+      "sha256": "112abb14d8c3693d3687343f425605476797c1154080d9ffd6c58bef53a97e8e",
+      "bytes": 413,
+      "kind": "dev"
+    },
+    "configs/hotpot_baseline.yaml": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\configs\\hotpot_baseline.yaml",
+      "sha256": "30adf3ec2640f545776db00ec61642cf68172921dd0d54ba1595e9d9c4e4f4e9",
+      "bytes": 312,
+      "kind": "dev"
+    },
+    "configs/hotpot_m1_h1_train.yaml": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\configs\\hotpot_m1_h1_train.yaml",
+      "sha256": "d5fe0021bcf25b2f84b1b1ebf3b0dd872e9ddf7a1bd724710fd5d83f46dd626d",
+      "bytes": 619,
+      "kind": "dev"
+    },
+    "configs/hotpot_m1_train.yaml": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\configs\\hotpot_m1_train.yaml",
+      "sha256": "8d8a6aa3d4dafa366f1c92c1db818bd30ad66e50542faa61d6b37370252b7635",
+      "bytes": 610,
+      "kind": "dev"
+    },
+    "configs/mixed_data.yaml": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\configs\\mixed_data.yaml",
+      "sha256": "254fb6302ad370284a2f2e14e4a4a87beea72fa8f7953f098ca9523cced6ccd7",
+      "bytes": 113,
+      "kind": "dev"
+    },
+    "configs/mixed_m1_h1_train.yaml": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\configs\\mixed_m1_h1_train.yaml",
+      "sha256": "9cd3d3ad72e60267d60df546cb14a1d11279a89125bc71fb18451d21a2fd1961",
+      "bytes": 503,
+      "kind": "dev"
+    },
+    "configs/mixed_m1_train.yaml": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\configs\\mixed_m1_train.yaml",
+      "sha256": "8688fe753a91bf940f95474a7fe8744138ab086939be8c6f282ef75455c0f0ac",
+      "bytes": 494,
+      "kind": "dev"
+    },
+    "configs/mixed_train.yaml": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\configs\\mixed_train.yaml",
+      "sha256": "853d856fff29ed211f5fd2cf465a6aeb8a96c4144fca004352097b9d2a8646f0",
+      "bytes": 317,
+      "kind": "dev"
+    },
+    "configs/p1_controlled80anneal.yaml": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\configs\\p1_controlled80anneal.yaml",
+      "sha256": "b5334a23617f23ad6524c171e5637039c2eb52f2da3bea5d99377bda67118917",
+      "bytes": 348,
+      "kind": "dev"
+    },
+    "docs/architecture.md": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\architecture.md",
+      "sha256": "822fe1435ee49d5a36fb6b2516c1ff53eec6d6bd819cc4c2729abdc14ffe3ff5",
+      "bytes": 11441,
+      "kind": "dev"
+    },
+    "docs/checkpoints.md": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\checkpoints.md",
+      "sha256": "05cd136a731e15e092f7a65944d6a9c378c3659f21a5f044cc22b5ca805a165f",
+      "bytes": 3461,
+      "kind": "dev"
+    },
+    "docs/known_limitations.md": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\known_limitations.md",
+      "sha256": "61c79fda56e5f861c7826680b23c4cd043c375ee33f6905b13cd64847fa6dd99",
+      "bytes": 4484,
+      "kind": "dev"
+    },
+    "docs/mixed_reasoning_design_review_v2.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\mixed_reasoning_design_review_v2.json",
+      "sha256": "8be0e4bda6ed93bc823c9b11276a25bc586043002628879c76c188bb14f4fdf4",
+      "bytes": 4832,
+      "kind": "dev"
+    },
+    "docs/mixed_reasoning_design_v2.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\mixed_reasoning_design_v2.json",
+      "sha256": "36dcd86b96847824ad9715328122208c95820b150029847284e57b4e131f8c2a",
+      "bytes": 17063,
+      "kind": "dev"
+    },
+    "docs/qwen38_array_priors.md": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\qwen38_array_priors.md",
+      "sha256": "42382cbb785152e0c9b537f3d654aa95c4bfdb7fe418984758aa2265d78af1ae",
+      "bytes": 6175,
+      "kind": "dev"
+    },
+    "docs/qwen38_expert_codes.md": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\qwen38_expert_codes.md",
+      "sha256": "d3a76953fb61b316bf985ab6d8f46aae7376f0eeaf01e39a73395995bae8d448",
+      "bytes": 16665,
+      "kind": "dev"
+    },
+    "docs/qwen38_scaling_plan.md": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\qwen38_scaling_plan.md",
+      "sha256": "baec7f540eefa0d10e8976fa01911cf178067e18343a7224e908122e98f9c318",
+      "bytes": 22485,
+      "kind": "dev"
+    },
+    "docs/qwen38_training.md": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\qwen38_training.md",
+      "sha256": "a0dd3d79c54cb30a91807edaf815ad383fb0f9e0ae46fc29695019a387cc40b3",
+      "bytes": 92171,
+      "kind": "dev"
+    },
+    "docs/qwen38_v75_correspondence.md": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\qwen38_v75_correspondence.md",
+      "sha256": "bf9bbd6be3ca6e614a4fc1f58f27c881fe4df7ad950bd88e1c89eb7b8a830148",
+      "bytes": 23444,
+      "kind": "dev"
+    },
+    "docs/v75_06b.md": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\v75_06b.md",
+      "sha256": "b8dc5de481bc1598668e0131e8e1e2cabfca0df2970a8f06bc2d31774f3d2408",
+      "bytes": 1952,
+      "kind": "dev"
+    },
+    "docs/v75_8b.md": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\v75_8b.md",
+      "sha256": "3c112245042b8d35f3dfab796f76371cebea33d5902f56ffa20e0695c95014e4",
+      "bytes": 16204,
+      "kind": "dev"
+    },
+    "docs/v75_kappa_diagnostic.md": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\v75_kappa_diagnostic.md",
+      "sha256": "a294c02d32e9f65f4ad5c7299aac30b90f5fdd6d81b17c5489ca48e09e8b825d",
+      "bytes": 4599,
+      "kind": "dev"
+    },
+    "docs/v75_long_stream_diagnostic.md": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\v75_long_stream_diagnostic.md",
+      "sha256": "e55cc5830533a624d1ed9967cf7387aaa0b3b8564ab135e992aa382910e765e5",
+      "bytes": 9059,
+      "kind": "dev"
+    },
+    "docs/validation/checkpoint528_load_receipt.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\checkpoint528_load_receipt.json",
+      "sha256": "485042fa3ad3acd48cd1c1a66c41982e80a9f64f81808029498951cb92078402",
+      "bytes": 9074,
+      "kind": "dev"
+    },
+    "docs/validation/cli_gpu_comparison.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\cli_gpu_comparison.json",
+      "sha256": "80cd5f0209794cad4c35e2f0f354058bf12f82f502c6a08b7a92541659f708c1",
+      "bytes": 5121,
+      "kind": "dev"
+    },
+    "docs/validation/cpu_suite.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\cpu_suite.json",
+      "sha256": "b63332d176c560116cd6bad950f1f7798f946d77c695dc9f8acb7840008e334c",
+      "bytes": 193,
+      "kind": "dev"
+    },
+    "docs/validation/evaluation_conditions_comparison.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\evaluation_conditions_comparison.json",
+      "sha256": "3479fef5220e9f1351af55bb684ee62cb84c375bb8e77ea89ea16fa2e515f5c6",
+      "bytes": 363,
+      "kind": "dev"
+    },
+    "docs/validation/gpu_refactor_comparison.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\gpu_refactor_comparison.json",
+      "sha256": "44e116fa6bd14e0d701809db1bf30f23f8c175d867f4903d2a078ff19320c687",
+      "bytes": 4553,
+      "kind": "dev"
+    },
+    "docs/validation/historical_checkpoint_audit.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\historical_checkpoint_audit.json",
+      "sha256": "b3f5ad2406b941f0a28f930d33d0b22ab096058ce321880cb97e2ef4a151b47a",
+      "bytes": 10339,
+      "kind": "dev"
+    },
+    "docs/validation/hotpot_launch_20261027.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\hotpot_launch_20261027.json",
+      "sha256": "e7c8176ff4c424f39dc607e16839483980b2392f65832b9d20e1a2ec0ee68a61",
+      "bytes": 3928,
+      "kind": "dev"
+    },
+    "docs/validation/m1_compatibility.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\m1_compatibility.json",
+      "sha256": "7fbb3b637e02ce2b7162e98fcc0548b7a757af9174028a584a8634d535284de1",
+      "bytes": 2377,
+      "kind": "dev"
+    },
+    "docs/validation/qwen38_backend_resume_review.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\qwen38_backend_resume_review.json",
+      "sha256": "b5a3758e6cab9c81cf16bbc7a387441fdb039ba6fa45cda7f2eb4a0809ec1afc",
+      "bytes": 4630,
+      "kind": "dev"
+    },
+    "docs/validation/qwen38_budget_v75_kappa_review.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\qwen38_budget_v75_kappa_review.json",
+      "sha256": "68013c2c88aaedd84cd017e403ba7485251b383b6b70a9823ca2a3e0141137e4",
+      "bytes": 3725,
+      "kind": "dev"
+    },
+    "docs/validation/qwen38_compact_bypass_review.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\qwen38_compact_bypass_review.json",
+      "sha256": "11abe9ea5ba4be6a6e4f18d12ac69612586e5d8771fc3f21ffac3a3b87b9f437",
+      "bytes": 5068,
+      "kind": "dev"
+    },
+    "docs/validation/qwen38_expert_code_review.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\qwen38_expert_code_review.json",
+      "sha256": "3243e9d478381a3e3551555f22613ef38b9350e4e245328a97e7326cad89bff1",
+      "bytes": 3243,
+      "kind": "dev"
+    },
+    "docs/validation/qwen38_expert_efficiency_review.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\qwen38_expert_efficiency_review.json",
+      "sha256": "31bac861c2671e71113a8bced927ae7de6b3f2ef2b139d615310ccb4b22cfb13",
+      "bytes": 12049,
+      "kind": "dev"
+    },
+    "docs/validation/qwen38_native_fusion_retention_review.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\qwen38_native_fusion_retention_review.json",
+      "sha256": "ee9e821ba25f640d6c904e9692b3a33f13c36abb3061087f9c364e513dedf6ea",
+      "bytes": 6856,
+      "kind": "dev"
+    },
+    "docs/validation/qwen38_native_widths_scaling_review.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\qwen38_native_widths_scaling_review.json",
+      "sha256": "811130d80d73b961a8cce5665c614ae2d59b4e57379d784bead73fb802fc6499",
+      "bytes": 31860,
+      "kind": "dev"
+    },
+    "docs/validation/qwen38_native_zero_init_review.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\qwen38_native_zero_init_review.json",
+      "sha256": "35d9ca6585e744454353ba5c8141248200978d5283db7e2c9c2a6f3290f8ac02",
+      "bytes": 4800,
+      "kind": "dev"
+    },
+    "docs/validation/qwen38_read_precision_zero_init_review.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\qwen38_read_precision_zero_init_review.json",
+      "sha256": "de2e2f2c6670ba72397157a68887e44825d3970c430b7604ee810beea6f1d950",
+      "bytes": 6559,
+      "kind": "dev"
+    },
+    "docs/validation/qwen38_routing_noise_reference.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\qwen38_routing_noise_reference.json",
+      "sha256": "137a48e822629d3f2129c5f84d294353782241b53e576d790b01ef3cb7aad9c6",
+      "bytes": 3426,
+      "kind": "dev"
+    },
+    "docs/validation/qwen38_training_path_review.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\qwen38_training_path_review.json",
+      "sha256": "9ee089740a70587b05f4c0f7b2b89d6b1cc2b95893f1801e47ab0b6c140f56c1",
+      "bytes": 4450,
+      "kind": "dev"
+    },
+    "docs/validation/qwen38_training_review.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\qwen38_training_review.json",
+      "sha256": "14da8a5700c56065313c5a82a7e25d3f75452df79d24b692fa0205df57101d57",
+      "bytes": 3115,
+      "kind": "dev"
+    },
+    "docs/validation/qwen38_v75_long_stream_review.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\qwen38_v75_long_stream_review.json",
+      "sha256": "9be4617d288024ce126da126df131fd8f899e00d6f2ee5050b1a52a6b9b95274",
+      "bytes": 9445,
+      "kind": "dev"
+    },
+    "docs/validation/v75_publication.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\v75_publication.json",
+      "sha256": "93d8c53de5030da5fc0d3e0bc25575a6af8bf2a35a179efcdae3c729a276c4dd",
+      "bytes": 41506,
+      "kind": "dev"
+    },
+    "docs/validation/wheel_build.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\validation\\wheel_build.json",
+      "sha256": "2145a999a31ad02a82e5790bcc907942a833fbdd1fc8f88c1d541875e022b61f",
+      "bytes": 251,
+      "kind": "dev"
+    },
+    "docs/weight_reuse_audit.md": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\weight_reuse_audit.md",
+      "sha256": "0f66869c30926483163fe6d50bc34fed572ac6e13a75fee48e90f4a8d880e2e4",
+      "bytes": 11180,
+      "kind": "dev"
+    },
+    "docs/writer_design/README.md": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\docs\\writer_design\\README.md",
+      "sha256": "3e3d0f09de781029f56c6106eec4632b26ced59df95bccf6f713bcb3eff27259",
+      "bytes": 15559,
+      "kind": "dev"
+    },
+    "pyproject.toml": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\pyproject.toml",
+      "sha256": "521f2dc19ae079c67bea7e26eb0d81ee5e0dd6cfa0b32773d4f34a706349bb28",
+      "bytes": 648,
+      "kind": "dev"
+    },
+    "scripts/README.md": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\README.md",
+      "sha256": "f50f867d9f1a11a0bec1107eec998144da7a56319f9b5123e744c0c0a1647558",
+      "bytes": 2090,
+      "kind": "dev"
+    },
+    "scripts/analyze_distribution_comparison.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\analyze_distribution_comparison.py",
+      "sha256": "0e5f296760f8d954011dacd92e4ce3e61f8f325370786021b134978ed29dae3d",
+      "bytes": 190,
+      "kind": "dev"
+    },
+    "scripts/archive_run_sources.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\archive_run_sources.py",
+      "sha256": "000baa281d7ecdbc06e8e56896f8556bb6f06d975d9ccaebd6db7c0d20f89f49",
+      "bytes": 2096,
+      "kind": "dev"
+    },
+    "scripts/benchmark_qwen38_array_priors.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\benchmark_qwen38_array_priors.py",
+      "sha256": "12fc3a73174ff0052eac4d17db4bf0ef83fa094a0319235c64496fd05207d50d",
+      "bytes": 8584,
+      "kind": "dev"
+    },
+    "scripts/benchmark_qwen38_expert.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\benchmark_qwen38_expert.py",
+      "sha256": "02c4bf4c92f9963dae4e79bc4bbd6ec19a8a4f5a7e87b3450d8a0f578c973139",
+      "bytes": 17423,
+      "kind": "dev"
+    },
+    "scripts/benchmark_qwen38_exposure_growth.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\benchmark_qwen38_exposure_growth.py",
+      "sha256": "489b3d4da890a023df3abf8abda4c4cce32ce1344f6d203b32bdb4ebfa8629dd",
+      "bytes": 4415,
+      "kind": "dev"
+    },
+    "scripts/benchmark_qwen38_row_lookup.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\benchmark_qwen38_row_lookup.py",
+      "sha256": "05c18d3105d19de349d8be7b5d6d1f1247267da04b93e6013621a9d546bc24c0",
+      "bytes": 7039,
+      "kind": "dev"
+    },
+    "scripts/benchmark_qwen38_scaling.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\benchmark_qwen38_scaling.py",
+      "sha256": "035234ada93aa4fbdce1c2a7e0c61da967372d37f89562ca7535811b945542f1",
+      "bytes": 16019,
+      "kind": "dev"
+    },
+    "scripts/calibrate_v4_excess_attention.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\calibrate_v4_excess_attention.py",
+      "sha256": "58b51cf890319f7d5f40e0a0435805d849d6dbd05bec6edcb36f21a4961d80c6",
+      "bytes": 20655,
+      "kind": "dev"
+    },
+    "scripts/calibrate_v6.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\calibrate_v6.py",
+      "sha256": "f9e3f11cb6996a26d40c1d6defa197e20bca48f5a89841f3beae33754a6b88e4",
+      "bytes": 25242,
+      "kind": "dev"
+    },
+    "scripts/eval_hotpot_natural_drift.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\eval_hotpot_natural_drift.py",
+      "sha256": "06ce801d2ccbb75dc8568e4323700002a1285bb47b64a77cf4441e76ff589faf",
+      "bytes": 15006,
+      "kind": "dev"
+    },
+    "scripts/eval_v4_natural_drift.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\eval_v4_natural_drift.py",
+      "sha256": "ed454747408cb66b64eb56b2087bea079e415da0ab88024abba556dbbd29660e",
+      "bytes": 32726,
+      "kind": "dev"
+    },
+    "scripts/eval_v5_curriculum.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\eval_v5_curriculum.py",
+      "sha256": "5f87e983f2d30c4747fa2347132d4bc1f9bdcfe5de8491548255de15285fca53",
+      "bytes": 43510,
+      "kind": "dev"
+    },
+    "scripts/eval_v5_natural_drift.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\eval_v5_natural_drift.py",
+      "sha256": "abf0042eb8679fa765969fb0f93b0a1c906b688bb263db191250cced219b6e33",
+      "bytes": 13136,
+      "kind": "dev"
+    },
+    "scripts/eval_v5_rerun_references.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\eval_v5_rerun_references.py",
+      "sha256": "293ccf84bfc88522ca588a304c7e288bf861e99a916ba3f09f4649cc84db0a00",
+      "bytes": 22558,
+      "kind": "dev"
+    },
+    "scripts/eval_v6_campaign.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\eval_v6_campaign.py",
+      "sha256": "303dc2628b9dd840091048b0ceeb365aaf6e962c4030310f944da73796b5c2ba",
+      "bytes": 29332,
+      "kind": "dev"
+    },
+    "scripts/eval_v6_readout.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\eval_v6_readout.py",
+      "sha256": "d5dfbc3bcc6863e77ca4ba5baded300540e5f13bcba7c4d4e4810ee32738abd0",
+      "bytes": 17811,
+      "kind": "dev"
+    },
+    "scripts/eval_v7_campaign.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\eval_v7_campaign.py",
+      "sha256": "82916a4d5b01a3cd0c0363a9d4a4eaad94c17d61fa0143da2ae64f424e1e1a25",
+      "bytes": 43378,
+      "kind": "dev"
+    },
+    "scripts/eval_v7_slot_retention.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\eval_v7_slot_retention.py",
+      "sha256": "544a38c3effe06c7de6f2a4a1c0d86287c3678941a5ffda96da960656eb42e26",
+      "bytes": 11722,
+      "kind": "dev"
+    },
+    "scripts/plot_fit_progress.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\plot_fit_progress.py",
+      "sha256": "c65a7719f5f94882624ac427094c8568d93fc48f9c861f31b228760e9b95f10f",
+      "bytes": 3661,
+      "kind": "dev"
+    },
+    "scripts/plot_v7_forgetting.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\plot_v7_forgetting.py",
+      "sha256": "356a14a32d631b3aad07e9073510090cbf64f5cd3626397e53ed010f3ccd1e0f",
+      "bytes": 10156,
+      "kind": "dev"
+    },
+    "scripts/prepare_v6_model_manifest.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\prepare_v6_model_manifest.py",
+      "sha256": "2d9595e281cfe1b8fdea8532b0256ccd58a2fb5cf29d51ef4d2290b5da816506",
+      "bytes": 7619,
+      "kind": "dev"
+    },
+    "scripts/prepare_v75_curriculum_inputs.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\prepare_v75_curriculum_inputs.py",
+      "sha256": "0895b5680a3821f7f14e8a06c8349b65731ab6b6ab093372868608ac4e516bae",
+      "bytes": 1123,
+      "kind": "dev"
+    },
+    "scripts/prepare_v75_simple_component.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\prepare_v75_simple_component.py",
+      "sha256": "3598303c595caded3b30d9344c3a9572fcfb72e006d8a1fa0541c91e9f9c5bf0",
+      "bytes": 11566,
+      "kind": "dev"
+    },
+    "scripts/prepare_v75_simple_sample.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\prepare_v75_simple_sample.py",
+      "sha256": "4398d05ef2fac9c2532b17e9e21e6e1db3b26e7529b79cbdebe5b6de2f8e0bdc",
+      "bytes": 9675,
+      "kind": "dev"
+    },
+    "scripts/prepare_v7_formal_worlds.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\prepare_v7_formal_worlds.py",
+      "sha256": "419201f2b363709a58e9d5cff59d9c029a1e12ce0ab866eaf4ea8796bc25c7c0",
+      "bytes": 35905,
+      "kind": "dev"
+    },
+    "scripts/prepare_v7_heldout_retention.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\prepare_v7_heldout_retention.py",
+      "sha256": "a35a5892a1c713beaf7b988e033844eebeae87627e58a284a0738fe792ce910d",
+      "bytes": 26254,
+      "kind": "dev"
+    },
+    "scripts/prepare_v7_natural_40m.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\prepare_v7_natural_40m.py",
+      "sha256": "f647e78e1677ab0e98c7ef2da187ba316c3317ea2a9ebedbfb5d5d1d0de5496a",
+      "bytes": 35487,
+      "kind": "dev"
+    },
+    "scripts/prepare_v7_natural_pool.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\prepare_v7_natural_pool.py",
+      "sha256": "878b12521af9aadc513900ba62ce089e6c12bf7f2e1fca2f52f262c4953fb6ad",
+      "bytes": 19357,
+      "kind": "dev"
+    },
+    "scripts/prepare_v7_pressure_sources.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\prepare_v7_pressure_sources.py",
+      "sha256": "827cd1c908fcbe6c1f763480351e51d33febf111cc379f636ab586862b78791a",
+      "bytes": 26049,
+      "kind": "dev"
+    },
+    "scripts/prepare_v7_raw_lm_inputs.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\prepare_v7_raw_lm_inputs.py",
+      "sha256": "92d7f7bb05f857ab43aeb8f5ae29591c207e8dc327b98dc1ad0b9cb94c7b9740",
+      "bytes": 12390,
+      "kind": "dev"
+    },
+    "scripts/prepare_v7_retention.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\prepare_v7_retention.py",
+      "sha256": "9bb9d8438e6dfe3d86c24d9866353313017416bdb79d128f3a95b5e8baa16b38",
+      "bytes": 31314,
+      "kind": "dev"
+    },
+    "scripts/prepare_v7_sample.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\prepare_v7_sample.py",
+      "sha256": "5efcb38e267f0f9bcd2826b2422b319578d66a5bc6d2b941ecb6345a7d8be6cb",
+      "bytes": 32289,
+      "kind": "dev"
+    },
+    "scripts/report_v6_hotpot.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\report_v6_hotpot.py",
+      "sha256": "ce14521e3d7376abe8e114760d7ba61161deb6b5c3127498e2b0c9ddf13b8b7b",
+      "bytes": 6847,
+      "kind": "dev"
+    },
+    "scripts/tiny_native_binding_probe.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\tiny_native_binding_probe.py",
+      "sha256": "3b810c3383e3ce1f2c8cadf412adb8d2a9765057e22e27fcadc7b1855d5c2330",
+      "bytes": 26237,
+      "kind": "dev"
+    },
+    "scripts/train_v4_e01.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\train_v4_e01.py",
+      "sha256": "61ed4db08cfbff44aff1fd175064beef19bfe39fc712c4266e00adfb4e292116",
+      "bytes": 77582,
+      "kind": "dev"
+    },
+    "scripts/train_v5_curriculum.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\train_v5_curriculum.py",
+      "sha256": "24fba0dfc682f24dd1e7b1ba2674f8e083f5cbd2fc6b4aa79f165a43fc1f2051",
+      "bytes": 41635,
+      "kind": "dev"
+    },
+    "scripts/train_v6_curriculum.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\train_v6_curriculum.py",
+      "sha256": "de6807a6cd9a28d3826ec901034b04303a3521dfdee33c2f994c5781063efe9b",
+      "bytes": 23921,
+      "kind": "dev"
+    },
+    "scripts/train_v75.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\train_v75.py",
+      "sha256": "7915e4dd406f8e575bcbd6187a2694b5560473dd4ed63696bddeead9b3a7fcc1",
+      "bytes": 3235,
+      "kind": "dev"
+    },
+    "scripts/train_v7_curriculum.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\train_v7_curriculum.py",
+      "sha256": "f4f9bc8ce9e059eec5f1ca3b9182c3ecbd47786d9aa167cdfab436555252d048",
+      "bytes": 76746,
+      "kind": "dev"
+    },
+    "scripts/v4_e01_data.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v4_e01_data.py",
+      "sha256": "a6902a4d5d4c2bfa57f187f3f21370510e3f1c1ee3eaaf920f7ded063994b1a8",
+      "bytes": 6760,
+      "kind": "dev"
+    },
+    "scripts/v5_curriculum_contract.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v5_curriculum_contract.py",
+      "sha256": "84907b9c60f6965150f9eb37299d57d39aa32084c3ee61851b89e2cc0add1998",
+      "bytes": 5239,
+      "kind": "dev"
+    },
+    "scripts/v6_hotpot_statistics.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v6_hotpot_statistics.py",
+      "sha256": "1b1b7ebe707fb5d07b87bf9c9aa3645ebbde539d5fa03d3111236609c1c3a9b5",
+      "bytes": 11045,
+      "kind": "dev"
+    },
+    "scripts/v6_readout_contract.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v6_readout_contract.py",
+      "sha256": "d62891d0c2fdd1a5d38a0873ab7f56a885e0f025419e22703fadec0925a9d2b8",
+      "bytes": 5479,
+      "kind": "dev"
+    },
+    "scripts/v6_rolling_gate_runtime.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v6_rolling_gate_runtime.py",
+      "sha256": "43f39148bfec596cafff4bc43bac21489e56120b96c4a8e3a587ed0080dab8c1",
+      "bytes": 17734,
+      "kind": "dev"
+    },
+    "scripts/v6_runtime.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v6_runtime.py",
+      "sha256": "2de803ce970a086378e9aa974e6400eee2b29e6cc872bfa8fbfdfeeb45985396",
+      "bytes": 12265,
+      "kind": "dev"
+    },
+    "scripts/v6_single_gate_runtime.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v6_single_gate_runtime.py",
+      "sha256": "67fcca3c633c1800bb11541045259459b566af5963b3204c6ba6c544315604fa",
+      "bytes": 13677,
+      "kind": "dev"
+    },
+    "scripts/v75_curriculum_inputs.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v75_curriculum_inputs.py",
+      "sha256": "43499c85301d754f1b19bd42f4064e98864f989851695fbdc1ffcc8ee9deb27f",
+      "bytes": 21267,
+      "kind": "dev"
+    },
+    "scripts/v75_kappa_diagnostic.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v75_kappa_diagnostic.py",
+      "sha256": "ad446fd8a1306649687ed8533e88f5bfc65919f744cd1685064a05a151abe32d",
+      "bytes": 14397,
+      "kind": "dev"
+    },
+    "scripts/v75_long_stream_diagnostic.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v75_long_stream_diagnostic.py",
+      "sha256": "9cbaa749570a60dced445f1408840b3156f9516adcc22e5543b153afcc20d515",
+      "bytes": 26994,
+      "kind": "dev"
+    },
+    "scripts/v7_answer_contract.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v7_answer_contract.py",
+      "sha256": "7e4a161289f17e4014d1f750de9deebb1de63f4934e71507f7cc2660bc8bca25",
+      "bytes": 1577,
+      "kind": "dev"
+    },
+    "scripts/v7_babi_facts.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v7_babi_facts.py",
+      "sha256": "9c90b025cfb90f26e8b64cf13bf03785157358d1427a92cba4c37b43ec4c46e2",
+      "bytes": 16627,
+      "kind": "dev"
+    },
+    "scripts/v7_budget.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v7_budget.py",
+      "sha256": "22545cfe969b9d4fcc1ac9a660c2ce3d73d5cb7c5ab785c9c37b977285fa8c3f",
+      "bytes": 12276,
+      "kind": "dev"
+    },
+    "scripts/v7_capacity_audit.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v7_capacity_audit.py",
+      "sha256": "e61c408f4da380cc5499f7d624b036ff79033103369fd22982b1cb60e5d85b29",
+      "bytes": 30050,
+      "kind": "dev"
+    },
+    "scripts/v7_curriculum_inputs.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v7_curriculum_inputs.py",
+      "sha256": "912d62d18ac258fd8008697b975c1a53af534541fec8a1707a6c39d42da829a4",
+      "bytes": 57168,
+      "kind": "dev"
+    },
+    "scripts/v7_evaluation_plan.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v7_evaluation_plan.py",
+      "sha256": "0af840f85f8d89e673ddd02a1fa322b61a56b9a6246959ac3f0511d90b2137a2",
+      "bytes": 38932,
+      "kind": "dev"
+    },
+    "scripts/v7_full_frequency.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v7_full_frequency.py",
+      "sha256": "1abd6067432b07e1731db5b0c870f76cb174ce31fa988ed9cc0f3eed18c9a23e",
+      "bytes": 10830,
+      "kind": "dev"
+    },
+    "scripts/v7_joint_inputs.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v7_joint_inputs.py",
+      "sha256": "78e00689c41e9632322c74c5b91fc740858429bdd01a7f39c70466ec1bfad7db",
+      "bytes": 14123,
+      "kind": "dev"
+    },
+    "scripts/v7_official_babi_test.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v7_official_babi_test.py",
+      "sha256": "834cb63a9a5429ad19d5c5ea199ff8c20fd52da1ceeed0a34424b8e8c0bd0a46",
+      "bytes": 13716,
+      "kind": "dev"
+    },
+    "scripts/v7_place_names.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v7_place_names.py",
+      "sha256": "2340135bb6a946dddcd0f6aab761d78b3a1cc87800c0049dd18e5e0da492ed38",
+      "bytes": 1679,
+      "kind": "dev"
+    },
+    "scripts/v7_question_contract.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v7_question_contract.py",
+      "sha256": "cd0364655b9f00517a425d2329f5e5bcfe36be2eb8a2b601f59c187d5091015a",
+      "bytes": 19517,
+      "kind": "dev"
+    },
+    "scripts/v7_raw_lm.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v7_raw_lm.py",
+      "sha256": "e8385834271cb8a91d6daf71fbd4250f090f9a805c0d8aca48789fbf1932d78f",
+      "bytes": 25159,
+      "kind": "dev"
+    },
+    "scripts/v7_read_path_age.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v7_read_path_age.py",
+      "sha256": "8441b0d32d0cc98ba281e7101aba936e0a53d395c1772afb0806a0dd0628499a",
+      "bytes": 15313,
+      "kind": "dev"
+    },
+    "scripts/v7_readout.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v7_readout.py",
+      "sha256": "04d78cc43f6642dd48772d9ba49e2affd08e77f37549025934cfe51168d6c007",
+      "bytes": 21682,
+      "kind": "dev"
+    },
+    "scripts/v7_runtime.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v7_runtime.py",
+      "sha256": "119d772647ae18ff1e1a7241ad0c08dfcfd99736314cf6f90be3b5a6d608a1c1",
+      "bytes": 58958,
+      "kind": "dev"
+    },
+    "scripts/v7_slot_retention_data.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v7_slot_retention_data.py",
+      "sha256": "3bb31e2af32b3dd3428d47bd9e10c29ccc1dd56b476c43d7238b3ac830e50a59",
+      "bytes": 18472,
+      "kind": "dev"
+    },
+    "scripts/v7_slot_retention_trace.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v7_slot_retention_trace.py",
+      "sha256": "929b6493f0c65dad7c7d0f38fe21b68116e41da5ac1f392be4b22e68a733f305",
+      "bytes": 32248,
+      "kind": "dev"
+    },
+    "scripts/v7_text_contract.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\scripts\\v7_text_contract.py",
+      "sha256": "239f942164c24af673d5c3641a5f603a9451307a4173fdca693ca455491e5321",
+      "bytes": 4229,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/__init__.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\__init__.py",
+      "sha256": "89d0cb51144de494f9c615385701da27797b577bc73cb26b210ee01ee0333eca",
+      "bytes": 109,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/__main__.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\__main__.py",
+      "sha256": "f38fd2f2c920c29c828645e87ed64743d567aaaef7fba7a15d2c7d7f8094f91f",
+      "bytes": 61,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/cli.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\cli.py",
+      "sha256": "243f88ec139de76164d62c2258e00da3ed501f7c2dffbf9ab2284c8330022dec",
+      "bytes": 1472,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/config.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\config.py",
+      "sha256": "0874fcdffcfd1bd621eb7b1d10e679547b3f0f10cd0943674c1b1f51f975a75b",
+      "bytes": 5936,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/data/__init__.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\data\\__init__.py",
+      "sha256": "e81c9ca111171bb4b228d467686c581852820a3fb070ea790301ed6dd6b24c0b",
+      "bytes": 873,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/data/generate.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\data\\generate.py",
+      "sha256": "0fbb452fe7f52886d1eed0a0f808cb965cb918f7d3204c4de0d1cdd3246f54dd",
+      "bytes": 4824,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/data/hops.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\data\\hops.py",
+      "sha256": "bc0cb3f5c34fd9cfc0607d9300713c8a13ecc8d67d12a04834a29d7630cde808",
+      "bytes": 12486,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/data/hotpot.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\data\\hotpot.py",
+      "sha256": "60ca1931812395728744479cbad41d31e31380bb106b1152809e5b37463448ba",
+      "bytes": 12884,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/data/mixed.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\data\\mixed.py",
+      "sha256": "023d95fb20e5fe0970bfe93effea3fb649223887b369f1e60a089a5b12c6ca59",
+      "bytes": 35950,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/data/schema.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\data\\schema.py",
+      "sha256": "c3506af1022329752426815cd8704750a6188ba2b630f904b60b37732ce73e50",
+      "bytes": 14268,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/data/worlds.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\data\\worlds.py",
+      "sha256": "d7aec1d2724c703aa00baba4b1a6f80cf63e05009f0ff831267c52362edc522d",
+      "bytes": 4949,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/diagnostics/__init__.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\diagnostics\\__init__.py",
+      "sha256": "5868aae1348a379eb321882a5ee20909d2255758a9bae2f1cce1c797acc33c83",
+      "bytes": 2821,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/diagnostics/audit.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\diagnostics\\audit.py",
+      "sha256": "1e42959300fed76e49407ae894bd4fca0a9833b38190a26dff9689bbb1f64e7d",
+      "bytes": 9959,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/diagnostics/common.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\diagnostics\\common.py",
+      "sha256": "f67e1246073db57853cd9c37b79967437451526cd2acd1ee0a0fcffe44ca09f7",
+      "bytes": 188,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/diagnostics/distribution_comparison.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\diagnostics\\distribution_comparison.py",
+      "sha256": "a3f8fff45bd873aa4b5b0bdef8f2a224a43a1c2084e465495d8b3300f72a76a4",
+      "bytes": 15200,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/diagnostics/distribution_gap.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\diagnostics\\distribution_gap.py",
+      "sha256": "bbfdcc121fe305727f47da0bbf61b3061e6d6f198dfbc0869adf05e37cfea16f",
+      "bytes": 28269,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/diagnostics/gate_path.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\diagnostics\\gate_path.py",
+      "sha256": "40cca3ca303b508797482ea329823132ad77f9207a162c818cc7ac4c7b2e0bc3",
+      "bytes": 16983,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/diagnostics/m1_compat.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\diagnostics\\m1_compat.py",
+      "sha256": "1ebf7fb8dc2e1a48e2e2d90f0a03ccd22d093a2ae1e732ad2064e6c2cdb49041",
+      "bytes": 5632,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/diagnostics/no_recall.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\diagnostics\\no_recall.py",
+      "sha256": "a076adf3595b81cca61b5063e45ebe763ce6467edf9ae68697b0154f3b04bf1c",
+      "bytes": 11025,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/diagnostics/provenance.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\diagnostics\\provenance.py",
+      "sha256": "10638edc698e778c787205c04ca5da7759b85790c5ea39e8af7a9d5c1c008e0e",
+      "bytes": 9113,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/diagnostics/readout.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\diagnostics\\readout.py",
+      "sha256": "aa971c61a6ea1710c1431aa034b6082d09add906db472005a8e465c5c0d63955",
+      "bytes": 11532,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/diagnostics/repetition.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\diagnostics\\repetition.py",
+      "sha256": "f210733b51b00da325675cf39500656a77e9f1b647b5fed18d504cd1b0bfd2f6",
+      "bytes": 19342,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/diagnostics/retrieval_gradients.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\diagnostics\\retrieval_gradients.py",
+      "sha256": "8f19bc92c262d78b293cd01682202a09524ed8872e75cc70517a35aadd0c13bf",
+      "bytes": 5051,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/diagnostics/rollout_shift.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\diagnostics\\rollout_shift.py",
+      "sha256": "9d9c9e68d5e46e75f853502210575a35490f6c8af5066bc774456c14c0f06c55",
+      "bytes": 9245,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/eval/__init__.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\eval\\__init__.py",
+      "sha256": "9477232457339b5643cb5c55fcf5c78d617f663bc4072b432e44280bd5166fd8",
+      "bytes": 20,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/eval/_hop_baseline.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\eval\\_hop_baseline.py",
+      "sha256": "b0eb1bc0ace59c3020ae95a605442ad3d5ff787281b30ee61e3bf7ce91383989",
+      "bytes": 4483,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/eval/_mixed_baseline.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\eval\\_mixed_baseline.py",
+      "sha256": "10696de27afb932cf41d77e84153d727ba7204afab0f02e683fcb3658e44465e",
+      "bytes": 5812,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/eval/baselines.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\eval\\baselines.py",
+      "sha256": "f894b1ecad3725fae8bf97c554033949804d66315fc2ed3abd4b21076891b937",
+      "bytes": 33723,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/eval/conditions.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\eval\\conditions.py",
+      "sha256": "32cbb0d6d3cde9b3e7fa55f94674a52d729577f8e77da8e3c9236d12a79020f8",
+      "bytes": 4018,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/eval/evaluate.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\eval\\evaluate.py",
+      "sha256": "9d8a8c126cd4868fb47069432183cdb630f1adbb2d1615602b90618aa7989c0c",
+      "bytes": 9735,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/eval/scoring.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\eval\\scoring.py",
+      "sha256": "3019529a554fcb368d3366ea3b65a91008ac7da58948d10099ead5a5e6111872",
+      "bytes": 15843,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/memory/__init__.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\memory\\__init__.py",
+      "sha256": "0b99b00393b23c72c43f69edc8377bd503c9475da8dbdfc88a4106bced333920",
+      "bytes": 340,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/memory/bidirectional_attention.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\memory\\bidirectional_attention.py",
+      "sha256": "41f5beb347f546de4107694909ff507a85950873204c0917d8cfb4ef5a1a2f57",
+      "bytes": 10605,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/memory/excess_attention.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\memory\\excess_attention.py",
+      "sha256": "342d29ef9802e848cb30aca8a570582a85b3c624be0d9a6cb684411cf2bd5fb5",
+      "bytes": 19035,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/memory/m1.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\memory\\m1.py",
+      "sha256": "ec2ef2457cf6be2845d8a8392632028d5f854e27abb5e5fc0ffd049573e64c60",
+      "bytes": 4537,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/memory/next_token.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\memory\\next_token.py",
+      "sha256": "ed12a083a7b4917baed5d023a20339266a249a49a26d40b9577cf638826659d6",
+      "bytes": 4267,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/memory/retrieval.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\memory\\retrieval.py",
+      "sha256": "9ded02b961be0da8e78f7e70506b6703e064263c86499bdf84eeecda47e189de",
+      "bytes": 9648,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/memory/state.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\memory\\state.py",
+      "sha256": "e19e630d7c3ca8cf8632ef80d3ddc0a9c0b69f48cb62ced0a99739e3bdc70328",
+      "bytes": 4502,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/memory/table.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\memory\\table.py",
+      "sha256": "8741f9b09bba03b6268b722704815e36e20f6e724c5c80619673ab52b7dca08d",
+      "bytes": 11976,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/memory/v4.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\memory\\v4.py",
+      "sha256": "cee6879fcff3b51e0746a3bb7d26e2c615e19737bfe5c30e09c5358a2eccdaeb",
+      "bytes": 21057,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/memory/v6.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\memory\\v6.py",
+      "sha256": "dc30ab8e155828edbd93f2a6aadfc29df024c94d0a6c445423a20b7353efca32",
+      "bytes": 7692,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/memory/writers.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\memory\\writers.py",
+      "sha256": "4e918f0c70c13d8663effacf2c3725ca10909f9674c1281d785efc69cc97a105",
+      "bytes": 5143,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/model/__init__.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\model\\__init__.py",
+      "sha256": "03a23819defb95827b66cbbd18a93fce22199883dc8460021c427b26bbfcf917",
+      "bytes": 68,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/model/episode.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\model\\episode.py",
+      "sha256": "3303ddc40e117eaaa662e54741a7251205cc58a652f9b2c38deb0c7562e02e2c",
+      "bytes": 8187,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/model/frozen_qwen.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\model\\frozen_qwen.py",
+      "sha256": "0396d6469bc3d8759ec63a1285aef612aee3c35c67587baa0290da0d2dc03945",
+      "bytes": 4978,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/model/gate.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\model\\gate.py",
+      "sha256": "8b20449b93c2aa752c1935949617a64e4fd4441c48e2bb80e669146e2863e4bb",
+      "bytes": 1776,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/model/pilot.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\model\\pilot.py",
+      "sha256": "37c6d90e2e66ce425e40ae26059f4032fd4e02df5abccdf7e5e6e0b562a1e8c0",
+      "bytes": 14278,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/__init__.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\__init__.py",
+      "sha256": "034302e6577cf6cdc9d57f7087c92681ab3740ba6b96402e8e3a4c0c224df886",
+      "bytes": 21,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/checkpoint.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\checkpoint.py",
+      "sha256": "c74f86abdee3d0fcf35195f3e0647062dd7266493b5e90e7963647309a1c576e",
+      "bytes": 25701,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/loop.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\loop.py",
+      "sha256": "99ff54715c0b07f0b6e35c6e29b919f026409ba4e4afed888ed5b7b03c363ef0",
+      "bytes": 27451,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/__init__.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\__init__.py",
+      "sha256": "2e94059348fee7e4546fc65729821ee0db57cbc21d37cf1ad40b1a36d5262e0e",
+      "bytes": 274,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/adjoint.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\adjoint.py",
+      "sha256": "73ff99ccbd7f83b1e453eabb55305ce14feebb72c3fefb943c36f8ce98251c2c",
+      "bytes": 21271,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/array_priors.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\array_priors.py",
+      "sha256": "f2350c2aafefb4322d8c1131aa89e176ffb8793f29336b412193a87b712764af",
+      "bytes": 34261,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/backend.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\backend.py",
+      "sha256": "eaf6d4f41476afb22e9c77178373504f29704731da8b5b6fceb12884021cef24",
+      "bytes": 29422,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/budget.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\budget.py",
+      "sha256": "0d72b744a3bda0050f876063a24463f618c53ab24db92d3e278d59bab59e5978",
+      "bytes": 18526,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/checkpoint.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\checkpoint.py",
+      "sha256": "e803aa71473cef61600cb1905c47b4b7a63b40d1ba92ff25e93d01229d5f5012",
+      "bytes": 26662,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/controller.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\controller.py",
+      "sha256": "c50729cc8d5b9ce54c45ddd898f108c35db979552bf4567abe8ea5b2718bccf2",
+      "bytes": 8548,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/data.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\data.py",
+      "sha256": "8c142b89213e38f87ed2de8de4884870cebd3e1501a2f95d1660fe1bc2b73eeb",
+      "bytes": 14983,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/drift.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\drift.py",
+      "sha256": "03c8b3a24764dde558720ec0f106b91a5d5d3500a93f6a788cef3ce11f6020f7",
+      "bytes": 31239,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/evaluation.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\evaluation.py",
+      "sha256": "4551838b6b3c8d158d46847261012509c7a4340fd1000158c970670b7d0cb819",
+      "bytes": 19824,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/expert_code.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\expert_code.py",
+      "sha256": "580f75b7c55e85206ab84a7fd5ee3b76c5290682b2a28b64f7349c5948dc37cf",
+      "bytes": 29157,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/expert_lookup.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\expert_lookup.py",
+      "sha256": "40de547ed19735352f7e3bf2b9c72775ab64d19b25c4731f730a399b33a50908",
+      "bytes": 10777,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/expert_storage.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\expert_storage.py",
+      "sha256": "f8b494c7e07005a1d262e94fd4c6f3bcb50e537f5df679cb03c378754ced3612",
+      "bytes": 1540,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/exposure_index.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\exposure_index.py",
+      "sha256": "526f52ede202d7e20de88da0f0657f514c2220a37b572c8630e844deaf134887",
+      "bytes": 11937,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/frequency.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\frequency.py",
+      "sha256": "d5f29fa0f25fc560f5dc4a0fa806445383278e72db789dfa25cce5a94c551c3c",
+      "bytes": 17924,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/fusion.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\fusion.py",
+      "sha256": "1d525bb190a07b11f7ee9f9bf1bf7da15dc2d3516f2729db1810229e272b73f7",
+      "bytes": 9795,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/long_stream.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\long_stream.py",
+      "sha256": "3079726f387b9c6e474c12fdc53d4e26b11aee76077e6c6cedcfab4c29262c23",
+      "bytes": 28096,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/memory.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\memory.py",
+      "sha256": "bff6cd0890f957eed207c5a1a2725cd189d1aacc4b0b0d561f833a86f22f70a3",
+      "bytes": 4477,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/model_binding.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\model_binding.py",
+      "sha256": "4b10141a8ede183270a49ce871a713dce80fa84e4c47d219799a33427f02f0b0",
+      "bytes": 12445,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/native_bridge.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\native_bridge.py",
+      "sha256": "e3b82207a30b8dcba1deb996f991837d3b5d96760d0a551542c8b5878ef1af12",
+      "bytes": 13603,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/native_capture.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\native_capture.py",
+      "sha256": "76940b5b22dd022a29bb9410718212fbc063dc6b8ea6bb8c7cd2663ddfeccf3b",
+      "bytes": 11631,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/online.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\online.py",
+      "sha256": "dfc69ad2e987236115fefe0ed1415f817f9bea5013c7feb927c8494cd511523c",
+      "bytes": 24862,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/priors.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\priors.py",
+      "sha256": "5e0397350012df9c3074ed86fb110af4c945f7caba33323a3c42081ca967ed59",
+      "bytes": 28390,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/read_precision.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\read_precision.py",
+      "sha256": "6504161547b19e4600d74c21333f8db1a7b2269b0cd1c6845d77060e12835816",
+      "bytes": 5129,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/readout_binding.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\readout_binding.py",
+      "sha256": "9048cde9734549669716e1a7592fed5ceb4aa281fc897b76b81f94dc58331cfb",
+      "bytes": 22296,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/retention.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\retention.py",
+      "sha256": "6a880d7f984338522cb39b80a215302d29cbc6d2a6429ef2253094677906ca57",
+      "bytes": 20773,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/retrieval.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\retrieval.py",
+      "sha256": "92a899b51cc99b445940ce310d5292c04762f44264737d52bad40ba10f06e292",
+      "bytes": 36628,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/row_index.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\row_index.py",
+      "sha256": "3bb7f9e8e67fede5015b9759562d6bff0abf34945641cfdd9dcb8b2a06c48733",
+      "bytes": 3535,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/runner.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\runner.py",
+      "sha256": "365d0ed10ae874069860a014d9d6ab552e37945cb1e20c43069ae6e2f52cd5fc",
+      "bytes": 15439,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/schedule.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\schedule.py",
+      "sha256": "1c299dcc9114b21a8526a818df433211dcb7a16e4df5a35c7e1ab2d366092e23",
+      "bytes": 21273,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/source_features.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\source_features.py",
+      "sha256": "7c4fcc2d532acead5bdbbd662657bd0e3a02b56e901d6385c73ac4cc369d5e5e",
+      "bytes": 25702,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/source_observer.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\source_observer.py",
+      "sha256": "b70c0be81e56f5878532f2c7fcae6a26b2e4d509361b6ca4e2652113160fe267",
+      "bytes": 6556,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/state.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\state.py",
+      "sha256": "f7189ed86afb0878649efaba9401ab5e1d0f63f461961925917f3769c0471e3d",
+      "bytes": 20371,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/successor.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\successor.py",
+      "sha256": "a2fb1276f8fdd14033cb653f922df832d334f508496c93bcdea716c8ba010632",
+      "bytes": 12693,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/v75.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\v75.py",
+      "sha256": "6d605d24636132e89d4dbb7690a86fdfb87236b5fbc7018230c87972692ab8ee",
+      "bytes": 16163,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/qwen38/writer.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\qwen38\\writer.py",
+      "sha256": "ea5fffa5310ec6aa612086bc7af5eff5ad342bd854d0e1bb5b5894529ae5f3fc",
+      "bytes": 29426,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/schedule.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\schedule.py",
+      "sha256": "270848f74a4de40d9ad3384781c9249e15ef1d40b7a02d1714d78eff3b43d638",
+      "bytes": 581,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/train/stages.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\train\\stages.py",
+      "sha256": "75d66f8841104fb58d4ad0d93c3dbc1f073cf3e340f036fcd02a57ae7eda53d7",
+      "bytes": 9413,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/utils/__init__.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\utils\\__init__.py",
+      "sha256": "a503f9561bda32ede95844f57f0b327c5fa5b532075fab6cd2979870c831101e",
+      "bytes": 21,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/utils/io.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\utils\\io.py",
+      "sha256": "ffbc0771722120bad491f11b2488b4fe22ef25678e3ad16960abcc3d0ac2c93a",
+      "bytes": 851,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/utils/rng.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\utils\\rng.py",
+      "sha256": "f5d6a2ed6194d99e46555c05039d714a0da79497154a7c0bc58501339ae1dab3",
+      "bytes": 3318,
+      "kind": "dev"
+    },
+    "src/looped_delta_ngram/writer_cost.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\src\\looped_delta_ngram\\writer_cost.py",
+      "sha256": "e3e9e15f92cad16ab5b1214db10a2c0ffac62a0bd11d0d16c9d6bb321f36bbfc",
+      "bytes": 11181,
+      "kind": "dev"
+    },
+    "tests/conftest.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\conftest.py",
+      "sha256": "2b2d427ea79372bae364456edbd7f78bcb56ca0dd366652706e36fa10af6f675",
+      "bytes": 982,
+      "kind": "dev"
+    },
+    "tests/evaluation_regression.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\evaluation_regression.py",
+      "sha256": "81fe29bd41f7502193bf8f9999dea59220882d6206b7ef35508c145795564662",
+      "bytes": 4842,
+      "kind": "dev"
+    },
+    "tests/fixtures/README.md": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\fixtures\\README.md",
+      "sha256": "571627de0a40dd9b2909bce20773cacb4e2171cfa59729b12f09cecb90c3596e",
+      "bytes": 1108,
+      "kind": "dev"
+    },
+    "tests/fixtures/legacy_reference_20261026.tar.gz": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\fixtures\\legacy_reference_20261026.tar.gz",
+      "sha256": "dcc2bc50c73e8d3a224a22c1b3d2dc7a7b3500ff5dde78f77b6005bf6c44846b",
+      "bytes": 143832,
+      "kind": "dev"
+    },
+    "tests/fixtures/legacy_reference_20261026.tar.sha256": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\fixtures\\legacy_reference_20261026.tar.sha256",
+      "sha256": "d9ba14e3f768ef3fe3a97f580a4d32e2579230d9c149428535242ed15c8697e3",
+      "bytes": 65,
+      "kind": "dev"
+    },
+    "tests/fixtures/mixed_baseline_scoring_160_v1.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\fixtures\\mixed_baseline_scoring_160_v1.json",
+      "sha256": "c7c841c47da3b6cdf875fab28a10f801e963c81765b2b88169400b1d9a4e35a7",
+      "bytes": 100619,
+      "kind": "dev"
+    },
+    "tests/helpers_cpu.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\helpers_cpu.py",
+      "sha256": "6c89c267d9351a0d46c6c84f63c8ecbe8579efe0f77b5ee7c53736925e8cf632",
+      "bytes": 3224,
+      "kind": "dev"
+    },
+    "tests/refactor_regression.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\refactor_regression.py",
+      "sha256": "003e5e28828e23a19400660a6d4e67690830d41c40c9ff3bb9949b0265a125e8",
+      "bytes": 12296,
+      "kind": "dev"
+    },
+    "tests/test_baseline_canonical_runner.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_baseline_canonical_runner.py",
+      "sha256": "ea5c3dcc566ffa282f404e351aff8bf30f29ac7ce2deb809b6a6ee0b96842be2",
+      "bytes": 11883,
+      "kind": "dev"
+    },
+    "tests/test_baseline_package_parity.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_baseline_package_parity.py",
+      "sha256": "7552311a198f3f81c139b202aaa97532366e70c67454c10980631d0a838df84c",
+      "bytes": 10051,
+      "kind": "dev"
+    },
+    "tests/test_checkpoint_package.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_checkpoint_package.py",
+      "sha256": "6d4356ef031fab730a717ce8ac0370116ac8d5039ede006410ff9fed79df4111",
+      "bytes": 42219,
+      "kind": "dev"
+    },
+    "tests/test_config_conditions.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_config_conditions.py",
+      "sha256": "82230ba635e16c777af5b8da6447b4d05443e5bfa7b4e0e87659ba98478eaca5",
+      "bytes": 7464,
+      "kind": "dev"
+    },
+    "tests/test_data_package_parity.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_data_package_parity.py",
+      "sha256": "a81a655988d100a753baa559be331dbe7a2ea17620a6df4ff354d1a701e19a9e",
+      "bytes": 11162,
+      "kind": "dev"
+    },
+    "tests/test_diagnose_gate_path.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_diagnose_gate_path.py",
+      "sha256": "b741b4b1730ba2b6d5df05b53ff0cecc1946977fec18a7e5b583991abc5dd9bb",
+      "bytes": 5204,
+      "kind": "dev"
+    },
+    "tests/test_diagnose_repetition.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_diagnose_repetition.py",
+      "sha256": "384dc0c5f43e20bd4e2d3f3e7ca0efff9a81e18d7a3aad50d2d9961824787deb",
+      "bytes": 6840,
+      "kind": "dev"
+    },
+    "tests/test_diagnostic_package_parity.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_diagnostic_package_parity.py",
+      "sha256": "28bb5708cf42e4e0081a056b3c9dc18608182da05ab94c3710929d95092f6290",
+      "bytes": 6023,
+      "kind": "dev"
+    },
+    "tests/test_diagnostic_paths.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_diagnostic_paths.py",
+      "sha256": "ed38bd05604b5de277e3aa372e0d9b0f65efef61588eb04a314118c84c1f82a4",
+      "bytes": 4013,
+      "kind": "dev"
+    },
+    "tests/test_distribution_gap.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_distribution_gap.py",
+      "sha256": "060742c9b6c7f7a11a2cceabe972d5ee3f68e8ea61ef7f74b7d2487efa3becf3",
+      "bytes": 11730,
+      "kind": "dev"
+    },
+    "tests/test_episode_training_protocol.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_episode_training_protocol.py",
+      "sha256": "d4fdf2380f1724bbcb4404cf8c91b3e1d6ab1e867bce797bb957d55f4b3aa4ef",
+      "bytes": 11917,
+      "kind": "dev"
+    },
+    "tests/test_evaluate_no_recall.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_evaluate_no_recall.py",
+      "sha256": "42feddb20af3267ca7b9c5bbe7a67708074886c28b72866e8d8934265aa5d418",
+      "bytes": 3392,
+      "kind": "dev"
+    },
+    "tests/test_full_table_retrieval.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_full_table_retrieval.py",
+      "sha256": "78277f6252b953b5bff2401529eb47772d05c03db594552f6f9ca63924a991bc",
+      "bytes": 14530,
+      "kind": "dev"
+    },
+    "tests/test_hop_memory.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_hop_memory.py",
+      "sha256": "5d1f17fd03e4d270c4a0277a991eecfd8a90072406d9f97908fa69a13c63a060",
+      "bytes": 21093,
+      "kind": "dev"
+    },
+    "tests/test_hotpot_data.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_hotpot_data.py",
+      "sha256": "b80b33b817754ae0667c141d23f641cdb0cd7c32e8550ed394ba9cda442c28a2",
+      "bytes": 10047,
+      "kind": "dev"
+    },
+    "tests/test_hotpot_scoring.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_hotpot_scoring.py",
+      "sha256": "83d8d211bf34cccde826d356caa33b946d9a8bd0e16c9094676f838ec13d20f4",
+      "bytes": 11099,
+      "kind": "dev"
+    },
+    "tests/test_hotpot_training_protocol.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_hotpot_training_protocol.py",
+      "sha256": "2097476e016d503c59b819f31f5e3415c6f9340510b7122c47dfa774ca46a424",
+      "bytes": 1502,
+      "kind": "dev"
+    },
+    "tests/test_memory.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_memory.py",
+      "sha256": "758fd32f3ce485ee55fd605381508e7c0ce49e0c82f0688b20cdf4c2cbb20c23",
+      "bytes": 17465,
+      "kind": "dev"
+    },
+    "tests/test_memory_package_parity.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_memory_package_parity.py",
+      "sha256": "50d52b86c46742aa0e18d7668a174fce8e6a1820c8c0bfe3026f11f8f3a3544c",
+      "bytes": 13782,
+      "kind": "dev"
+    },
+    "tests/test_provenance_diagnostics.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_provenance_diagnostics.py",
+      "sha256": "5987eab107016d2a0ef1ff3864043c363cf1da2cc506c98318b6965b8cafe47c",
+      "bytes": 5844,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_adjoint.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_adjoint.py",
+      "sha256": "6e12f8dacb99b249e797479274505685d44b7aa56ed42a481de5509cc3e2c65d",
+      "bytes": 11832,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_array_priors.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_array_priors.py",
+      "sha256": "3ce771419e0d9573a4efa1d4f1c4157b74671322da869e073ca968edef251392",
+      "bytes": 23651,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_backend.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_backend.py",
+      "sha256": "44c331afb19211310eb15214724c46dc6c0c7826434be56cf2725462c9247884",
+      "bytes": 32627,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_budget.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_budget.py",
+      "sha256": "60ac5e6ef190620727b7474147f3e8c2903403323240ffa406470d437c48b2a6",
+      "bytes": 19532,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_budget_controller.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_budget_controller.py",
+      "sha256": "903a5dfbc6f2d5b20e699198614b148fe77160ab81852865c5904747bfab5c43",
+      "bytes": 10377,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_checkpoint.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_checkpoint.py",
+      "sha256": "735a07a884cf177020f481973db8499cab22073578bd06518bca70e86e04b3f2",
+      "bytes": 20686,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_checkpoint_hashing.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_checkpoint_hashing.py",
+      "sha256": "9d706b1ca5f9f7be4647f93634ea694965603fb6d20e6fdff9040d219f34dd84",
+      "bytes": 1710,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_code_projection.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_code_projection.py",
+      "sha256": "af1f73554ffd693c304a9d7f2c99e2eaf19b3750f7b6c136457e20935865fa52",
+      "bytes": 3064,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_data.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_data.py",
+      "sha256": "e80b20a97b16dbaaa00c91c1aa171c03ae1c12689108cb377949eee152bf375e",
+      "bytes": 9034,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_direct_bypass.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_direct_bypass.py",
+      "sha256": "5029e0247e4259a556d54c1abddd54ca97cb654bb2cff074f6341497695e969b",
+      "bytes": 14404,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_drift.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_drift.py",
+      "sha256": "fb7b0469a0b02d1e89be35220b0b526ffb695bc97b59c746d886cc093d410199",
+      "bytes": 15018,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_drift_evaluation.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_drift_evaluation.py",
+      "sha256": "3a3b39399322036702cdc76f79769198cf84c04917b45cf498a5b3bc0f82e891",
+      "bytes": 8802,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_evaluation_queue.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_evaluation_queue.py",
+      "sha256": "dc6f1d2724aefee7cffb2ce37e4dcad6e62e79449f8d6987b36c941ddef17851",
+      "bytes": 13597,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_expert_benchmark.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_expert_benchmark.py",
+      "sha256": "9b03d429e1c0b98b0da1fef38ba1fb18769a73d8adcccb96ca49f2ff6a0cccff",
+      "bytes": 6671,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_expert_independent.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_expert_independent.py",
+      "sha256": "e3e82610b2ff597bd2631dd7502709ffc762c138c65be99dab72d82c02b36b9f",
+      "bytes": 19904,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_expert_integration.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_expert_integration.py",
+      "sha256": "baa05c7ec7d143643811c399b9da96ae15de31ec235cf606a5a81e460e719f20",
+      "bytes": 6126,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_expert_lookup.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_expert_lookup.py",
+      "sha256": "7cf59a9b29eff9ea96746c96da3d0f99787a5806c5ac5e643a035a73c42eb4ca",
+      "bytes": 14845,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_expert_storage.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_expert_storage.py",
+      "sha256": "c214b4942b5c0a85f433e33be11d4d046631adb2205e7298aeaa4aebb8ef2f23",
+      "bytes": 8350,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_frequency.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_frequency.py",
+      "sha256": "e10a00768fc7863188670abb72c63a3d5c307ddbe40af11fcbf24c611c7b4654",
+      "bytes": 11950,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_fusion.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_fusion.py",
+      "sha256": "32f9b9ec845e1ea46881312d5f764b3f0421a26eeca20dc9e5a66b4edefd3934",
+      "bytes": 9857,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_long_stream.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_long_stream.py",
+      "sha256": "6158b252a78a83cddf9583ca266ea6abbc92937421203ba2ef082749b5fc3c9d",
+      "bytes": 17420,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_memory.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_memory.py",
+      "sha256": "7252c1e74a80778c1623c10e7ab12e734d9a9279cf7656034f3fb41c0088fcea",
+      "bytes": 3172,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_model_binding.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_model_binding.py",
+      "sha256": "dda9ee75e41612f64421d74ade021ea414c8459c00c12be264a5343ad1e89970",
+      "bytes": 17368,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_native_bridge.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_native_bridge.py",
+      "sha256": "e3d1e70c5fdb91a2364d4fbd5b772a3b0d6c67ace216db8508e7c57bc5d58f26",
+      "bytes": 21366,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_native_capture.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_native_capture.py",
+      "sha256": "23097b10e0b0c3fbf0f868878118d08e7290366444db01549531e501e17c4390",
+      "bytes": 20456,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_native_identity.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_native_identity.py",
+      "sha256": "a7dfd9e661abb41a28e1eac85a22e1c5414d3a126fc3980e0a7df425c706d73e",
+      "bytes": 10531,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_native_training_stack.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_native_training_stack.py",
+      "sha256": "d47102bd331f75b0f3ea0838969625e7d5bb597378b306f55572eca3fcb08d91",
+      "bytes": 8282,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_native_writer_path.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_native_writer_path.py",
+      "sha256": "cb3761c6442a9542b3eba2e6c107007c1ad0df9c9ae4af8cf502b873aa0dcedf",
+      "bytes": 4808,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_native_zero_init.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_native_zero_init.py",
+      "sha256": "9655853b5033c1776f89456612f07c7165dce80ccab3aa8158660fe1514d7e6b",
+      "bytes": 13507,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_priors.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_priors.py",
+      "sha256": "28f85643bd4bcc8c11282c41e506ad6be7d44db516fb8dfd9687ce355c1af26a",
+      "bytes": 26677,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_read_precision.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_read_precision.py",
+      "sha256": "4d375e5958e04291f178adcd4e8ad5779c55e90a6d6bdd4c64f8d5e5c6c19a9f",
+      "bytes": 6641,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_retention.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_retention.py",
+      "sha256": "02cbc8e366fda94be5bf015eb0bf88274922c94fdf186541b0d5239a26fd175a",
+      "bytes": 26433,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_retrieval.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_retrieval.py",
+      "sha256": "fd3d2c33c9d3fbb809951f2d621fab04d712927ba67f00defc86faea0d7fc86f",
+      "bytes": 25347,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_row_index.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_row_index.py",
+      "sha256": "987674af85b91f109a6ce20f5a08f7642dfa0612d21d022240d17d48ae0cb2ea",
+      "bytes": 4532,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_runner.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_runner.py",
+      "sha256": "80c0218a20b923f018378bb96ee417fdff0159f7e195a8430a75f0ea236e195c",
+      "bytes": 7574,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_scalable_frequency.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_scalable_frequency.py",
+      "sha256": "02e67996b791bf3e28ab6322969eb90bcfa065dc774eed121f1b9acd53915a2a",
+      "bytes": 15859,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_scaling_benchmark.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_scaling_benchmark.py",
+      "sha256": "9b2c07e0428e30dabe26c68a725ae5c73696919641e6d41955a6679b5c6f8364",
+      "bytes": 5472,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_schedule.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_schedule.py",
+      "sha256": "f24865089e39d7d328b54d54538011a760a932f5e562a2013fd4cd9b902bbbd9",
+      "bytes": 25944,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_source_features.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_source_features.py",
+      "sha256": "acc3816ad9b276d9f268362ae2861cd577366ff03ce7603032b9c69325e1f770",
+      "bytes": 20589,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_state.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_state.py",
+      "sha256": "98ca545a19765f17f8a11145b9bb9f42ebbfe592eefec4dbcf3c6fe239f1ede2",
+      "bytes": 12617,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_state_caps.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_state_caps.py",
+      "sha256": "8be72612b174e80f6351c8d34e2b93a1833d147a27a1e873604ff3ff5f228ddb",
+      "bytes": 17270,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_streaming.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_streaming.py",
+      "sha256": "ddcae34b73b0a6df42a82aa1d63783dc2978419c64341d548602af61b19b8122",
+      "bytes": 16993,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_successor_writer.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_successor_writer.py",
+      "sha256": "78146199e67be4a2b62c4648df39f1b339da8cda3fb9922dcf6f620818364922",
+      "bytes": 20964,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_training_integration.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_training_integration.py",
+      "sha256": "ccb83632329cbe095711080a0d27cb29d426d00d706be81034995878ab7e954d",
+      "bytes": 11161,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_v75_integration.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_v75_integration.py",
+      "sha256": "f39cde7f8b09086dc01b9070131f39d7f63d750f1072b1d3f5d8ceedd1c5dbaa",
+      "bytes": 42149,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_writer_online.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_writer_online.py",
+      "sha256": "261ab2bb11a0803002f02c3b05d3c0fb4e136dc2a2c30162b252dd78ba5e37d2",
+      "bytes": 17769,
+      "kind": "dev"
+    },
+    "tests/test_qwen38_writer_training.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_qwen38_writer_training.py",
+      "sha256": "a5bd0e47d641a1ba1282f44cd8c33bdc5c99c3b31a1f943bbf6f109c8ca4f700",
+      "bytes": 12197,
+      "kind": "dev"
+    },
+    "tests/test_retrieval_space_protocol.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_retrieval_space_protocol.py",
+      "sha256": "fe402f84f0e1c6b6376ff59a9382a0c0f9a6b89c3427aa669f1ab81f62fe6979",
+      "bytes": 8744,
+      "kind": "dev"
+    },
+    "tests/test_runner_boundaries.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_runner_boundaries.py",
+      "sha256": "4d29e4fcfd72c35739a9bfe0a44b03413c9544a5bdc0cd1d7ed2e4c50d1dfadc",
+      "bytes": 21431,
+      "kind": "dev"
+    },
+    "tests/test_v5_curriculum_training.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v5_curriculum_training.py",
+      "sha256": "3b6d3c31621e4031741d6fb696d0a5ff84a392e94944a55392d1017e8029a4ac",
+      "bytes": 29224,
+      "kind": "dev"
+    },
+    "tests/test_v6_curriculum_training.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v6_curriculum_training.py",
+      "sha256": "d229dfabee1c269c13a0a9c0f1fe15cc79e39e37e6f61372721b4c964a234e55",
+      "bytes": 16184,
+      "kind": "dev"
+    },
+    "tests/test_v6_runtime.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v6_runtime.py",
+      "sha256": "f4a25ce072aac28b2a00bef6a8d9c8c3128308329176abc91acabbb44a0acacd",
+      "bytes": 8416,
+      "kind": "dev"
+    },
+    "tests/test_v75_checkpoint_diagnostic.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v75_checkpoint_diagnostic.py",
+      "sha256": "93d13570c9a3fa6eed53dba4290d4a2951135323a3ccb80e53dcd6bc087973d0",
+      "bytes": 9911,
+      "kind": "dev"
+    },
+    "tests/test_v75_curriculum_inputs.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v75_curriculum_inputs.py",
+      "sha256": "5cfb6243824f179daaebbab1a01c56893a024edf11342053327e4deef23150fa",
+      "bytes": 12938,
+      "kind": "dev"
+    },
+    "tests/test_v75_entrypoint.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v75_entrypoint.py",
+      "sha256": "6e79f708a6888def0ed40e14657b2a755ff59338dbdc3889255ca7486f5ffb4d",
+      "bytes": 3141,
+      "kind": "dev"
+    },
+    "tests/test_v75_kappa_diagnostic.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v75_kappa_diagnostic.py",
+      "sha256": "1729fbc27eadbc4f5ceb23e522363f372866aa797fed544c19c8ce625ed0a0b2",
+      "bytes": 16169,
+      "kind": "dev"
+    },
+    "tests/test_v75_long_stream_diagnostic.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v75_long_stream_diagnostic.py",
+      "sha256": "62204512c666661dcbdf880bd42075fd8328e6023a3056f6d0bcee5fe439bee2",
+      "bytes": 15944,
+      "kind": "dev"
+    },
+    "tests/test_v75_runtime.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v75_runtime.py",
+      "sha256": "b252d325aed5acbcf5e5c1fe7c5fe57ed098d87fe320014198961084e2213253",
+      "bytes": 14841,
+      "kind": "dev"
+    },
+    "tests/test_v75_simple_component.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v75_simple_component.py",
+      "sha256": "701bf21d0db236c0435af2f536c5d708566d811c50245f6b7528618a68e420be",
+      "bytes": 5148,
+      "kind": "dev"
+    },
+    "tests/test_v75_simple_sample.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v75_simple_sample.py",
+      "sha256": "f2b27cec7561a008de7dae6784e42fa9e146ca074367494ac2913388d7d1065b",
+      "bytes": 6348,
+      "kind": "dev"
+    },
+    "tests/test_v75_training.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v75_training.py",
+      "sha256": "e197021d0f49f9d7380a949332f32569d48a1d751e3ef22f8a4702747c2bd04c",
+      "bytes": 10424,
+      "kind": "dev"
+    },
+    "tests/test_v7_budget.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v7_budget.py",
+      "sha256": "85ed5c8beea48d03e6889d55a95072d9c7f9c636aa8fc562cca7ed023685e5d1",
+      "bytes": 13839,
+      "kind": "dev"
+    },
+    "tests/test_v7_capture_lifetime.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v7_capture_lifetime.py",
+      "sha256": "a4b9242f27fd032e049d44435e80859f25236763213aa42e71b372d90f5dd911",
+      "bytes": 6505,
+      "kind": "dev"
+    },
+    "tests/test_v7_curriculum_training.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v7_curriculum_training.py",
+      "sha256": "94d9caf03f5432fa1261d34995c66875762b77f9c48f0c8a3fa9f7d4c5761e82",
+      "bytes": 30680,
+      "kind": "dev"
+    },
+    "tests/test_v7_early_free_generation.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v7_early_free_generation.py",
+      "sha256": "64597b0dade333578b2fae33f7e817470e447ea26ab5cd9c8afba6f9117cbb03",
+      "bytes": 11415,
+      "kind": "dev"
+    },
+    "tests/test_v7_fixed_ema.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v7_fixed_ema.py",
+      "sha256": "2d835819f665fd8f9478e7757afc41e456d361da9d16735cd64dc4a292fb60a9",
+      "bytes": 12023,
+      "kind": "dev"
+    },
+    "tests/test_v7_fixed_ema_training.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v7_fixed_ema_training.py",
+      "sha256": "80d84e65e2170b38478edd369da7e98b16f5585a5989a391c3223217cd05d1ed",
+      "bytes": 3319,
+      "kind": "dev"
+    },
+    "tests/test_v7_joint_training.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v7_joint_training.py",
+      "sha256": "b4976b5b0f232c64f2e34981ebebea97bb183cbe2eb3d722a905b5ecdd831091",
+      "bytes": 16269,
+      "kind": "dev"
+    },
+    "tests/test_v7_raw_lm.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v7_raw_lm.py",
+      "sha256": "8e5fbcb8afa3043308335a3aa51e9a48566aee5c6b81676313cf0dd244973dd0",
+      "bytes": 15039,
+      "kind": "dev"
+    },
+    "tests/test_v7_raw_lm_chunking.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v7_raw_lm_chunking.py",
+      "sha256": "a2b05748d26b457c12d9d1c20cf9fa342ebaac19599e06c30d31d2907cc93494",
+      "bytes": 11756,
+      "kind": "dev"
+    },
+    "tests/test_v7_raw_lm_inputs.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v7_raw_lm_inputs.py",
+      "sha256": "f6a7e2b6203c8e0b77d0c41d19eef56a8568b3966b15802b5e223c97fc5e3ae5",
+      "bytes": 11811,
+      "kind": "dev"
+    },
+    "tests/test_v7_read_path_age.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v7_read_path_age.py",
+      "sha256": "7700dac3986f80de87797aca12f4fc89596ce4178ec7941d5a1cb7ae61035ea9",
+      "bytes": 13227,
+      "kind": "dev"
+    },
+    "tests/test_v7_readout.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v7_readout.py",
+      "sha256": "af11bbe9fd6405fbd8f280e2187920b370abec20b59dcd60e41822663d7b96a3",
+      "bytes": 3045,
+      "kind": "dev"
+    },
+    "tests/test_v7_runtime.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v7_runtime.py",
+      "sha256": "b6389220199492dcb7b6a1463e9a0018803ba41295fc14f43ee67e19b419bb9e",
+      "bytes": 38098,
+      "kind": "dev"
+    },
+    "tests/test_v7_slot_retention_trace.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_v7_slot_retention_trace.py",
+      "sha256": "ab2f809c1153dad0e921c3db6bdd0091540a4370daabe2f82c31f5de7831472f",
+      "bytes": 18723,
+      "kind": "dev"
+    },
+    "tests/test_writer_cost.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\looped-delta-ngram-master\\tests\\test_writer_cost.py",
+      "sha256": "0094068d39848b6d971e6dd42966dc4af4d032565e5ba4a9663c95150ad90aa0",
+      "bytes": 10272,
+      "kind": "dev"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/addressing.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\addressing.py",
+      "sha256": "2d7c04c45534e12d293a1711484b5981d5feef62fab4b143d1d984931dccb601",
+      "bytes": 14433,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/artifacts.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\artifacts.py",
+      "sha256": "e9890bd705bfce5d7d01e5b22b8488cc1974dad06d3d3ae72de058380b74e866",
+      "bytes": 15265,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/attention.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\attention.py",
+      "sha256": "9dcdc5d00b0a30a27db31053843d8ee974be332bff90e8846041c87a838e1ba0",
+      "bytes": 2347,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/audit.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\audit.py",
+      "sha256": "11f206656651026d0a6642eddc21ad7c30c6259b0adb5c66db57a2239d6d629f",
+      "bytes": 7523,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/backbone.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\backbone.py",
+      "sha256": "11fbb338dfd57043807e4ad6809b2e9f68aba4fe7076e4f8f934b0dbe476cc6e",
+      "bytes": 15691,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/binding_probe.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\binding_probe.py",
+      "sha256": "c8ca99eb216667eadf60ef902b5e4e14286bf531e3b7a83fc4285dec89dc74d0",
+      "bytes": 17509,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/budget.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\budget.py",
+      "sha256": "eafda17337fe0db8c74b08476d0bf03edabf6487856e70e081fd2fb526d0058f",
+      "bytes": 9219,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/checkpoint.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\checkpoint.py",
+      "sha256": "240ee4def723611e2a6fedb6e659ab0a13e19787f23ae62524aada04a2e7ba3a",
+      "bytes": 23183,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/cli.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\cli.py",
+      "sha256": "cfd0f7b2e7e26379d60965d9ba7f38560f735920943b06f78a815dd8131325d4",
+      "bytes": 11879,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/config.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\config.py",
+      "sha256": "e32e965e94dccbf8c408e07fcfcf681276a0462cb66fcabdfff444655b556f01",
+      "bytes": 3950,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/data.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\data.py",
+      "sha256": "35d0ab1230490baea9ab92d47c5a38fc408c88ae9a62f0cf36ffb71aaea38491",
+      "bytes": 12512,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/diagnostics.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\diagnostics.py",
+      "sha256": "55a44f5549a40787a35879ed9c0c5173efff5e7dddc33d989a02aecf316409c2",
+      "bytes": 21198,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/drift.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\drift.py",
+      "sha256": "608b1168257f76818d4a6963ff26a7d0f0d8e0f6fefded59a8a99a1823a15e9a",
+      "bytes": 12596,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/evaluation.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\evaluation.py",
+      "sha256": "7b36f3aaabaaad97e5e9dcd6e6a996809efc250c93aa844de9391a36c85cf207",
+      "bytes": 36431,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/export_curriculum.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\export_curriculum.py",
+      "sha256": "e49f2455ffd9f25cead67cf178bb585c8ec94d960ca3fa4170626e20bc488711",
+      "bytes": 32528,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/features.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\features.py",
+      "sha256": "003ed5e7cad53f98886cc9ef387d1caba7ae0443e43802f0d28cbcd1d3a9b4c8",
+      "bytes": 5151,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/key_diagnostics.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\key_diagnostics.py",
+      "sha256": "38d7f5b55afcbd52ec9b8c4d10e2c97d3771d882fbbf1e1766e3b1d81d198e39",
+      "bytes": 28991,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/memory.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\memory.py",
+      "sha256": "359dafe528b57deeeaa9234c4928c5ad180b200c8e53bc3feb5c673d02fdf143",
+      "bytes": 16834,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/modules.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\modules.py",
+      "sha256": "0aab3caae37ee3cccb5c9e186cdd483bae3d3cafd4b47762ae54b52a38c32e0f",
+      "bytes": 19869,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/numerics.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\numerics.py",
+      "sha256": "0b8c06d084c154018bd49b98367b4132f5ef2cae2e8eaee563d32d066b6b9cfe",
+      "bytes": 2895,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/probes.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\probes.py",
+      "sha256": "fcd2e764657b10c5e301bb87341100435e5c138963310f9eb77b78519babb1d2",
+      "bytes": 7072,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/runner.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\runner.py",
+      "sha256": "589cd032815530ead77a27b4be53332b89235f83321c32c4161f05bf925b0da3",
+      "bytes": 16512,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/scoring.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\scoring.py",
+      "sha256": "d19709167fc879f751b538788fd82d2576acac1e65697410a1f6128288fe79b0",
+      "bytes": 10402,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/smoke.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\smoke.py",
+      "sha256": "177671e4384a81a5566879b1637cf5b5d9fe55822adf5c2632d398eeb959e569",
+      "bytes": 20007,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/source_trace.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\source_trace.py",
+      "sha256": "7b946cc219bffeadbc70572a66c18b388436c9f61ee2e317c6d6bcb277d1bfc8",
+      "bytes": 4941,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/text.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\text.py",
+      "sha256": "179b41e635c94364b97db851b4107305d2b99336d578ac0da5edb64db7b9a495",
+      "bytes": 6271,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/training.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\training.py",
+      "sha256": "f9d721567fe373fc8fd3f70ff03947b5d45df3307a03bb93345bae11a0d938b8",
+      "bytes": 25864,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/__init__.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\__init__.py",
+      "sha256": "60493823fabe74298a635801d68d8b9788510747f6e273605acdf6d55dbf1c0b",
+      "bytes": 337,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/src/bucket_delta/__main__.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\src\\bucket_delta\\__main__.py",
+      "sha256": "3129adff95e0f38b87ab34cddfc27082c7892bcaec267ff5d40f160fdf55b44a",
+      "bytes": 61,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_addressing.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_addressing.py",
+      "sha256": "47da90c444f2d9392f97302d07601d5e0a4f569a5d36430281fb0beb32bb88cc",
+      "bytes": 5273,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_artifacts.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_artifacts.py",
+      "sha256": "7f664b5392e2e0e083cd5915197efd272f9b4a9b8487c6d8ba1d7ed2559de83e",
+      "bytes": 11230,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_attention.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_attention.py",
+      "sha256": "e97d0627209862fae568ad9ae6409fae9467d8e15d29143588ffd07c01366cea",
+      "bytes": 2316,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_backbone.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_backbone.py",
+      "sha256": "7aac033daff4d4e49d03e4f469630f0dd52f5251f5d1ca2fc5258a6db97e07d0",
+      "bytes": 12628,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_batch_training.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_batch_training.py",
+      "sha256": "0329bb7537cfacbf8456aeb80f1de2e2236a99645138d7a99b99c0c19b66f711",
+      "bytes": 10465,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_binding_probe.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_binding_probe.py",
+      "sha256": "9272729afab2400622f9fd5bd799819761e354dbc2fc8f9203ba18516002be5e",
+      "bytes": 5596,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_budget.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_budget.py",
+      "sha256": "455f69f7b032475c10a9b1532d85f343e3854aa7f1c3cfbba49c5fdf59d8080f",
+      "bytes": 3365,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_checkpoint.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_checkpoint.py",
+      "sha256": "2630735e4bbc131eae7c06a29284cb3330604d7cd293bf1d7f2cbd492414e9f9",
+      "bytes": 13863,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_cli.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_cli.py",
+      "sha256": "4bbf850be08e41e54b43a7a72c1f9fecc0f23ef321e1626295e4c14eb68d9fe9",
+      "bytes": 14594,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_data_export.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_data_export.py",
+      "sha256": "24250b920b80895d75137ebe099b966a26e17fbb6d5b36223a405475f6a671cd",
+      "bytes": 22053,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_design_contract.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_design_contract.py",
+      "sha256": "cfca78553abb7589b8c1e7c04c035cccd1cfcd33f5061d4f3d5f78476fcf9345",
+      "bytes": 4096,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_drift.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_drift.py",
+      "sha256": "7a11aab62a015e79fa0b37b8c649d89a652aa343d391a937c8e2324527c91e65",
+      "bytes": 4914,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_evaluation.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_evaluation.py",
+      "sha256": "03e5c6f04b027cce544ddad5d33a8a8b7b78a7d3374d7ea25095fdb0e0f5b6f1",
+      "bytes": 7834,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_evaluation_alignment.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_evaluation_alignment.py",
+      "sha256": "1ca988c2777c3ec2f99d28f24fa79de689081d5bcf582d8869872a0832b44097",
+      "bytes": 6163,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_evaluation_provenance.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_evaluation_provenance.py",
+      "sha256": "c313f19101043b42a7e4cca9d5facbb816f0802fcc90bbf6a793a207ed1ba2c7",
+      "bytes": 5705,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_evaluation_rx_gates.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_evaluation_rx_gates.py",
+      "sha256": "f8a9fd8da12bcacc8c6bb59514bfc46a456917809a9c0b10c42d07d62ab6c2a4",
+      "bytes": 5021,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_evaluation_write_metrics.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_evaluation_write_metrics.py",
+      "sha256": "3cc1c154d595f46bda5a09f5c1d12bc513f1b19e7dd8b29bd30293c0db74f2cf",
+      "bytes": 7422,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_h1_center.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_h1_center.py",
+      "sha256": "e16e0418e3a5069d8236a5c09ca204d7d3b22fb036b9f059a7e631b14516e206",
+      "bytes": 5011,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_homogeneous_readout.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_homogeneous_readout.py",
+      "sha256": "dbf6f69995a4797ff679e5c98ca1faea805935d7593e797822310d5c2fd29105",
+      "bytes": 5962,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_key_diagnostics.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_key_diagnostics.py",
+      "sha256": "986ecdaf5da88705dfb5d3c344c3748bd559b1ce7d97e29c8dc55ecd09e7aa61",
+      "bytes": 15154,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_memory.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_memory.py",
+      "sha256": "2a245d293085061f46c1f9e2345ada78ebaaecf240d54b93e49baa7dc3a6e5fe",
+      "bytes": 18325,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_modules.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_modules.py",
+      "sha256": "f152c783a37cdb6ecff13c7033d47004b139c37c96302aee00f5038bb3de6123",
+      "bytes": 19829,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_numerics.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_numerics.py",
+      "sha256": "47181b88a05c652c429c696335d22ba134838e1c1687d7613dff6ce61744efcd",
+      "bytes": 2282,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_probes.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_probes.py",
+      "sha256": "bdafe7c15eefcc88a3f90329660f27f4556a0131329b44ba4ca3e9b7181ceb28",
+      "bytes": 4650,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_readout_arms.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_readout_arms.py",
+      "sha256": "915e34eb544a1a58d71444aae8bfdc40585cec431ac715da874bc2adb47d43c8",
+      "bytes": 6453,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_resident_validation.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_resident_validation.py",
+      "sha256": "013ad132e0972f275c09fce39fa0fe68e22612d7811159b85686b3099b7b2991",
+      "bytes": 5041,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_runner_audit.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_runner_audit.py",
+      "sha256": "95506c5518e52193f1a45229189a23aafb1cffd1ea50eea7ad27d33bb7b0b35a",
+      "bytes": 13083,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_shared_hidden_keys.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_shared_hidden_keys.py",
+      "sha256": "0054e52e4d92c1321bba7855461cf0768a042f4283158522682ba6b175b76020",
+      "bytes": 7645,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_smoke_initial_geometry.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_smoke_initial_geometry.py",
+      "sha256": "ad03c1a0992df56939645c16548988d26bd891b9a0bef17cd5d7a88695093c55",
+      "bytes": 3667,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_source_features.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_source_features.py",
+      "sha256": "477d7fb27129949f6dd87f8c26ab1720f62b528e2dfc50c5f4f7059bc428e499",
+      "bytes": 2228,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_source_trace.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_source_trace.py",
+      "sha256": "3f20fd9151cc6aae32efbbdab837da4d332e2385da46d873b3502cd8dce44eff",
+      "bytes": 4961,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_text.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_text.py",
+      "sha256": "508c6f2a9c46683dd7055bc84bf654f3962984e67a42326687eb96cbf57742f2",
+      "bytes": 3346,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_training_windows.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_training_windows.py",
+      "sha256": "5e8054501b944ebbbf0cc6864576cceadf2e75ba716d965270e70c58eebf4c38",
+      "bytes": 20615,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_v101_occupancy_read.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_v101_occupancy_read.py",
+      "sha256": "cee45602b5f19fc59e0c87c56d061cad0f0d78886a6892506f690af24e2d8115",
+      "bytes": 6748,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_v103_explicit_reference.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_v103_explicit_reference.py",
+      "sha256": "b3a660dec0cd5bb9004c490ea83995f66178f57e5e634bb7d95065e78a187d58",
+      "bytes": 12100,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_v10_occupancy.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_v10_occupancy.py",
+      "sha256": "f024f826359ce6881c8acf68504c85c70df90a36d3f55d651dc48120cb7dc7d2",
+      "bytes": 4746,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/tests/test_write_diagnostics.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\tests\\test_write_diagnostics.py",
+      "sha256": "d01d646a007d9744859e832cdbffd678c48b854e260bdcfe17e45401f712327d",
+      "bytes": 12849,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/configs/qwen3_8b.example.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\configs\\qwen3_8b.example.json",
+      "sha256": "6b8c088122505d7340ef533027e1bdd7984ee57a7f712b2d7a1276d3747cf7e4",
+      "bytes": 1340,
+      "kind": "bucket"
+    },
+    "legacy_reference/bucket_delta/configs/qwen3_8b_X.example.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\bucket-delta\\configs\\qwen3_8b_X.example.json",
+      "sha256": "2cf3651632b0ab56d9c66d1a686ad46b0d8727ca89ecb8d47915ef80bd46427a",
+      "bytes": 1456,
+      "kind": "bucket"
+    },
+    "legacy_reference/parity_refs/reference_paths.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\unification_20261204\\reference_paths.json",
+      "sha256": "a7515a2e19f34465687f3cc4301f6a75aa0f82d5e0d8f1f30893064d31023dd8",
+      "bytes": 713,
+      "kind": "parity_reference"
+    },
+    "legacy_reference/parity_refs/mean_reference.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\unification_20261204\\mean_reference.py",
+      "sha256": "07a98d7a2a0b9936868aa8c7b0d3f7c6773d18900e6a9ddb5dcfaadb7be060a9",
+      "bytes": 4613,
+      "kind": "parity_reference"
+    },
+    "legacy_reference/parity_refs/native_reference.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\unification_20261204\\native_reference.py",
+      "sha256": "c2ce6b3eb137f89a2d1b0b86beda21c1c8d8fb04e2f9d108eecfd1b3561bfd0e",
+      "bytes": 2270,
+      "kind": "parity_reference"
+    },
+    "legacy_reference/parity_refs/dev_before.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\unification_20261204\\dev_before.json",
+      "sha256": "d2a801d0cbbb2cbebf25a96264c9cae49b178374f9fc17439baf6f3de75e58d8",
+      "bytes": 42544,
+      "kind": "parity_reference"
+    },
+    "legacy_reference/parity_refs/bucket_before.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\unification_20261204\\bucket_before.json",
+      "sha256": "b3ce17c62f55c1cda53f99a62135cc1dcadeacbb246bd2538fcdfddcaffaaf0e",
+      "bytes": 7071,
+      "kind": "parity_reference"
+    },
+    "legacy_reference/parity_refs/bucket_reference_files.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\unification_20261204\\bucket_reference_files.json",
+      "sha256": "4df4c5676c172341f66b96c8d3115ac0c5784af071f927a19adf3705ea166b99",
+      "bytes": 2499,
+      "kind": "parity_reference"
+    },
+    "legacy_reference/parity_refs/readonly_check.json": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\unification_20261204\\readonly_check.json",
+      "sha256": "9d0397d2f7706a9976e725ebf4361dc6976ce83b7c9c0cb40d3344e792278cad",
+      "bytes": 335,
+      "kind": "parity_reference"
+    },
+    "legacy_reference/parity_refs/external/delta_ngram/__init__.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\delta-ngram\\src\\delta_ngram\\__init__.py",
+      "sha256": "61e6a163cb8ca83ca4ee46775c3ae532da094b00a8de7c389d6112c0e7a04396",
+      "bytes": 83,
+      "kind": "native_dependency"
+    },
+    "legacy_reference/parity_refs/external/delta_ngram/alpha_memory.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\delta-ngram\\src\\delta_ngram\\alpha_memory.py",
+      "sha256": "59c136462c3cb8355a43083cde634a31a8bb2c320fc65e9c7a6a0438a71a7f26",
+      "bytes": 25167,
+      "kind": "native_dependency"
+    },
+    "legacy_reference/parity_refs/external/delta_ngram/batching.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\delta-ngram\\src\\delta_ngram\\batching.py",
+      "sha256": "1ae96443d8404b95bdd3dea367fb9498c5410ae6f211ea1a07de4b872e0a8f16",
+      "bytes": 11405,
+      "kind": "native_dependency"
+    },
+    "legacy_reference/parity_refs/external/delta_ngram/block_monitor.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\delta-ngram\\src\\delta_ngram\\block_monitor.py",
+      "sha256": "6c4c7f6be7b5cec99b449ca8671c9bc0cb52157f918fe6554b0b875db614b948",
+      "bytes": 8916,
+      "kind": "native_dependency"
+    },
+    "legacy_reference/parity_refs/external/delta_ngram/operators.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\delta-ngram\\src\\delta_ngram\\operators.py",
+      "sha256": "051cc2143f0479295037d21aa5282891df05d1214b5282b5f77464f1f8c0b689",
+      "bytes": 10513,
+      "kind": "native_dependency"
+    },
+    "legacy_reference/parity_refs/external/delta_ngram/qwen38_adapter.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\delta-ngram\\src\\delta_ngram\\qwen38_adapter.py",
+      "sha256": "ebef7c6353da1b5cc2e9cfd0c8874242f11af821cc39cc5c49352cf2fefb00a6",
+      "bytes": 15099,
+      "kind": "native_dependency"
+    },
+    "legacy_reference/parity_refs/external/delta_ngram/qwen38_native.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\delta-ngram\\src\\delta_ngram\\qwen38_native.py",
+      "sha256": "c98eabd958f49ff1143743b6cfab75c134c790abd4b0f7f34dcbaf8acfd0d33a",
+      "bytes": 11405,
+      "kind": "native_dependency"
+    },
+    "legacy_reference/parity_refs/external/delta_ngram/qwen38_precision.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\delta-ngram\\src\\delta_ngram\\qwen38_precision.py",
+      "sha256": "6a2a1a01dd23649fc15c31b9782f6bc5d7a9c8cd23608f675830595939c69c80",
+      "bytes": 15427,
+      "kind": "native_dependency"
+    },
+    "legacy_reference/parity_refs/external/delta_ngram/qwen38_writer.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\delta-ngram\\src\\delta_ngram\\qwen38_writer.py",
+      "sha256": "66dc18a28ff64c0054eb474a6dc3c4139ddbbde0dbd5c45f7e5893e2af79e2b5",
+      "bytes": 12332,
+      "kind": "native_dependency"
+    },
+    "legacy_reference/parity_refs/external/delta_ngram/state.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\delta-ngram\\src\\delta_ngram\\state.py",
+      "sha256": "45a3fb7fffebd85f57305017723c3226f507f9e2f227a419d3e627f2b2e70278",
+      "bytes": 8278,
+      "kind": "native_dependency"
+    },
+    "legacy_reference/parity_refs/external/delta_ngram/writer.py": {
+      "original": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\delta-ngram\\src\\delta_ngram\\writer.py",
+      "sha256": "0772efde1c8cff1ac25277885e363e5acf7201a07c6fe606abfa51aeeee01489",
+      "bytes": 5891,
+      "kind": "native_dependency"
+    }
+  },
+  "derived_helpers": [
+    "legacy_reference/parity_refs/native_reference_portable.py",
+    "legacy_reference/parity_refs/configure.py"
+  ],
+  "excluded_regenerable_fixture": {
+    "path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\unification_20261204\\mean_reference.pt",
+    "bytes": 38355056,
+    "sha256": "8fee607bace3d54b62b15e03a087d1cf04ab9282199a18102737b6bf6830f4a8",
+    "generator": "legacy_reference/parity_refs/mean_reference.py"
+  }
+}

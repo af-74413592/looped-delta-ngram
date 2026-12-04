@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 
-from .schedule import QueryBlock, Trajectory, UpdatePlan, WriteBlock
+from .schedule import QueryBlock, Trajectory, UpdatePlan, WriteBlock, normalize_question_kind
 
 
 _SCHEMA = "qwen38_within_update_retention_v1"
@@ -93,12 +93,14 @@ class RetentionQuery:
     task_id: str
     prompt_ids: tuple[int, ...]
     target_ids: tuple[int, ...]
+    question_kind: str | None = None
 
     def __post_init__(self):
         _identifier("query id", self.id)
         _identifier("query task_id", self.task_id)
         object.__setattr__(self, "prompt_ids", _tokens("prompt_ids", self.prompt_ids))
         object.__setattr__(self, "target_ids", _tokens("target_ids", self.target_ids))
+        object.__setattr__(self, "question_kind", normalize_question_kind(self.question_kind))
 
 
 @dataclass(frozen=True)
@@ -246,7 +248,8 @@ def build_retention_update(*, owner_id: str, tasks, queries, observations) -> Re
                 query = query_by_id[query_id]
                 reference = boundary_by_task[query.task_id]
                 block = QueryBlock(query.prompt_ids + query.target_ids,
-                                   (-100,) * len(query.prompt_ids) + query.target_ids)
+                                   (-100,) * len(query.prompt_ids) + query.target_ids,
+                                   query.question_kind)
                 aligned_queries.append(RetentionQueryAlignment(
                     len(operations), observation.id, observation_index, query_index,
                     query.id, query.task_id, task.id, reference.reference_id,
@@ -263,7 +266,9 @@ def build_retention_update(*, owner_id: str, tasks, queries, observations) -> Re
         "loss_normalization": "sum_all_query_occurrence_targets_once_per_update",
         "tasks": [{"id": task.id, "source_blocks": task.source_blocks} for task in tasks],
         "queries": [{"id": query.id, "task_id": query.task_id, "prompt_ids": query.prompt_ids,
-                     "target_ids": query.target_ids} for query in queries],
+                     "target_ids": query.target_ids,
+                     **({"question_kind": query.question_kind} if query.question_kind is not None else {})}
+                    for query in queries],
         "observations": [{"id": observation.id, "after_task_id": observation.after_task_id,
                           "query_ids": observation.query_ids} for observation in observations],
     }

@@ -625,35 +625,43 @@ def evaluate_plan(runner, worlds, plan, output_dir, **kwargs):
     return result
 
 
-def scheduled_update(runner, optimizer, entry, indexed, questions, raw_episodes, *, arm, audit):
+def scheduled_update(runner, optimizer, entry, indexed, questions, raw_episodes, *, arm, audit,
+                     qa_update=None, raw_update=None):
     """Dispatch one intact frozen update; raw rows cannot become QA exposures."""
     kind = entry.get("update_kind", "qa")
     if kind == "raw_lm":
         if entry.get("questions") or not entry.get("episode_ids"):
             raise ValueError("raw update must contain source episodes and no QA questions")
-        capture = [] if getattr(runner, "collect_key_gate_diagnostics", False) else None
-        if getattr(runner.memory, "_gate_event_buffer", None) is not None:
-            raise RuntimeError("nested raw write gate observers are unsupported")
-        runner.memory._gate_event_buffer = capture
-        try:
-            row = raw_train_update(runner, optimizer, [raw_episodes[key] for key in entry["episode_ids"]],
-                arm=arm, loss_weight=entry["raw_loss_weight"], checkpoint_reader=True)
-        finally:
-            runner.memory._gate_event_buffer = None
+        episodes = [raw_episodes[key] for key in entry["episode_ids"]]
+        capture = None
+        if raw_update is not None:
+            row = raw_update(runner, optimizer, episodes, arm=arm,
+                loss_weight=entry["raw_loss_weight"], checkpoint_reader=True)
+        else:
+            capture = [] if getattr(runner, "collect_key_gate_diagnostics", False) else None
+            if getattr(runner.memory, "_gate_event_buffer", None) is not None:
+                raise RuntimeError("nested raw write gate observers are unsupported")
+            runner.memory._gate_event_buffer = capture
+            try:
+                row = raw_train_update(runner, optimizer, episodes,
+                    arm=arm, loss_weight=entry["raw_loss_weight"], checkpoint_reader=True)
+            finally:
+                runner.memory._gate_event_buffer = None
+            row["by_kind"] = summarize_update_kinds([], {}, 0)
         if capture is not None:
             from v7_runtime import gate_key_type_summary
             row["raw_write_gate_diagnostics"] = {"schema": "v7_raw_write_gate_distribution_v1",
                 "scope": "all original-text collision-resolved writer events before pruning; no QA role labels",
                 "source_write_calls": row["source_write_calls"],
                 "probabilities": gate_key_type_summary(runner.memory, runner.pilot.tokenizer, {}, capture)["other"]}
-        row.update(by_kind=summarize_update_kinds([], {}, 0),
-            no_gradient_questions=0, first_token_gradient_questions=0,
+        row.update(no_gradient_questions=0, first_token_gradient_questions=0,
             first_token_path_questions=0, first_token_gradient_audited_questions=0,
             raw_ordinal=entry["raw_ordinal"], episode_ids=list(entry["episode_ids"]))
     elif kind == "qa":
         samples = [(indexed[q["world_id"]], questions[(q["world_id"], q["question_id"])])
                    for q in entry["questions"]]
-        row = train_update(runner, optimizer, samples, arm=arm, audit_first_token_gradient=audit)
+        update = train_update if qa_update is None else qa_update
+        row = update(runner, optimizer, samples, arm=arm, audit_first_token_gradient=audit)
         if "qa_step" in entry:
             row["qa_step"] = entry["qa_step"]
     else:
@@ -693,10 +701,17 @@ def record_task_update(tasks, row):
 
 def verify_joint_progress(schedule, history, ledger, cursor):
     """Bind the resumed joint cursor and both task ledgers to persisted updates."""
-    if len(history) != cursor or not 0 <= cursor <= schedule["updates"]:
+    if not 0 <= cursor <= schedule["updates"]:
         raise ValueError("joint resume cursor differs from its update history")
     tasks = empty_task_ledger()
-    for entry, row in zip(schedule["entries"][:cursor], history):
+    counts = {key: 0 for key in ("no_gradient_questions", "first_token_gradient_questions",
+              "first_token_path_questions", "first_token_gradient_audited_questions")}
+    length = 0
+    for row in history:
+        if length >= cursor:
+            raise ValueError("joint resume cursor differs from its update history")
+        entry = schedule["entries"][length]
+        length += 1
         kind = entry["update_kind"]
         if (row.get("step") != entry["step"] or row.get("update_kind") != kind
                 or row.get("schedule_entry_sha256") != canonical(entry)):
@@ -711,14 +726,17 @@ def verify_joint_progress(schedule, history, ledger, cursor):
                 != [(q["world_id"], q["question_id"]) for q in entry["questions"]]):
             raise ValueError("joint resume QA group differs")
         record_task_update(tasks, row)
+        for key in counts:
+            counts[key] += row[key]
+    if length != cursor:
+        raise ValueError("joint resume cursor differs from its update history")
     if ledger.get("by_task") != tasks:
         raise ValueError("joint resume task loss/token ledger differs from training history")
     for key in ("attempted_updates", "optimizer_steps", "skipped_no_gradient_updates", "question_exposures", "target_tokens"):
         if ledger[key] != sum(task[key] for task in tasks.values()):
             raise ValueError("joint resume aggregate ledger differs: " + key)
-    for key in ("no_gradient_questions", "first_token_gradient_questions", "first_token_path_questions",
-                "first_token_gradient_audited_questions"):
-        if ledger[key] != sum(row[key] for row in history):
+    for key, total in counts.items():
+        if ledger[key] != total:
             raise ValueError("joint resume QA diagnostic ledger differs: " + key)
 
 
@@ -1167,4 +1185,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit("Two-slot V7 training is retired. Use train_v8_clean.py for a new 8B run.")

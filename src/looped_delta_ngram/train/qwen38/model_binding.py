@@ -187,7 +187,7 @@ class Qwen38ModelBinding:
                 unigram=unigram, valid_mask=frame.address_mask)
 
     def query_forward(self, frame: NativeForwardFrame, unigram: Tensor) -> Tensor:
-        if not torch.is_grad_enabled() or torch.is_inference_mode_enabled():
+        if not frame.inference_only and (not torch.is_grad_enabled() or torch.is_inference_mode_enabled()):
             raise RuntimeError("query_forward must preserve autograd for native and unigram reads")
         inputs = self._inputs(frame, query=True)
         output = self.fusion_scope.run(lambda: self.model(**inputs),

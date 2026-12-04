@@ -114,13 +114,14 @@ def test_all_factory_variants_have_exact_noop_two_bank_first_and_repeated_writes
                                            mask=state.native.masks)
             assert bool(candidates.available[:, 1:].all()) == (block > 0)
             # Explicitly select an occurrence once the pending first write is
-            # published; mixed/occurrence both remain zero with gamma open.
+            # published; gamma-free mixed/occurrence reads both remain zero.
             module.native_readout.bias_mixed.fill_(-10. if block else 10.)
             module.native_readout.bias_occurrence.fill_(10. if block else -10.)
             output, details = module.native_readout(candidates.values, candidates.codes,
                 torch.zeros(len(bank), 2560), candidates.hits, candidates.available,
                 return_details=True)
-            assert torch.equal(details["gamma"], torch.ones_like(details["gamma"]))
+            assert "gamma" not in details and not hasattr(module.native_readout, "rho_a")
+            assert not hasattr(module.native_readout, "tau") and not details["null_selected"].any()
             assert bool((details["selected"] > 0).all()) == (block > 0)
             assert torch.count_nonzero(output) == 0
             unigram, unigram_slots = state.unigram.rows, state.unigram_retrieval
@@ -134,7 +135,8 @@ def test_all_factory_variants_have_exact_noop_two_bank_first_and_repeated_writes
             output, details = module.unigram_readout(candidates.values, candidates.codes,
                 torch.zeros(len(unigram), 2560), candidates.hits, candidates.available,
                 return_details=True)
-            assert torch.equal(details["gamma"], torch.ones_like(details["gamma"]))
+            assert "gamma" not in details and not hasattr(module.unigram_readout, "rho_a")
+            assert not hasattr(module.unigram_readout, "tau") and not details["null_selected"].any()
             assert torch.count_nonzero(output) == 0
             native_output = torch.randn(len(unigram), 1, 10240)
             fused = module.fusion(native_output, output[None],

@@ -1,0 +1,174 @@
+{
+  "schema": "qwen38_unified_numeric_training_diagnostics_review_v1",
+  "date": "2026-11-14",
+  "method_schema": "qwen38_v75_corresponding_method_v6",
+  "scope": "Unified trial/formal numeric observations, replacing the earlier separate log fields; no thresholds or training decisions.",
+  "entry_points": [
+    "TrainingSession.initial_diagnostics",
+    "LongStreamTrainingSession.initial_diagnostics",
+    "StepSummary.memory_diagnostics"
+  ],
+  "compatibility": "Legacy parameter/null attributes are read-only views, not duplicate serialized dataclass fields.",
+  "budget_z": {
+    "timing": "actual full post-write/pre-prune raw solver input, including retained old row scores",
+    "grouping": "each owner/source block/budget population",
+    "statistics": [
+      "count",
+      "mean",
+      "std",
+      "min",
+      "max"
+    ],
+    "std_correction": 0,
+    "storage": "FP64 reductions on the existing device; four scalar values copied to CPU, no full-score cache"
+  },
+  "native_write": {
+    "target": "same-address/block mean complete target minus frozen T0, before EMA/projection",
+    "radius": "c * norm(T0)",
+    "groups": [
+      "post-write count 1",
+      "post-write count >=2"
+    ],
+    "statistics": [
+      "count",
+      "finite_count",
+      "median",
+      "p95",
+      "max"
+    ],
+    "zero_radius": "separate numeric counts; no epsilon or fake finite ratio",
+    "quantiles": "exact linear interpolation over each whole update sample pool"
+  },
+  "projection_rates": {
+    "groups": [
+      "native mixed",
+      "native occurrence",
+      "unigram mixed",
+      "unigram occurrence"
+    ],
+    "numerator": "strict pre-projection norm > radius; excludes FP32 rounding-only inward corrections",
+    "denominator": "new row aggregates processed once per block, not both stored occurrence slots",
+    "uncapped_bank": "observed row count with zero triggers"
+  },
+  "routing": {
+    "slots": [
+      "mixed",
+      "old",
+      "new",
+      "null"
+    ],
+    "banks": [
+      "native",
+      "unigram"
+    ],
+    "write_count_groups": [
+      "0",
+      "1",
+      "2-5",
+      ">5"
+    ],
+    "counts": "actual selected donor row after expert fallback; current lifetime since pruning/rebirth",
+    "null_question_kinds": [
+      "memory",
+      "unknown",
+      "common",
+      "raw",
+      "unclassified"
+    ],
+    "scope": "original valid query read opportunities, including prompt/teacher-forced prefixes",
+    "excluded": [
+      "source reads",
+      "padding",
+      "backward replay"
+    ],
+    "native_units": "one 160-wide head read",
+    "unigram_units": "one 2560-wide row read"
+  },
+  "read_contribution": {
+    "statistics": [
+      "count",
+      "median",
+      "p95"
+    ],
+    "norm_dtype": "detached FP64",
+    "value": "actual selected residual after the existing mask once and receiver cap, before frozen projection/fusion",
+    "zeros": "null and missing valid reads included"
+  },
+  "parameters": [
+    "native_successor_projection_weight_norm",
+    "unigram_successor_projection_weight_norm",
+    "unigram_direct_g",
+    "native_b_null",
+    "unigram_b_null"
+  ],
+  "lifecycle": {
+    "startup": "frozen construction-time parameter snapshot; explicit helper also available after restore",
+    "steps": "new observation accumulator for every successful update, including TBPTT",
+    "persistent_memory": "row counts continue across TBPTT even though observation accumulators reset",
+    "empty_groups": "keep numeric counts, omit undefined derived statistics",
+    "failure": "no completed StepSummary emitted",
+    "retained_samples": "compact CPU numbers only; no autograd graph or GPU tensors"
+  },
+  "validation": {
+    "distinct_passed": 700,
+    "unresolved_failures": 0,
+    "initial_run": {
+      "tests": 692,
+      "failures": 0,
+      "errors": 100,
+      "skipped": 0,
+      "passed": 592,
+      "seconds": 292.269,
+      "junit_sha256": "f7bf2e7a31a20abc06e79c90444005f0f4cfeb1f0f49ee2106da9b1bd15c63cb"
+    },
+    "workspace_temp_recovery_and_new_write_tests": {
+      "tests": 108,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 108,
+      "seconds": 228.828,
+      "junit_sha256": "aae4d5100a11718bb4c86721a15ca39a560006cacef22551dfd9c2dbb894b9e1"
+    },
+    "initial_errors": "100 setup-only PermissionErrors in the inaccessible default pytest temporary directory; all rerun with explicit workspace basetemp.",
+    "recovery_arguments_sha256": "1af63149a45617ae5fdbbf19c58d7765a3bda937e5820aafeb7a9c8343c2e361",
+    "independent_review_remaining_findings": 0,
+    "coverage": [
+      "values/gradients unchanged by observers",
+      "source/padding/replay exclusion",
+      "donor-count and receiver-cap integration",
+      "pooled quantiles and exact denominators",
+      "zero radius and rounding-only projection edge",
+      "large finite norm/statistics stability",
+      "fresh/persistent sessions and exact checkpoint continuation",
+      "numeric-only serialization"
+    ]
+  },
+  "changed_files_sha256": {
+    "src/looped_delta_ngram/train/qwen38/backend.py": "c1ccf3879a56168ffd9fba6e2d76ee2f96beb6e6e68e21c40660c82426648f5a",
+    "src/looped_delta_ngram/train/qwen38/expert_code.py": "0a39d715e2eadae6e082724815d1d36b43608b62beb45aaaa17a0af47c463b87",
+    "src/looped_delta_ngram/train/qwen38/long_stream.py": "2b6f3a4ae4029234f831b05b1a9c2a5907d0204d679cc60ea615ed3f63916a21",
+    "src/looped_delta_ngram/train/qwen38/memory.py": "12c26d364ac603a42532f8a5f61a0cc7020d5e4fc82ef59ff487c0e858f523a4",
+    "src/looped_delta_ngram/train/qwen38/online.py": "05eb41d1c12bbac2caa8f76b8fcbc599ebbe3dcf778e246549b9e730a5fa28e5",
+    "src/looped_delta_ngram/train/qwen38/readout_binding.py": "dc9ee85892f7d2b7baeafa0f37aeb2f2a3abb4e58d51097211d37bb9a81c197c",
+    "src/looped_delta_ngram/train/qwen38/retrieval.py": "92a899b51cc99b445940ce310d5292c04762f44264737d52bad40ba10f06e292",
+    "src/looped_delta_ngram/train/qwen38/routing_diagnostics.py": "a11f25632f3013037cf9b4af7d3205e9c47320429431940759877751ad2c000c",
+    "src/looped_delta_ngram/train/qwen38/runner.py": "b6c03d5c5f4a24b62f856c187e0526d9226fa1a2f35a3d5fb71ff734bd62abbf",
+    "src/looped_delta_ngram/train/qwen38/state.py": "17ce6538e144487971d016749af72bca3c1ccb460a7860af00f35aa936539dd7",
+    "src/looped_delta_ngram/train/qwen38/write_diagnostics.py": "4974177ad68b48ebff7d30d3eb3460a4d0682b1ad4fcae28a3d44393c23a2568",
+    "tests/test_qwen38_read_diagnostics.py": "0b7be0115e6c88f363a9e8423548f0c96607250ebb0dcfc525ce8b9ada8ca733",
+    "tests/test_qwen38_unified_logging.py": "8b9e830df3438721d9f0ecd86fd113dfbcf4c269d93e25cf8ffe1f082881d600",
+    "tests/test_qwen38_v75_integration.py": "e0143ba049843a9629053de6f0963af96d5ce8000b1b05a0757e9ea1f04f4dbc",
+    "tests/test_qwen38_write_diagnostics.py": "aa74401f5530821ecc9860c016ce36d42086069c0a8e00c9b99e854c97d5ff8f",
+    "docs/qwen38_scaling_plan.md": "c3d0857f30ffb23d95329446339efc267711b6b5917bad25c8e6dde4103dad10",
+    "docs/qwen38_training.md": "06ab47b7fffb10846a8978d8d343cd698a337277ff22842d0ff3f48e8e79c5c6",
+    "docs/qwen38_v75_correspondence.md": "fa63954afdd82ef54acf90aecbd357039656a0bbc09dbe76eef1f298121b940b"
+  },
+  "limits": [
+    "CPU and native-shaped fixture validation only; no H200/full-model trial or throughput measurement.",
+    "Finite startup memory may be zero; no real training trajectory or null trend has been measured by this change."
+  ],
+  "formal_training_started": false,
+  "new_gpu_jobs_started": false,
+  "frozen_8b_source_modified": false
+}

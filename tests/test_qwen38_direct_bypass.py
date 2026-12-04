@@ -1,6 +1,7 @@
 """Compact E/U-next bypass behavior and fresh-method checkpoint isolation."""
 import copy
 from dataclasses import replace
+import json
 
 import pytest
 import torch
@@ -10,6 +11,7 @@ from looped_delta_ngram.train.qwen38.checkpoint import (
     CheckpointBoundary, restore_checkpoint, save_checkpoint,
 )
 from looped_delta_ngram.train.qwen38.memory import Qwen38TrainingMemory
+from looped_delta_ngram.train.qwen38.runner import writer_parameter_diagnostics
 from looped_delta_ngram.train.qwen38.state import ActiveRowBank
 from looped_delta_ngram.train.qwen38.successor import SourceSuccessorObservation, SuccessorConfig
 from looped_delta_ngram.train.qwen38.writer import TwoBankWriter, WriterFeatures
@@ -30,6 +32,33 @@ def writer(*, bypass=True, cap="none", hidden=5):
     return TwoBankWriter(feature_dim=8, native_head_dim=3, vocab_size=8,
         native=cfg, unigram=cfg, unigram_head_dim=3,
         successor=SuccessorConfig("v75_hidden", unigram_direct_bypass=bypass))
+
+
+def test_parameter_diagnostics_are_separate_norms_and_signed_g_without_side_effects():
+    module = writer()
+    with torch.no_grad():
+        module.native.successor_projection.weight.reshape(-1)[:2] = torch.tensor([3., 4.])
+        module.unigram.successor_projection.weight.reshape(-1)[:2] = torch.tensor([5., 12.])
+        module.unigram.direct_coefficient.fill_(-.25)
+    module.unigram.direct_coefficient.grad = torch.tensor(.75)
+    before = copy.deepcopy(module.state_dict())
+    versions = {name: parameter._version for name, parameter in module.named_parameters()}
+    rng = torch.get_rng_state()
+    expected = {"native_successor_projection_weight_norm": 5.,
+                "unigram_successor_projection_weight_norm": 13., "unigram_direct_g": -.25}
+    observed = writer_parameter_diagnostics(module)
+    assert observed == expected and all(type(value) is float for value in observed.values())
+    assert json.loads(json.dumps(observed, allow_nan=False)) == expected
+    assert_tree_exact(module.state_dict(), before)
+    assert versions == {name: parameter._version for name, parameter in module.named_parameters()}
+    assert module.unigram.direct_coefficient.grad.item() == .75
+    assert torch.equal(torch.get_rng_state(), rng)
+    with torch.no_grad():
+        module.unigram.direct_coefficient.fill_(.5)
+    assert observed["unigram_direct_g"] == -.25
+    assert writer_parameter_diagnostics(module)["unigram_direct_g"] == .5
+    assert "unigram_direct_g" not in writer_parameter_diagnostics(writer(bypass=False))
+    assert writer_parameter_diagnostics(torch.nn.Linear(2, 2)) == {}
 
 
 def test_zero_scalar_preserves_compact_function_rng_and_all_other_parameters():
@@ -182,11 +211,13 @@ def test_main_builder_fresh_variants_are_repeatable_and_preserve_shared_initiali
     assert torch.equal(state, torch.get_rng_state())
     control = new_addons(writer_variant="compact")
     assert torch.equal(state, torch.get_rng_state())
-    assert main.contract()["schema"] == "qwen38_v75_corresponding_method_v5"
+    assert main.contract()["schema"] == "qwen38_v75_corresponding_method_v6"
     assert main.contract()["initialization"]["mode"] == "fresh_addons"
     assert main.contract()["initialization"]["paper2_d1_warm_start"] is False
     assert main.contract()["target_hidden_widths"] == {"native": 256, "unigram": 128}
-    assert sum(p.numel() for p in main.parameters()) == 10_269_389
+    assert sum(p.numel() for p in main.parameters()) == 10_269_387
+    assert not any(name.endswith((".rho_a", ".tau")) for name, _ in main.named_parameters())
+    assert main.native_readout.b_null.item() == main.unigram_readout.b_null.item() == -1.
     for name, parameter in control.state_dict().items():
         assert torch.equal(main.state_dict()[name], parameter), name
     del control

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 
-from .schedule import UpdatePlan, make_qa_trajectory, make_raw_trajectory
+from .schedule import UpdatePlan, make_qa_trajectory, make_raw_trajectory, normalize_question_kind
 
 
 QA_TRAJECTORIES_PER_UPDATE = 4
@@ -66,6 +66,7 @@ class TokenizedQA:
     source_blocks: tuple[tuple[int, ...], ...]
     prompt_ids: tuple[int, ...]
     target_ids: tuple[int, ...]
+    question_kind: str | None = None
 
     def __post_init__(self):
         _identifier("QA id", self.id)
@@ -77,10 +78,12 @@ class TokenizedQA:
         object.__setattr__(self, "source_blocks", blocks)
         object.__setattr__(self, "prompt_ids", _token_ids("prompt_ids", self.prompt_ids))
         object.__setattr__(self, "target_ids", _token_ids("target_ids", self.target_ids))
+        object.__setattr__(self, "question_kind", normalize_question_kind(self.question_kind))
 
     def _content(self):
         return {"id": self.id, "world_id": self.world_id, "source_blocks": self.source_blocks,
-                "prompt_ids": self.prompt_ids, "target_ids": self.target_ids}
+                "prompt_ids": self.prompt_ids, "target_ids": self.target_ids,
+                **({"question_kind": self.question_kind} if self.question_kind is not None else {})}
 
 
 @dataclass(frozen=True)
@@ -252,7 +255,8 @@ class TokenizedUpdateStream:
             records = self._records("qa", qa_consumed, QA_TRAJECTORIES_PER_UPDATE)
             trajectories = tuple(make_qa_trajectory(
                 f"qa:{index}:{lane}:{record.id}", record.source_blocks,
-                record.prompt_ids, record.target_ids, world_id=record.world_id)
+                record.prompt_ids, record.target_ids, world_id=record.world_id,
+                question_kind=record.question_kind)
                 for lane, record in enumerate(records))
             plan = UpdatePlan("qa", trajectories)
         else:

@@ -83,7 +83,7 @@ class StateCapPolicy:
             raise ValueError("zero-base unigram state cap must be none or an explicit absolute limit")
 
 
-def _clip_state_delta(updated: Tensor, bases: Tensor, cap: StateCapConfig) -> Tensor:
+def _clip_state_delta(updated: Tensor, bases: Tensor, cap: StateCapConfig, *, projection_observer=None) -> Tensor:
     """Project touched post-EMA deltas, with the ordinary radial derivative.
 
     Only binding rows are projected; below-cap rows receive no repeated norm
@@ -119,6 +119,10 @@ def _clip_state_delta(updated: Tensor, bases: Tensor, cap: StateCapConfig) -> Te
     if len(overshoot):
         rounded = stored[overshoot]
         stored = stored.index_copy(0, overshoot, rounded + (inward - rounded.detach()))
+    if projection_observer is not None:
+        with torch.no_grad():
+            triggered = norms.detach() > radii.detach()
+        projection_observer(triggered)
     return stored
 
 
@@ -144,10 +148,11 @@ def _matrix(name: str, value: Tensor, *, rows: int, width: int, device) -> None:
         raise ValueError(f"{name} must be finite")
 
 
-def _alpha(value: float) -> float:
-    if (type(value) not in (int, float) or not math.isfinite(value)
-            or not 0 <= value < 1):
-        raise ValueError("alpha must be a finite number in [0, 1)")
+def _alpha(value: float, mode: str) -> float:
+    if type(value) not in (int, float) or not 0 <= value <= 1:
+        raise ValueError("alpha must be a finite number in [0, 1]")
+    if value == 1 and mode != ZERO_BASE_BIAS_CORRECTED_EMA:
+        raise ValueError("alpha=1 requires the zero-base running mean")
     return float(value)
 
 
@@ -288,13 +293,14 @@ class ActiveRowBank:
 
     def upsert_block(self, owner_ids: Tensor, row_ids: Tensor, complete_targets: Tensor,
                      base_rows: Tensor, *, mode: str, alpha: float = .99,
-                     state_cap: StateCapConfig | None = None) -> ActiveRowBank:
+                     state_cap: StateCapConfig | None = None, diagnostics=None) -> ActiveRowBank:
         """Average each address's events and apply exactly one row-local EMA.
 
         All events belong to one arrived block per owner. Targets must already
         express complete rows in that bank's coordinate system. A native update
         is delta' = alpha*delta + (1-alpha)*(mean(target)-T0).
         Zero-base mode requires T0=0 and uses w_n=(1-alpha)/(1-alpha**n),
+        with the limit w_n=1/n at alpha=1. The update is
         delta'=(1-w_n)*delta+w_n*mean(target), where n counts touched blocks.
         An explicit state_cap projects that resulting raw delta once, after
         the mean and EMA, before the caller applies read masks or pruning.
@@ -314,7 +320,7 @@ class ActiveRowBank:
             raise ValueError("state_cap must be a StateCapConfig")
         if cap.mode == "native_relative" and mode != COMPLETE_ROW_EMA:
             raise ValueError("native_relative state cap cannot define a zero-base unigram capacity")
-        alpha = _alpha(alpha)
+        alpha = _alpha(alpha, mode)
         keys = self._queries(owner_ids, row_ids)
         _matrix("complete_targets", complete_targets, rows=len(keys), width=self.width, device=self.device)
         _matrix("base_rows", base_rows, rows=len(keys), width=self.width, device=self.device)
@@ -334,10 +340,19 @@ class ActiveRowBank:
         means = work.new_zeros((len(touched), self.width)).index_add(
             0, inverse, work) / multiplicity[:, None]
         counts = old.counts + 1
+        bank_name = "native" if mode == COMPLETE_ROW_EMA else "unigram"
+        observer = None
+        if diagnostics is not None:
+            valid = touched[:, 1] > 0 if bank_name == "native" else torch.ones_like(counts, dtype=torch.bool)
+            observer = lambda triggered: diagnostics.record_projection(bank_name, "mixed", triggered[valid])
+            if bank_name == "native":
+                diagnostics.record_native_write(means, bases, counts, touched[:, 1], cap)
         if mode == COMPLETE_ROW_EMA:
             updated = alpha * previous + (1. - alpha) * (means - frozen)
         else:
-            if alpha == 0:
+            if alpha == 1:
+                weight = counts.double().reciprocal()
+            elif alpha == 0:
                 weight = torch.ones_like(counts, dtype=torch.float64)
             else:
                 weight = (1. - alpha) / -torch.expm1(counts.double() * math.log(alpha))
@@ -345,7 +360,9 @@ class ActiveRowBank:
             weight = weight.to(work.dtype)[:, None]
             updated = (1. - weight) * previous + weight * means
         if cap.mode != "none":
-            updated = _clip_state_delta(updated, bases, cap)
+            updated = _clip_state_delta(updated, bases, cap, projection_observer=observer)
+        elif observer is not None:
+            observer(torch.zeros_like(counts, dtype=torch.bool))
         union, old_at, new_at = merge_sorted_pairs(self.owner_ids, self.row_ids, touched)
         values = self.delta.new_zeros((len(union), self.width)).index_copy(
             0, old_at, self.delta).index_copy(0, new_at, updated)
