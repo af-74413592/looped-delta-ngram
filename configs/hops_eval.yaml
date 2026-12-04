@@ -1,8 +1,0 @@
-experiment_root: ../../looped-delta-ngram-p1
-checkpoint: runs/recompose_curriculum32_v2_step528/final_addons.pt
-data: data/relational_hops_v1.json
-out: results/package_hops_eval
-splits: [validation, test_seen, test_entities, test_templates, test_combined]
-conditions: [correct, zero, no_recall, no_d2, no_d3]
-max_tokens: 32
-# gate_policy is inherited from the checkpoint; set it explicitly for a policy ablation.
