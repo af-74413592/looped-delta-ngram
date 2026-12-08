@@ -34,7 +34,7 @@ _expert_trace = ContextVar('qwen38_expert_trace', default=None)
 
 def _emit_expert_reads(observer, frame, bank_name, heads, token_indices, receivers, selected=None):
     """Stream scalar identities in bounded transfers without retaining a device tensor or a graph."""
-    phase = 'source' if frame.labels is None else 'query'
+    phase = 'query' if frame.labels is not None or getattr(frame, 'inference_only', False) is True else 'source'
     ids = frame.input_ids
     for start in range(0, len(receivers), 4096):
         stop = min(start + 4096, len(receivers))
@@ -93,7 +93,7 @@ class ScopedMeanSlotReadout(ScopedUnigramFusion):
         if (expert_index is None) != (expert_codes is None):
             raise ValueError('expert reads need both frozen index and query codes')
         if expert_index is not None:
-            if frame.labels is None:
+            if frame.labels is None and getattr(frame, 'inference_only', False) is not True:
                 raise ValueError('Mean-Slot expert fallback is query-only')
             if not isinstance(expert_index, ExpertCodeIndex):
                 raise TypeError('expert reads require an explicit index')

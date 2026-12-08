@@ -108,3 +108,138 @@ tests, against immutable snapshot `source_4182aad9b39127db` on 2026-12-04.
 `CUDA_VISIBLE_DEVICES` was empty. This validates the distributed execution
 interface; no four-H200 backbone was loaded, and no full-model throughput,
 memory or numerical acceptance is claimed.
+
+## Native command workflow
+
+The public entry point is `python -m looped_delta_ngram.qwen38.mean_slot`.
+It exposes `prepare`, `calibrate`, `train`, `evaluate` and `evaluate-drift`.
+Importing these commands on CPU or Windows does not import the native training
+framework. `prepare` only needs the local native tokenizer and frozen inputs;
+the remaining commands use Linux `torchrun --nproc_per_node=4`.
+
+Copy [the native example configuration](../configs/native_mean_slot.example.json).
+Replace every path and every `null` numerical field before running. The planned
+endpoint is an explicit positive integer, frozen after the bounded trial; the
+library does not prescribe a training duration. Native budget, state cap, prior
+smoothing, cap quantile and epsilon ratio must also be explicit. These settings
+are bound into calibration and checkpoint identities. `max_length` is an even
+integer, defaults to 4096, and must accommodate the prompt plus all 256 generated
+tokens. All CLI paths, including values in `raw_sources` and `raw_text_sources`, resolve relative to
+the configuration JSON. `reference_config` names a frozen JSON file.
+Use `--stop-after-step` to bound a trial within its prepared endpoint. If the
+trial leads to a different endpoint or numerical settings, create new prepared
+and calibration directories before freezing the formal run; the existing SHA
+bindings deliberately reject reuse under changed contracts.
+
+```bash
+python -m looped_delta_ngram.qwen38.mean_slot prepare --config native.json --out prepared
+torchrun --standalone --nproc_per_node=4 -m looped_delta_ngram.qwen38.mean_slot calibrate --config native.json --out calibration
+torchrun --standalone --nproc_per_node=4 -m looped_delta_ngram.qwen38.mean_slot train --config native.json --out run --stop-after-step 3
+torchrun --standalone --nproc_per_node=4 -m looped_delta_ngram.qwen38.mean_slot train --out run --resume run/step_000003.pt
+```
+
+The preparation bridge verifies the admitted worlds, all 38,657 QA batches,
+raw-document receipts and entity exclusions. It never downloads a new dataset.
+For the existing 3,095-question frozen membership sample, supply `test_sample`
+alongside its original `test_plan` and `test_worlds`. The bridge selects the
+original plan records in frozen sample order and verifies their world/question
+identities; it never resamples TEST. An already enriched, hash-bound complete
+3,095-question plan may omit `test_sample`.
+`drift_fixture` accepts the existing frozen compressed container with its
+sixteen validation worlds and drift plan. Separate `drift_plan` and optional
+`drift_worlds` paths are also supported. Only world source text and the frozen
+world membership are reused; natural probe IDs are rebuilt with the native
+tokenizer and never copied from the archived tokenizer.
+The existing `selected_texts.jsonl.gz` archives retain original characters lost
+by the old tokenizer's Unicode normalization. `raw_text_sources` can relocate
+these source-keyed archives; each recovered document must match both original
+text hashes from the frozen admission source before native retokenization.
+Copy all three existing text archives along with the frozen token-source files
+when staging inputs on another machine; each archive is discovered only beside
+its corresponding source file unless an explicit relocation is provided.
+Archived raw documents stored only as old tokenizer IDs require the explicit
+`raw_text_reconstruction="verified_archived_tokenizer"` option and a local
+`archived_tokenizer` JSON file. Reconstruction verifies the original and normalized text
+hashes plus exact old-tokenizer round-trip before native retokenization.
+
+QA records are bucketed by the exact number of 128-token source blocks, seated
+four at a time, and deterministically interleaved by family. Each rank receives
+one QA per QA update. Partial source-count buckets are dropped with exact counts.
+An exact family proportion at every finite prefix is generally impossible with
+indivisible four-question groups. Preparation therefore minimizes prefix family
+deficits deterministically and records actual prefix counts and deviations.
+Every planned update is checked against the scheduler's full ready-wave
+signature across all four rank streams. No padding or empty native lane is used.
+
+Raw articles are natively retokenized into strict 2048-token windows, with the
+admitted document limit and train/validation isolation retained. A raw update
+uses four distinct windows, one per rank, after every four QA updates. Cyclic
+reuse records complete passes and the exact partial-pass ratio. The 24 held-out
+articles yield the native `validation.npy` pool and the frozen sixteen-world
+drift plan. Prepared files and their SHA-256 manifest are immutable.
+
+The runtime checks the pinned model revision, 131-shard receipt and native
+framework versions. It loads TP1/PP1/EP4/ETP1/DP4/CP1 with an unfused host PLE
+lookup, sorted router replay and unwrapped hyper-connection helpers. These three
+bindings are restored in `finally`; frozen backbone pointers and tensor versions
+are checked on entry and exit. Native forwards remain unpadded `[1,T]` calls.
+
+Calibration observes TRAIN source positions only. It builds array-backed block
+frequency priors, performs full-position bidirectional attention calibration,
+initializes the two learned pooling scalars, and records target-cap statistics.
+`cap_quantile` uses the linear quantile of observed PLE-input residual-stream
+norms to set `c_max`; `cap_epsilon_ratio * c_max` sets epsilon. Unigram targets
+are capped at `min(c_max, epsilon / prior_probability)`, with zero prior using
+`c_max`. These are explicit engineering settings, not accepted native-model
+hyperparameters inferred from another model.
+`--expert-dev dev.json` optionally adds native router threshold evidence; set
+`expert_top_k` explicitly. DEV records bind the native tokenizer, group identity,
+actual source/query IDs and independent supported source positions. Precomputed
+overlap scores are not accepted as native evidence. Calibration directories are
+immutable, and expert inference requires the resulting bound evidence.
+
+## Fixed endpoint and synchronous evaluation
+
+`val_steps` or `--val-steps` accepts an explicit list such as
+`1000,2000,6000,10000,14000,18000`, within the configured endpoint. Optional
+`val_every` or `--val-every` adds periodic observations; the endpoint is always
+included. Each observation runs all VAL320 questions and 24 raw episodes
+(36,864 supervised tokens). It preserves each rank's Python, NumPy, CPU/CUDA RNG,
+module modes, parameters, gradients and optimizer state.
+
+Training publishes immutable `initial.pt` and `step_XXXXXX.pt` bundles containing
+all four owner states, topology, AdamW, stream cursors, RNG and the committed
+training-log offset/hash plus validation ledger. `latest.json`, `final.pt` and
+`summary.json` use atomic replacement. Resume checks all ranks before applying
+any state, rejects changed committed evidence, and archives uncommitted tails
+under `recovery/`. SIGINT/SIGTERM request a stop at a complete update boundary.
+`--stop-after-step` is an absolute boundary in `1..planned_endpoint_updates`.
+Only the planned endpoint sets `evaluation_checkpoint="final.pt"`; a partial
+run records `null`. There is no score-based checkpoint selection and training
+never creates `best.pt` or `selection.json`.
+
+```bash
+torchrun --standalone --nproc_per_node=4 -m looped_delta_ngram.qwen38.mean_slot evaluate --run run --split val --out answers
+torchrun --standalone --nproc_per_node=4 -m looped_delta_ngram.qwen38.mean_slot evaluate --run run --split test --expert-fallback --out test_answers
+torchrun --standalone --nproc_per_node=4 -m looped_delta_ngram.qwen38.mean_slot evaluate-drift --run run --out drift
+```
+
+Both evaluators stay in the native expert stack. Seats are bucketed by source
+block count; a short group copies its current rank-zero question/world into
+independent empty memories and discards the copied outputs. All real IDs must
+appear exactly once. Free generation is greedy with a fixed 256-token limit.
+An early-EOS rank continues feeding its actual subsequent autoregressive tokens
+until every rank has encountered EOS or the limit is reached; its recorded answer
+ends at its own first EOS. The primary score is `normalized_em_macro`.
+
+Drift compares written memory with empty memory on 16 worlds times 16 native
+128-token segments, without writing those probe segments. The common FP32
+log-softmax/FP64 reduction computes token-weighted KL and top-one flips; limits
+are 0.01 nats/token and 0.05. Expert fallback is an independent inference switch.
+
+The lightweight native collective fixture uses the actual adapter, model
+binding, source encoder, backend, two-bank writer, online memory and training
+session, with smaller writer dimensions and a simple PLE residual. Source,
+query, generation and backward paths enter real Gloo collectives. This is a CPU
+schedule, resume and CLI acceptance fixture; it does not establish full-model
+BF16 precision, memory consumption or throughput on four H200 devices.

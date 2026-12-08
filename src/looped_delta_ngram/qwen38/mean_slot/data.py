@@ -2,7 +2,7 @@
 
 This module selects records and preserves the existing causal-plan helpers. It
 does not tokenize text, choose source framing, merge articles, or bind a native
-dataset. Four QA optimizer updates (four independent owners each) precede one
+dataset. Four QA optimizer updates precede one
 single-article raw update. Ordering, cycling and raw query context are explicit
 recipe fields. Source data and recipe identities must match when restoring.
 """
@@ -132,6 +132,7 @@ class StreamRecipe:
     order: str
     exhaustion: str
     raw_prefix_tokens: int
+    qa_trajectories_per_update: int = QA_TRAJECTORIES_PER_UPDATE
     _sha256: str = field(init=False, repr=False)
 
     def __post_init__(self):
@@ -142,10 +143,12 @@ class StreamRecipe:
             raise ValueError('exhaustion must be stop or cycle')
         if type(self.raw_prefix_tokens) is not int or not 1 <= self.raw_prefix_tokens <= 128:
             raise ValueError('raw_prefix_tokens must be an integer in [1,128]')
+        if type(self.qa_trajectories_per_update) is not int or self.qa_trajectories_per_update < 1:
+            raise ValueError('qa_trajectories_per_update must be a positive integer')
         object.__setattr__(self, '_sha256', _sha256(self.state_dict()))
 
     def state_dict(self) -> dict:
-        return {'schema': _RECIPE_SCHEMA, 'seed': self.seed, 'order': self.order, 'exhaustion': self.exhaustion, 'raw_prefix_tokens': self.raw_prefix_tokens, 'qa_trajectories_per_update': QA_TRAJECTORIES_PER_UPDATE, 'qa_updates_per_raw': QA_UPDATES_PER_RAW, 'shuffle_algorithm': 'sha256_sort'}
+        return {'schema': _RECIPE_SCHEMA, 'seed': self.seed, 'order': self.order, 'exhaustion': self.exhaustion, 'raw_prefix_tokens': self.raw_prefix_tokens, 'qa_trajectories_per_update': self.qa_trajectories_per_update, 'qa_updates_per_raw': QA_UPDATES_PER_RAW, 'shuffle_algorithm': 'sha256_sort'}
 
     @property
     def sha256(self) -> str:
@@ -188,7 +191,7 @@ class TokenizedUpdateStream:
 
     def _consumed(self, completed_updates: int) -> tuple[int, int]:
         cycles, phase = divmod(completed_updates, QA_UPDATES_PER_RAW + 1)
-        return ((cycles * QA_UPDATES_PER_RAW + min(phase, QA_UPDATES_PER_RAW)) * QA_TRAJECTORIES_PER_UPDATE, cycles)
+        return ((cycles * QA_UPDATES_PER_RAW + min(phase, QA_UPDATES_PER_RAW)) * self._recipe.qa_trajectories_per_update, cycles)
 
     def _order(self, kind: str, epoch: int) -> tuple[int, ...]:
         key = (kind, 0 if self.recipe.order == 'fixed' else epoch)
@@ -220,7 +223,7 @@ class TokenizedUpdateStream:
         index = self._completed_updates
         qa_consumed, raw_consumed = self._consumed(index)
         if index % (QA_UPDATES_PER_RAW + 1) < QA_UPDATES_PER_RAW:
-            records = self._records('qa', qa_consumed, QA_TRAJECTORIES_PER_UPDATE)
+            records = self._records('qa', qa_consumed, self._recipe.qa_trajectories_per_update)
             trajectories = tuple((make_qa_trajectory(f'qa:{index}:{lane}:{record.id}', record.source_blocks, record.prompt_ids, record.target_ids, world_id=record.world_id, question_kind=record.question_kind) for lane, record in enumerate(records)))
             plan = UpdatePlan('qa', trajectories)
         else:

@@ -1,0 +1,510 @@
+"""Immutable native TRAIN calibration, corpus priors and optional DEV evidence."""
+from __future__ import annotations
+
+from contextlib import nullcontext
+from dataclasses import asdict
+import json
+import math
+from pathlib import Path
+import random
+
+import numpy as np
+import torch
+import torch.distributed as dist
+
+from .runtime import build_runtime, digest, identity_sha
+
+
+def _rank():
+    return dist.get_rank() if dist.is_initialized() else 0
+
+
+def _peers(value):
+    if not dist.is_initialized():
+        return [value]
+    result = [None] * dist.get_world_size()
+    dist.all_gather_object(result, value)
+    return result
+
+
+def _leader(operation):
+    """Publish rank-zero filesystem results or propagate its failure to peers."""
+    packet = [None]
+    if _rank() == 0:
+        try:
+            packet[0] = (True, operation())
+        except BaseException as error:
+            packet[0] = (False, f'{type(error).__name__}: {error}')
+    if dist.is_initialized():
+        dist.broadcast_object_list(packet, src=0)
+    success, result = packet[0]
+    if not success:
+        raise RuntimeError(f'native calibration publication failed: {result}')
+    return result
+
+
+def _checked_local(operation):
+    result, error = None, None
+    try:
+        result = operation()
+    except Exception as caught:
+        error = f'{type(caught).__name__}: {caught}'
+    errors = _peers(error)
+    if any(value is not None for value in errors):
+        raise ValueError('native calibration input rejected across ranks: ' + repr(errors))
+    return result
+
+
+def _write_json(path, value):
+    with Path(path).open('x', encoding='utf-8', newline='\n') as handle:
+        json.dump(value, handle, sort_keys=True, indent=2, ensure_ascii=True, allow_nan=False)
+        handle.write('\n')
+
+
+def calibration_settings(config):
+    """No cross-model cap, budget or smoothing numbers are inferred."""
+    names = ('native_state_cap', 'budget', 'cap_quantile', 'cap_epsilon_ratio', 'prior_alpha', 'prior_beta')
+    missing = [name for name in names if name not in config]
+    if missing:
+        raise ValueError('explicit native calibration settings required: ' + ', '.join(missing))
+    result = {name: config[name] for name in names}
+    if any(type(value) not in (int, float) or not math.isfinite(value) for value in result.values()):
+        raise ValueError('native calibration settings must be finite numbers')
+    if result['native_state_cap'] <= 0 or result['budget'] <= 0 or not 0 <= result['cap_quantile'] <= 1 or result['cap_epsilon_ratio'] <= 0 or min(result['prior_alpha'], result['prior_beta']) < 0:
+        raise ValueError('invalid native calibration cap, budget, quantile or smoothing')
+    result['accumulation'] = config.get('accumulation', 'float32')
+    if result['accumulation'] not in ('float32', 'native'):
+        raise ValueError('accumulation must be float32 or native')
+    result['calibration_samples'] = config.get('calibration_samples', 256)
+    if type(result['calibration_samples']) is not int or result['calibration_samples'] < 2:
+        raise ValueError('calibration_samples must be an integer of at least two')
+    if config.get('seed', 17) != 17:
+        raise ValueError('the native Mean-Slot recipe fixes seed=17')
+    return result
+
+
+def training_blocks(data):
+    """Every prepared training occurrence; Raw includes only its twelve writes."""
+    from .schedule import WriteBlock, make_raw_trajectory
+    for item in data.qa:
+        for block in item.source_blocks:
+            yield block
+    for item in data.raw:
+        for operation in make_raw_trajectory(item.id, item.token_ids).operations:
+            if isinstance(operation, WriteBlock):
+                yield operation.token_ids
+
+
+def select_calibration_blocks(data, count):
+    """A seeded sample of distinct TRAIN block contents, all exactly 128 tokens."""
+    unique = sorted(set(block for block in training_blocks(data) if len(block) == 128))
+    if len(unique) < count:
+        raise ValueError(f'need {count} distinct full TRAIN blocks; found {len(unique)}')
+    selected = random.Random(17).sample(unique, count)
+    return tuple(selected)
+
+
+def _address_packet(ids, observation):
+    # Only address metadata is transferred. Base vectors never enter a DF count.
+    return {'input_ids': ids.cpu(), **{name: getattr(observation, name).cpu() for name in ('native_ids', 'physical_rows', 'owner_ids', 'valid_mask', 'write_mask')}, 'native_dtype': observation.native_dtype, 'lookup_backend': observation.lookup_backend, 'mode': observation.mode}
+
+
+def build_corpus_prior(runtime, prepared, output, settings):
+    from .prepare import load_prepared
+    from .array_priors import ExternalBlockFrequencyBuilder
+    from .native_capture import NativeBaseObservation
+    from .priors import PriorContract
+    from .framing import source_framing
+    loaded = _checked_local(lambda: load_prepared(prepared, _rank()))
+    blocks = tuple(training_blocks(loaded.data))
+    if not blocks:
+        raise ValueError('native prior corpus has no TRAIN blocks')
+    counts = _peers(len(blocks))
+    framing, layout = source_framing(runtime.tokenizer), runtime.adapter.layout
+    contract = PriorContract(model_sha256=identity_sha(runtime.identity['model']), tokenizer_sha256=runtime.identity['model']['tokenizer_sha256'], corpus_sha256=digest(Path(prepared) / 'prepared.json'), framing_sha256=framing.sha256, address_layout_sha256=identity_sha(asdict(layout)), write_mask_sha256=framing.write_mask_sha256, block_size=128, tail_policy='include', empty_policy='reject', native_capacity=layout.row_capacity, head_offsets=layout.head_offsets, head_vocab_sizes=layout.head_vocab_sizes, vocab_size=runtime.binding.language_model.config.padded_vocab_size, padding_token_id=None, alpha=settings['prior_alpha'], beta=settings['prior_beta'])
+    # Before the fast token-only path, prove its actual native IDs/T0 match a
+    # complete clean backbone source forward on every rank.
+    _, full, _ = runtime.capture_source(blocks[0], attention=False)
+    ids, address = runtime.capture_addresses(blocks[0])
+    for field in ('native_ids', 'physical_rows', 'base_rows', 'valid_mask', 'write_mask'):
+        if not torch.equal(getattr(full.base, field), getattr(address, field)):
+            raise ValueError('native PLE address observation differs from the full backbone')
+    builder = ExternalBlockFrequencyBuilder(contract, Path(output) / 'workspace') if _rank() == 0 else None
+    try:
+        for number in range(max(counts)):
+            real = number < len(blocks)
+            ids, observed = runtime.capture_addresses(blocks[number] if real else blocks[0])
+            packets = _peers(_address_packet(ids, observed) if real else None)
+
+            def accept():
+                for packet in packets:
+                    if packet is None:
+                        continue
+                    tokens = packet['input_ids']
+                    values = {key: value for key, value in packet.items() if key != 'input_ids'}
+                    # The DF builder validates addresses/masks only; no fabricated
+                    # base vector is used for a numerical or writer operation.
+                    observation = NativeBaseObservation(base_rows=torch.empty(0), **values)
+                    builder.observe(observation, tokens, contract_sha256=contract.sha256, real_lanes=torch.ones(1, dtype=torch.bool))
+            _leader(accept)
+        def finish():
+            artifact = builder.finish(Path(output) / 'priors')
+            try:
+                return {'contract': contract.state_dict(), 'sha256': artifact.sha256, 'block_count': artifact.block_count, 'statistics': dict(artifact.statistics), 'rank_block_counts': counts, 'address_path': 'actual native PLE, verified against complete source forward; no replacement hash'}
+            finally:
+                artifact.close()
+        return _leader(finish)
+    finally:
+        if builder is not None:
+            builder.close()
+
+
+@torch.no_grad()
+def calibrate_features_and_caps(runtime, blocks, settings):
+    from .framing import source_framing
+    from .pooling import calibrate_bidirectional_two_pass
+    prefix = source_framing(runtime.tokenizer).prefix_ids
+    norms, calls = [], 0
+    active = {'record': False}
+
+    def before_ple(module, args, kwargs):
+        if not active['record']:
+            return
+        hidden = args[0] if args else kwargs.get('hidden_states')
+        expected = (len(prefix) + 128, 1, 10240)
+        if not isinstance(hidden, torch.Tensor) or tuple(hidden.shape) != expected:
+            raise ValueError('native PLE entry must expose complete [T,1,10240] residual streams')
+        values = hidden[len(prefix):, 0].detach().float().reshape(128, 4, 2560).norm(dim=-1)
+        if not bool(torch.isfinite(values).all()):
+            raise ValueError('native PLE entry norms are nonfinite')
+        norms.append(values.cpu())
+
+    handle = runtime.binding.ple_module.register_forward_pre_hook(before_ple, with_kwargs=True)
+    try:
+        def sample(index):
+            nonlocal calls
+            active['record'] = calls < len(blocks)
+            calls += 1
+            _, _, attention = runtime.capture_source(blocks[index])
+            return attention
+        baseline, forward, backward, statistics = calibrate_bidirectional_two_pass(sample, tuple(range(len(blocks))), prefix_length=len(prefix))
+    finally:
+        handle.remove()
+    if len(norms) != len(blocks):
+        raise ValueError('cap calibration missed a native PLE entry')
+    values = torch.cat(norms).flatten()
+    cap = float(torch.quantile(values.double(), settings['cap_quantile'], interpolation='linear'))
+    if not math.isfinite(cap) or cap <= 0:
+        raise ValueError('native calibrated cap must be finite and positive')
+    if statistics['two_pass_attention_bitexact'] is not True:
+        raise ValueError('native attention calibration changed between its two passes')
+    contract = {'schema': 'qwen38_native_pool_and_cap', 'capture_identity_sha256': runtime.capture.contract.identity_sha256, 'model_identity_sha256': identity_sha(runtime.identity['model']), 'training_blocks_sha256': identity_sha(blocks), 'training_blocks': len(blocks), 'prefix_ids': list(prefix), 'baseline_sha256': identity_sha(baseline.tolist()), 'statistics': statistics, 'caps': {'c_max': cap, 'epsilon': settings['cap_epsilon_ratio'] * cap, 'quantile': settings['cap_quantile'], 'epsilon_ratio': settings['cap_epsilon_ratio'], 'positions': int(values.numel()), 'rule': 'linear quantile of L2 norms of actual PLE entry residual streams at TRAIN body positions', 'target_cap': 'min(c_max, epsilon / frozen corpus unigram block probability); zero frequency uses c_max', 'engineering_rule': True}, 'settings': settings}
+    return {'baseline': baseline, 'kappa_forward_init': forward, 'kappa_backward_init': backward, 'contract': contract, 'contract_sha256': identity_sha(contract)}
+
+
+class CalibratedCaps:
+    def __init__(self, prior, caps):
+        self.prior, self.c_max, self.epsilon = prior, float(caps['c_max']), float(caps['epsilon'])
+        if not math.isfinite(self.c_max) or self.c_max <= 0 or not math.isfinite(self.epsilon) or self.epsilon <= 0:
+            raise ValueError('native target caps must be positive and finite')
+
+    def __call__(self, source):
+        ids = source.frame.input_ids[source.frame.write_mask]
+        probabilities = self.prior.lookup_batch('unigram', ids.detach().cpu().numpy())
+        probability = torch.as_tensor(np.asarray(probabilities).copy(), dtype=torch.float64, device=ids.device)
+        cap = torch.minimum(torch.full_like(probability, self.c_max), torch.where(probability > 0, self.epsilon / probability, torch.full_like(probability, self.c_max)))
+        return {'native_caps': None, 'unigram_caps': cap.float()}
+
+
+def _bind_payload(runtime, settings, prior_info, payload, root):
+    from .array_priors import ArrayPriorArtifact
+    from .priors import PriorContract
+    from .source_features import SourceFeatures
+    from .model import MeanSlotAddons
+    from .online import OnlinePolicy, BudgetPopulation
+    from .state import StateCapConfig, StateCapPolicy
+    from .framing import source_framing
+    if payload['contract_sha256'] != identity_sha(payload['contract']) or payload['contract']['baseline_sha256'] != identity_sha(payload['baseline'].tolist()):
+        raise ValueError('native calibration baseline or contract identity differs')
+    if payload['contract']['capture_identity_sha256'] != runtime.capture.contract.identity_sha256 or payload['contract']['model_identity_sha256'] != identity_sha(runtime.identity['model']):
+        raise ValueError('native calibration model or attention capture differs')
+    contract = payload['contract']
+    caps, statistics = contract['caps'], contract['statistics']
+    if contract['settings'] != settings or contract['prefix_ids'] != list(source_framing(runtime.tokenizer).prefix_ids):
+        raise ValueError('native pool calibration settings or source prefix differs')
+    if caps['quantile'] != settings['cap_quantile'] or caps['epsilon_ratio'] != settings['cap_epsilon_ratio'] or caps['epsilon'] != caps['c_max'] * settings['cap_epsilon_ratio']:
+        raise ValueError('native unigram cap rule differs from its explicit settings')
+    if tuple(payload['baseline'].shape) != (len(contract['prefix_ids']) + 128,) * 2 or statistics['two_pass_attention_bitexact'] is not True:
+        raise ValueError('native pooling baseline geometry or two-pass evidence differs')
+    for direction in ('forward', 'backward'):
+        key = f'kappa_{direction}_init'
+        if payload[key] != statistics[key] or payload[key] != statistics['positive_excess_sum_fp64'] / statistics['pair_count']:
+            raise ValueError('native pooling coefficient differs from its all-pair calibration')
+    prior_contract = PriorContract.from_state_dict(prior_info['contract'])
+    if prior_contract.model_sha256 != identity_sha(runtime.identity['model']) or prior_contract.tokenizer_sha256 != runtime.identity['model']['tokenizer_sha256'] or ('prepared_sha256' in runtime.identity and prior_contract.corpus_sha256 != runtime.identity['prepared_sha256']):
+        raise ValueError('native corpus prior model, tokenizer or TRAIN manifest differs')
+    prior = ArrayPriorArtifact.load(Path(root) / 'priors', expected_contract=prior_contract, expected_artifact_sha256=prior_info['sha256'])
+    try:
+        features = SourceFeatures(payload['baseline'].to(runtime.device), payload['kappa_forward_init'], payload['kappa_backward_init'], calibration_identity_sha256=payload['contract_sha256'], capture_identity_sha256=runtime.capture.contract.identity_sha256)
+        module = MeanSlotAddons(features, vocab_size=prior.contract.vocab_size, accumulation=settings['accumulation'], seed=17).to(device=runtime.device, dtype=torch.float32)
+        if sum(parameter.numel() for parameter in module.parameters() if parameter.requires_grad) != 8626501:
+            raise ValueError('native Mean-Slot trainable parameter count differs')
+        runtime.module, runtime.priors = module, prior
+        runtime.policy = OnlinePolicy(prior.sha256, (BudgetPopulation('shared', ('native', 'unigram'), settings['budget']),), state_caps=StateCapPolicy(native=StateCapConfig('native_relative', settings['native_state_cap'])), readout='mean_slot')
+        runtime.caps_provider = CalibratedCaps(prior, payload['contract']['caps'])
+    except BaseException:
+        prior.close()
+        raise
+
+
+def bind_calibration(runtime, config, directory):
+    root = Path(directory)
+    manifest = json.loads((root / 'calibration.json').read_bytes())
+    body = {key: value for key, value in manifest.items() if key != 'identity_sha256'}
+    if manifest.get('schema') != 'qwen38_native_calibration' or manifest.get('status') != 'complete' or identity_sha(body) != manifest.get('identity_sha256'):
+        raise ValueError('native calibration manifest is incomplete or changed')
+    settings = calibration_settings(config)
+    if settings != manifest['settings'] or runtime.identity != manifest['runtime']:
+        raise ValueError('native calibration runtime, prepared input or settings differ')
+    for name, expected in manifest['files'].items():
+        candidate = (root / name).resolve()
+        if not candidate.is_relative_to(root.resolve()) or digest(candidate) != expected:
+            raise ValueError('native calibration file content changed')
+    payload = torch.load(root / 'pool.pt', map_location='cpu', weights_only=True)
+    if payload['contract_sha256'] != manifest['pool_contract_sha256']:
+        raise ValueError('native pool contract differs from the calibration manifest')
+    _bind_payload(runtime, settings, manifest['prior'], payload, root)
+    if manifest.get('expert'):
+        from .expert_code import ExpertCodeConfig, FrozenRouterCodeProvider, RouterLogitSite
+        from .expert_calibration import ExpertThresholdEvidence
+        spec = torch.load(root / 'expert.pt', map_location='cpu', weights_only=True)
+        if spec['config']['model_identity_sha256'] != identity_sha(runtime.identity['model']) or spec['train_blocks_sha256'] != payload['contract']['training_blocks_sha256']:
+            raise ValueError('native expert evidence model or TRAIN mean sample differs')
+        FrozenRouterCodeProvider(ExpertCodeConfig(**spec['config']), [RouterLogitSite(**site) for site in spec['sites']], spec['means'], threshold_evidence=ExpertThresholdEvidence.from_state_dict(spec['threshold']))
+        runtime.expert_spec = spec
+    runtime.identity = {**runtime.identity, 'calibration_sha256': manifest['identity_sha256'], 'calibration_manifest_sha256': digest(root / 'calibration.json'), 'settings': settings, 'method': runtime.module.contract()}
+    # Expose the actual memory binding to callers, while capture_source keeps a
+    # separate clean binding for calibration only.
+    runtime.binding = runtime.backend_factory().query_forward.__self__
+
+
+def calibrate(config, out, prepared=None, *, runtime=None, expert_dev=None):
+    """Publish calibration after actual native observations; never select weights."""
+    from .prepare import load_prepared
+    settings = calibration_settings(config)
+    prepared = Path(prepared or config['prepared'])
+    out = Path(out)
+    context = build_runtime(config, prepared=prepared) if runtime is None else nullcontext(runtime)
+    with context as active:
+        agreements = _peers({'settings': settings, 'runtime': active.identity})
+        if any(value != agreements[0] for value in agreements):
+            raise ValueError('native calibration ranks disagree on runtime or settings')
+        def create():
+            if out.exists() and any(out.iterdir()):
+                raise FileExistsError('native calibration output must be new or empty')
+            out.mkdir(parents=True, exist_ok=True)
+        _leader(create)
+        original_identity = json.loads(json.dumps(active.identity))
+        prior = build_corpus_prior(active, prepared, out, settings)
+        # All expert owners use the same fixed TRAIN sample for both passes.
+        blocks = _checked_local(lambda: select_calibration_blocks(load_prepared(prepared, 0).data, settings['calibration_samples']))
+        if len(set(_peers(identity_sha(blocks)))) != 1:
+            raise ValueError('native calibration ranks disagree on TRAIN sample identity')
+        payload = calibrate_features_and_caps(active, blocks, settings)
+        identities = _peers(payload['contract_sha256'])
+        if any(value != identities[0] for value in identities):
+            raise ValueError('native ranks disagree on pool or cap calibration')
+        def save_pool():
+            with (out / 'pool.pt').open('xb') as handle:
+                torch.save(payload, handle)
+            return digest(out / 'pool.pt')
+        pool_sha = _leader(save_pool)
+        expert = None
+        if expert_dev is not None or config.get('expert_dev') is not None:
+            _bind_payload(active, settings, prior, payload, out)
+            active.module.eval()
+            expert = calibrate_expert(active, blocks, expert_dev or config['expert_dev'], config, prepared=prepared)
+            def save_expert():
+                with (out / 'expert.pt').open('xb') as handle:
+                    torch.save(expert, handle)
+                return digest(out / 'expert.pt')
+            expert_sha = _leader(save_expert)
+        active.assert_frozen()
+        manifest = {'schema': 'qwen38_native_calibration', 'status': 'complete', 'runtime': original_identity, 'settings': settings, 'source_split': 'TRAIN', 'prior': prior, 'pool_contract_sha256': payload['contract_sha256'], 'expert': expert is not None, 'files': {'pool.pt': pool_sha, **({'expert.pt': expert_sha} if expert is not None else {})}}
+        manifest['identity_sha256'] = identity_sha(manifest)
+        _leader(lambda: _write_json(out / 'calibration.json', manifest))
+        return manifest
+
+
+@torch.no_grad()
+def calibrate_router_means(runtime, blocks):
+    """Observe the native gating outputs on clean TRAIN bodies, restoring methods."""
+    from .expert_code import RouterLogitSite
+    from .framing import source_framing
+    prefix = len(source_framing(runtime.tokenizer).prefix_ids)
+    routers = [(path, module) for path, module in runtime.model.named_modules() if any(base.__name__ == 'TopKRouter' for base in type(module).__mro__)]
+    if not routers:
+        raise ValueError('native expert calibration requires actual TopKRouter modules')
+    totals, counts, layouts, units = {}, {}, {}, {}
+    for block in blocks:
+        seen, wrappers = set(), []
+        try:
+            for index, (path, module) in enumerate(routers):
+                previous, present, stored = module.gating, 'gating' in module.__dict__, module.__dict__.get('gating')
+
+                def wrapper(*args, _index=index, _previous=previous, **kwargs):
+                    output = _previous(*args, **kwargs)
+                    if _index in seen or not isinstance(output, torch.Tensor) or not output.is_floating_point():
+                        raise ValueError('each native router must emit one raw gating tensor')
+                    seen.add(_index)
+                    time = prefix + len(block)
+                    if output.ndim == 2 and output.shape[0] == time:
+                        layout, values = 'flat_TB', output
+                    elif output.ndim == 3 and output.shape[:2] == (time, 1):
+                        layout, values = 'TB', output[:, 0]
+                    else:
+                        raise ValueError('native router gating layout must be complete TB or flat_TB')
+                    if _index in layouts and (layouts[_index] != layout or units[_index] != output.shape[-1]):
+                        raise ValueError('native router geometry changed during calibration')
+                    layouts[_index], units[_index] = layout, output.shape[-1]
+                    body = values[prefix:].detach().double()
+                    if not bool(torch.isfinite(body).all()):
+                        raise ValueError('native router calibration logits are nonfinite')
+                    total = body.sum(0).cpu()
+                    totals[_index] = total if _index not in totals else totals[_index] + total
+                    counts[_index] = counts.get(_index, 0) + len(body)
+                    return output
+                module.gating = wrapper
+                wrappers.append((module, present, stored))
+            runtime.capture_source(block, attention=False)
+            if len(seen) != len(routers):
+                raise ValueError('native source forward missed a router site')
+        finally:
+            for module, present, stored in reversed(wrappers):
+                if present:
+                    module.gating = stored
+                else:
+                    delattr(module, 'gating')
+    if len(set(units.values())) != 1:
+        raise ValueError('native expert code requires a common expert vocabulary')
+    sites = tuple(RouterLogitSite(path, layouts[index], 'gating') for index, (path, _) in enumerate(routers))
+    means = torch.stack([(totals[index] / counts[index]).float() for index in range(len(routers))])
+    return sites, means
+
+
+def load_expert_dev(path, *, prepared, tokenizer_sha256):
+    """DEV support labels are source positions, never precomputed overlap scores."""
+    payload = json.loads(Path(path).read_bytes())
+    if payload.get('split') != 'dev' or payload.get('tokenizer_sha256') != tokenizer_sha256:
+        raise ValueError('expert DEV must bind the native tokenizer and explicit DEV split')
+    records = payload.get('records')
+    if not isinstance(records, list) or not records:
+        raise ValueError('expert DEV must contain actual tokenized source/query records')
+    manifest = json.loads((Path(prepared) / 'prepared.json').read_bytes())
+    protected = manifest['protected_groups']
+    forbidden = set(protected['train']) | set(protected['test'])
+    seen = set()
+    for record in records:
+        if not isinstance(record.get('id'), str) or not record['id'] or record['id'] in seen:
+            raise ValueError('expert DEV record IDs must be unique')
+        seen.add(record['id'])
+        groups = {record.get('group_id'), *record.get('dependency_group_ids', [])}
+        if None in groups or any(not isinstance(group, str) or not group for group in groups) or groups & forbidden:
+            raise ValueError('expert DEV groups overlap TRAIN/TEST or lack identity')
+        blocks, prompt = record.get('source_blocks'), record.get('prompt_ids')
+        if not isinstance(blocks, list) or not blocks or any(not isinstance(block, list) or not 1 <= len(block) <= 128 for block in blocks) or not isinstance(prompt, list) or not prompt:
+            raise ValueError('expert DEV must contain nonempty native source blocks and query tokens')
+        if any(type(token) is not int or token < 0 for tokens in [*blocks, prompt] for token in tokens):
+            raise ValueError('expert DEV token IDs must be nonnegative integers')
+        if 'supported_source_positions' not in record:
+            raise ValueError('expert DEV needs independently labelled supporting source positions')
+        sets = []
+        for field in ('supported_source_positions', 'unclear_source_positions'):
+            values = record.get(field, [])
+            if not isinstance(values, list) or any(not isinstance(pair, list) or len(pair) != 2 or any(type(value) is not int for value in pair) or not 0 <= pair[0] < len(blocks) or not 0 <= pair[1] < len(blocks[pair[0]]) for pair in values):
+                raise ValueError('expert DEV support positions must index actual source tokens')
+            selected = set(map(tuple, values))
+            if len(selected) != len(values):
+                raise ValueError('expert DEV support positions must be unique')
+            sets.append(selected)
+        if sets[0] & sets[1]:
+            raise ValueError('supported and unclear source labels must not overlap')
+        positions = record.get('query_positions', list(range(len(prompt))))
+        if not isinstance(positions, list) or not positions or len(set(positions)) != len(positions) or any(type(value) is not int or not 0 <= value < len(prompt) for value in positions):
+            raise ValueError('expert DEV query positions must index actual native prompt tokens')
+    return records
+
+
+@torch.no_grad()
+def calibrate_expert(runtime, blocks, path, config, *, prepared):
+    """Calibrate exact-miss overlap against labelled native DEV donor positions."""
+    import hashlib
+    from .expert_calibration import ExpertThresholdEvidence, NativeDevExpertObservation, expert_address_identity
+    from .expert_code import ExpertCodeConfig, ExpertBankIndex, ExpertCodeIndex, FrozenRouterCodeProvider
+    from .expert_lookup import search_expert_candidates, native_head_ids
+    from .schedule import SourceInput, WriteBlock
+    records = _checked_local(lambda: load_expert_dev(path, prepared=prepared, tokenizer_sha256=runtime.identity['model']['tokenizer_sha256']))
+    if len(set(_peers(identity_sha(records)))) != 1:
+        raise ValueError('native calibration ranks disagree on DEV inputs')
+    sites, means = calibrate_router_means(runtime, blocks)
+    top_k = config.get('expert_top_k')
+    if type(top_k) is not int or not 1 <= top_k <= means.shape[1]:
+        raise ValueError('expert_top_k must explicitly fit the native expert vocabulary')
+    means_sha = hashlib.sha256(means.contiguous().numpy().tobytes()).hexdigest()
+    if len(set(_peers(means_sha))) != 1:
+        raise ValueError('native ranks disagree on router mean calibration')
+    model_sha = identity_sha(runtime.identity['model'])
+    temporary = ExpertCodeConfig(len(sites), means.shape[1], top_k, 0, model_sha, identity_sha({'train_blocks': blocks, 'means_sha256': means_sha}))
+    observations = []
+    for record in records:
+        backend = runtime.inference_backend()
+        binding = backend.query_forward.__self__
+        provider = FrozenRouterCodeProvider(temporary, sites, means.to(runtime.device)).bind(binding, runtime.adapter)
+        state = backend.create_state(record['id'])
+        labels = {tuple(pair): 'supported' for pair in record['supported_source_positions']}
+        labels.update({tuple(pair): 'unclear' for pair in record.get('unclear_source_positions', [])})
+        latest = {'native': {}, 'unigram': {}}
+        for block_number, block in enumerate(record['source_blocks']):
+            frame = backend._source_frame(state, tuple(block))
+            codes = provider(frame)[frame.write_mask]
+            inputs = (SourceInput(record['id'], state, WriteBlock(tuple(block))),)
+            encoded = backend.source_batch(inputs)
+            source = encoded[0]
+            rows = source.observation.base.physical_rows[frame.write_mask]
+            for position, token in enumerate(block):
+                label = labels.get((block_number, position), 'unsupported')
+                code = codes[position].detach().clone()
+                latest['unigram'][token] = (code, label)
+                for row in rows[position].tolist():
+                    latest['native'][row] = (code, label)
+            state = backend.write_batch(inputs, encoded)[0]
+        banks = []
+        for name in ('native', 'unigram'):
+            active = getattr(state.memory, name).rows
+            codes = torch.stack([latest[name][row][0] for row in active.row_ids.tolist()]) if len(active) else torch.empty((0, temporary.layers, temporary.top_k), dtype=torch.long, device=runtime.device)
+            banks.append(ExpertBankIndex(active.owner_ids, active.row_ids, codes))
+        index = ExpertCodeIndex(temporary, *banks)
+        frame, captured = runtime.capture_prefix(record['prompt_ids'])
+        codes = provider(frame)[0]
+        positions = torch.tensor(record.get('query_positions', list(range(len(record['prompt_ids'])))), dtype=torch.long, device=runtime.device)
+        for name in ('native', 'unigram'):
+            active = getattr(state.memory, name).rows
+            rows = captured.base.physical_rows[0, positions].reshape(-1) if name == 'native' else frame.input_ids[0, positions]
+            query_codes = codes[positions].repeat_interleave(16, dim=0) if name == 'native' else codes[positions]
+            owners = torch.full_like(rows, state.owner_id)
+            missing = active._positions(active._queries(owners, rows)) < 0
+            eligible = missing.nonzero().flatten()
+            heads = native_head_ids(rows[eligible], runtime.adapter.layout) if name == 'native' else torch.zeros_like(eligible)
+            candidates = getattr(index, name)
+            selected, overlap = search_expert_candidates(candidates, temporary, owners[eligible], heads, query_codes[eligible], layout=runtime.adapter.layout if name == 'native' else None)
+            for position, chosen, score in zip(eligible.tolist(), selected.tolist(), overlap.tolist()):
+                label = 'no_candidate' if chosen < 0 else latest[name][int(candidates.row_ids[chosen])][1]
+                observations.append(NativeDevExpertObservation(f"{record['id']}:{name}:{position}", int(score), label))
+    address = expert_address_identity(model_identity_sha256=model_sha, layers=temporary.layers, units=temporary.units, top_k=top_k, means_sha256=means_sha, router_sites=sites)
+    evidence = ExpertThresholdEvidence(address, temporary.layers * top_k, 'native_dev_zero_observed_unsupported', 'terminal zero-shot native inference comparison requested by the experiment protocol', dev_manifest_sha256=digest(path), label_definition='Latest donor source token is independently marked supported, unclear, or otherwise unsupported in DEV. Candidates are actual post-prune exact-miss same-owner/head native rows; this is a source-support proxy.', observations=tuple(observations))
+    final_config = ExpertCodeConfig(temporary.layers, temporary.units, top_k, evidence.min_overlap, model_sha, evidence.identity_sha256)
+    spec = {'config': asdict(final_config), 'sites': [asdict(site) for site in sites], 'means': means, 'threshold': evidence.state_dict(), 'train_blocks_sha256': identity_sha(blocks)}
+    FrozenRouterCodeProvider(final_config, sites, means, threshold_evidence=evidence)
+    if len(set(_peers(evidence.identity_sha256))) != 1:
+        raise ValueError('native ranks disagree on DEV threshold observations')
+    return spec

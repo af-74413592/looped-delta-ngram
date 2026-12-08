@@ -1,0 +1,104 @@
+"""Offline preparation and native EP4 training/evaluation entry points."""
+import argparse
+import json
+from pathlib import Path
+
+
+_PATHS = ('prepared', 'calibration', 'model_path', 'verification', 'runtime_output',
+          'reference_config', 'raw_sources', 'raw_admission', 'entity_exclusions',
+          'test_worlds', 'test_plan', 'test_sample', 'drift_plan', 'drift_worlds', 'drift_fixture', 'tokenizer_path',
+          'source_tokenizer_path', 'archived_tokenizer', 'expert_dev')
+
+
+def load_config(path):
+    path = Path(path).resolve()
+    config = json.loads(path.read_bytes())
+    if not isinstance(config, dict):
+        raise ValueError('configuration must be a JSON object')
+    for name in _PATHS:
+        if isinstance(config.get(name), str):
+            value = Path(config[name])
+            config[name] = str((path.parent / value).resolve() if not value.is_absolute() else value.resolve())
+    for field in ('raw_sources', 'raw_text_sources'):
+        if isinstance(config.get(field), dict):
+            config[field] = {name: str((path.parent / Path(value)).resolve())
+                             for name, value in config[field].items()}
+    if isinstance(config.get('reference_config'), dict):
+        raise ValueError('CLI reference_config must name a frozen JSON file')
+    return config
+
+
+def parser():
+    root = argparse.ArgumentParser(description=__doc__)
+    commands = root.add_subparsers(dest='command', required=True)
+    for name in ('prepare', 'calibrate', 'train', 'evaluate', 'evaluate-drift'):
+        item = commands.add_parser(name)
+        item.add_argument('--config')
+        item.add_argument('--out', required=True)
+        item.add_argument('--prepared')
+        if name != 'prepare':
+            item.add_argument('--calibration')
+            item.add_argument('--max-length', type=int)
+        if name == 'train':
+            item.add_argument('--resume')
+            item.add_argument('--stop-after-step', type=int)
+            item.add_argument('--val-steps')
+            item.add_argument('--val-every', type=int)
+        if name == 'calibrate':
+            item.add_argument('--expert-dev')
+        if name in ('evaluate', 'evaluate-drift'):
+            item.add_argument('--run')
+            item.add_argument('--checkpoint')
+            item.add_argument('--expert-fallback', action='store_true')
+        if name == 'evaluate':
+            item.add_argument('--split', choices=('val', 'test'), default='val')
+    return root
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    config_path = args.config
+    if config_path is None:
+        if args.command == 'train' and args.resume:
+            config_path = Path(args.out) / 'config.json'
+        elif getattr(args, 'run', None):
+            config_path = Path(args.run) / 'config.json'
+        else:
+            raise ValueError('--config is required for a new operation')
+    config = load_config(config_path)
+    for key in ('prepared', 'calibration', 'expert_dev'):
+        value = getattr(args, key, None)
+        if value is not None:
+            config[key] = str(Path(value).resolve())
+    for key in ('max_length', 'val_steps', 'val_every'):
+        value = getattr(args, key, None)
+        if value is not None:
+            config[key] = value
+    if args.command == 'prepare':
+        from .prepare import prepare
+        return prepare(config, args.out)
+    if args.command == 'calibrate':
+        from .calibration import calibrate
+        return calibrate(config, args.out, prepared=config['prepared'])
+    if args.command == 'train':
+        from .training import run_training
+        return run_training(config, args.out, resume=args.resume, stop_after_step=args.stop_after_step)
+    from .prepare import load_evaluation_records, load_drift_records
+    from .runtime import build_runtime
+    from .training import load_evaluation_checkpoint
+    checkpoint = args.checkpoint or (str(Path(args.run)/'final.pt') if args.run else None)
+    if checkpoint is None:
+        raise ValueError('evaluation requires a fixed-endpoint checkpoint')
+    with build_runtime(config, prepared=config['prepared'], calibration=config['calibration']) as runtime:
+        load_evaluation_checkpoint(runtime, checkpoint, config['prepared'])
+        if args.command == 'evaluate':
+            from .evaluation import evaluate
+            return evaluate(runtime, load_evaluation_records(config['prepared'], args.split), args.out,
+                            split=args.split, expert_fallback=args.expert_fallback)
+        from .drift import evaluate_drift
+        return evaluate_drift(runtime, load_drift_records(config['prepared']), args.out,
+                              expert_fallback=args.expert_fallback)
+
+
+if __name__ == '__main__':
+    main()

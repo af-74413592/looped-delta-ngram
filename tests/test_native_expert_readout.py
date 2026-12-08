@@ -72,15 +72,16 @@ def expert(view, *, threshold=1, previous_hit=False):
     return ExpertCodeIndex(cfg, index(view.native_rows, [1, 0, 0, 1]), index(view.unigram_rows, [1, 0, 1]))
 
 
-def read(scope, view, *, source=False, index=None, ids=(0, 1, 2), mask=(False, True, True), cap=1.):
+def read(scope, view, *, source=False, inference=False, index=None, ids=(0, 1, 2), mask=(False, True, True), cap=1.):
     ids, mask = torch.tensor([ids]), torch.tensor([mask])
-    frame = SimpleNamespace(input_ids=ids, owner_id=0, address_mask=mask, labels=None if source else ids)
+    frame = SimpleNamespace(input_ids=ids, owner_id=0, address_mask=mask, labels=None if source or inference else ids,
+                            inference_only=inference)
     hidden = torch.ones(ids.shape[1], 1, 10240)
     packets, unigram = [], []
     scope.precision.delta_observer = lambda packet: packets.append(packet["dense_delta"])
     handle = scope.fusion.register_forward_pre_hook(lambda module, args: unigram.append(args[1]))
     try:
-        with torch.set_grad_enabled(not source):
+        with torch.set_grad_enabled(not source and not inference):
             binding = NativeReadBatch.base_only(torch.tensor([frame.owner_id]))
             assert binding.adapter_mode == "evidence" and binding.state is None
             expert_options = {} if index is None else {
@@ -179,6 +180,22 @@ def test_optional_previous_hit_trigger_stays_in_same_head_and_excludes_template_
         assert native[0, :2].count_nonzero() == unigram[0, :2].count_nonzero() == 0
         torch.testing.assert_close(native[0, 3, 0, :2], torch.tensor([.6, .8]))
         torch.testing.assert_close(unigram[0, 3, :2], torch.tensor([.25, .125]))
+
+
+def test_unlabelled_inference_borrows_identically_and_is_traced_as_query():
+    view = memory()
+    with native_scope() as scope:
+        index = expert(view)
+        expected = read(scope, view, index=index)
+        events = []
+        with scope.observe_expert_reads(events.append):
+            actual = read(scope, view, inference=True, index=index)
+        for observed, value in zip(actual, expected):
+            torch.testing.assert_close(observed, value, rtol=0, atol=0)
+            assert not observed.requires_grad
+        assert events and {event.phase for event in events} == {'query'}
+        with pytest.raises(ValueError, match='query-only'):
+            read(scope, view, source=True, index=index)
 
 
 def test_below_receiver_cap_borrowed_native_mask_and_value_retain_gradient():

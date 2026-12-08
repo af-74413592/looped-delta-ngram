@@ -175,3 +175,20 @@ class Qwen38ModelBinding:
         if not bool(torch.isfinite(output.detach()[scored]).all()):
             raise ValueError('native CE contains nonfinite scored-token losses')
         return torch.where(scored, output.float(), 0.0)
+
+    def logits_forward(self, frame: NativeForwardFrame, unigram: Tensor) -> Tensor:
+        """Run a complete, unlabelled native forward for greedy inference."""
+        if not isinstance(frame, NativeForwardFrame) or frame.inference_only is not True or frame.labels is not None:
+            raise ValueError('logits_forward requires an explicit unlabelled inference frame')
+        if torch.is_grad_enabled():
+            raise RuntimeError('logits_forward requires disabled autograd')
+        inputs = self._inputs(frame, query=False)
+        output = self.fusion_scope.run(lambda: self.model(**inputs), unigram=unigram, valid_mask=frame.address_mask)
+        if not isinstance(output, Tensor) or output.layout != torch.strided or output.ndim != 3 or not output.is_floating_point() or output.device != frame.input_ids.device:
+            raise ValueError('native inference must return dense floating logits')
+        length = frame.input_ids.shape[1]
+        if output.shape[:2] == (length, 1) and length != 1:
+            output = output.transpose(0, 1)
+        if output.shape[:2] != (1, length) or output.shape[2] < 1 or not bool(torch.isfinite(output).all()):
+            raise ValueError('native inference logits must be finite [1,T,V]')
+        return output

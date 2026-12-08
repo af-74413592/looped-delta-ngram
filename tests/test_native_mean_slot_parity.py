@@ -13,6 +13,7 @@ from looped_delta_ngram.qwen38.mean_slot import source_features as feature_modul
 from looped_delta_ngram.qwen38.mean_slot.model import make_backend
 from looped_delta_ngram.qwen38.mean_slot.adapter import NativePLEAdapter
 from looped_delta_ngram.qwen38.mean_slot.layout import PLELayout
+from contextlib import contextmanager
 
 CURRENT=SimpleNamespace(Addons=MeanSlotAddons, Features=SourceFeatures, online=online, state=state,
     writer=writer,native_capture=native_capture,successor=successor,adjoint=adjoint,READOUT='mean_slot',
@@ -152,3 +153,165 @@ def test_bound_native_split_readout_three_updates(reference,mode):
             assert name==other and (p.grad is None)==(q.grad is None)
             if p.grad is not None:compare(p.grad,q.grad)
             compare(p,q)
+
+
+@contextmanager
+def calibrated_native_fixture(reference):
+    from looped_delta_ngram.qwen38.mean_slot.runtime import RuntimeContext, attention_contract
+    from looped_delta_ngram.qwen38.mean_slot.distributed import DistributedTopology
+    from looped_delta_ngram.qwen38.mean_slot.fusion import ScopedUnigramFusion, UnigramResidualFusion, UnigramFusionConfig
+    from looped_delta_ngram.qwen38.mean_slot.model_binding import Qwen38ModelBinding
+    torch.manual_seed(19)
+    backbone = reference.FixtureMcore()
+    backbone.config.padded_vocab_size = 4
+    ple = backbone.decoder.layers[1].ple
+    layout = PLELayout(tuple(4 * i for i in range(16)), (4,) * 16)
+    contract = attention_contract(backbone, 'd' * 64)
+    capture = feature_module.NativeAttentionSumCapture(backbone, contract)
+    try:
+        with NativePLEAdapter(ple, layout) as adapter:
+            fusion = UnigramResidualFusion(UnigramFusionConfig('broadcast', 'fixed', (1.,) * 4, None, 'float32'))
+            binding = Qwen38ModelBinding(backbone, ScopedUnigramFusion(ple, fusion))
+            runtime = RuntimeContext(backbone, adapter, reference.FixtureTokenizer(), DistributedTopology(),
+                torch.device('cpu'), 4096, {'model': {'tokenizer_sha256': 'e' * 64}}, capture, binding, lambda: None)
+            yield runtime
+    finally:
+        capture.close()
+
+
+def test_real_native_source_address_calibration_and_unlabelled_logits(reference):
+    from looped_delta_ngram.qwen38.mean_slot.backend import NativeForwardFrame
+    with calibrated_native_fixture(reference) as runtime:
+        frame, source, attention = runtime.capture_source((0, 1, 2))
+        ids, addresses = runtime.capture_addresses((0, 1, 2))
+        for name in ('native_ids', 'physical_rows', 'base_rows', 'valid_mask', 'write_mask'):
+            compare(getattr(source.base, name), getattr(addresses, name))
+        assert attention.shape == (1, 4, 4) and frame.write_mask.tolist() == [[False, True, True, True]]
+        prefix, captured = runtime.capture_prefix((0, 1, 2, 0))
+        before = runtime.binding.output_layer.calls
+        with torch.no_grad():
+            logits, _ = runtime.adapter.run_native(
+                lambda: runtime.binding.logits_forward(prefix, torch.zeros(1, 4, 2560)),
+                input_ids=prefix.input_ids, valid_mask=prefix.address_mask,
+                owner_ids=torch.zeros(1, dtype=torch.long), mode='evidence', state=None)
+        assert logits.shape == (1, 4, 4) and runtime.binding.output_layer.calls == before + 1
+        assert captured.hidden.shape == (1, 4, 2560)
+
+
+def test_real_native_pool_calibration_uses_train_attention_and_entry_scales(reference):
+    from looped_delta_ngram.qwen38.mean_slot.calibration import calibrate_features_and_caps, calibration_settings
+    settings = calibration_settings(dict(native_state_cap=.1, budget=.3, cap_quantile=.5,
+        cap_epsilon_ratio=.01, prior_alpha=1., prior_beta=1., calibration_samples=2))
+    with calibrated_native_fixture(reference) as runtime:
+        payload = calibrate_features_and_caps(runtime, [(0, 1, 2, 3) * 32, (3, 2, 1, 0) * 32], settings)
+        assert payload['baseline'].shape == (129, 129)
+        assert payload['kappa_forward_init'] == payload['kappa_backward_init'] > 0
+        assert payload['contract']['caps']['c_max'] > 0
+        assert payload['contract']['statistics']['two_pass_attention_bitexact'] is True
+        assert not runtime.binding.ple_module._forward_pre_hooks
+
+
+def test_native_calibration_manifest_binds_real_backend_and_rejects_tampering(reference, tmp_path):
+    import json
+    from dataclasses import asdict
+    from looped_delta_ngram.qwen38.mean_slot.array_priors import ExternalBlockFrequencyBuilder
+    from looped_delta_ngram.qwen38.mean_slot.priors import PriorContract
+    from looped_delta_ngram.qwen38.mean_slot.framing import source_framing
+    from looped_delta_ngram.qwen38.mean_slot.runtime import identity_sha, digest
+    from looped_delta_ngram.qwen38.mean_slot.calibration import bind_calibration, calibration_settings
+    settings = calibration_settings(dict(native_state_cap=.1, budget=.3, cap_quantile=.5,
+        cap_epsilon_ratio=.01, prior_alpha=1., prior_beta=1., calibration_samples=2))
+    with calibrated_native_fixture(reference) as runtime:
+        framing, layout = source_framing(runtime.tokenizer), runtime.adapter.layout
+        contract = PriorContract(model_sha256=identity_sha(runtime.identity['model']), tokenizer_sha256='e' * 64,
+            corpus_sha256='f' * 64, framing_sha256=framing.sha256, address_layout_sha256=identity_sha(asdict(layout)),
+            write_mask_sha256=framing.write_mask_sha256, block_size=128, tail_policy='include', empty_policy='reject',
+            native_capacity=layout.row_capacity, head_offsets=layout.head_offsets, head_vocab_sizes=layout.head_vocab_sizes,
+            vocab_size=4, padding_token_id=None, alpha=1., beta=1.)
+        ids, observed = runtime.capture_addresses((0, 1, 2))
+        with ExternalBlockFrequencyBuilder(contract, tmp_path / 'workspace') as builder:
+            builder.observe(observed, ids, contract_sha256=contract.sha256, real_lanes=torch.ones(1, dtype=torch.bool))
+            artifact = builder.finish(tmp_path / 'priors')
+            prior = {'contract': contract.state_dict(), 'sha256': artifact.sha256}
+            artifact.close()
+        baseline = torch.zeros(129, 129)
+        pool_contract = {'capture_identity_sha256': runtime.capture.contract.identity_sha256,
+            'model_identity_sha256': identity_sha(runtime.identity['model']), 'baseline_sha256': identity_sha(baseline.tolist()),
+            'caps': {'c_max': 3., 'epsilon': .03, 'quantile': .5, 'epsilon_ratio': .01}, 'settings': settings,
+            'prefix_ids': [3], 'training_blocks_sha256': '2' * 64,
+            'statistics': {'two_pass_attention_bitexact': True, 'kappa_forward_init': .2, 'kappa_backward_init': .2,
+                           'positive_excess_sum_fp64': .2 * 16256, 'pair_count': 16256}}
+        payload = dict(baseline=baseline, kappa_forward_init=.2, kappa_backward_init=.2,
+                       contract=pool_contract, contract_sha256=identity_sha(pool_contract))
+        torch.save(payload, tmp_path / 'pool.pt')
+        manifest = dict(schema='qwen38_native_calibration', status='complete', runtime=runtime.identity,
+            settings=settings, prior=prior, expert=False, pool_contract_sha256=payload['contract_sha256'],
+            files={'pool.pt': digest(tmp_path / 'pool.pt')})
+        manifest['identity_sha256'] = identity_sha(manifest)
+        (tmp_path / 'calibration.json').write_text(json.dumps(manifest), encoding='utf-8')
+        bind_calibration(runtime, settings, tmp_path)
+        try:
+            assert runtime.policy.readout == 'mean_slot'
+            assert sum(value.numel() for value in runtime.module.parameters()) == 8626501
+            runtime.module.eval()
+            backend = runtime.inference_backend()
+            assert backend.query_forward.__self__.fusion_scope is backend.read_scope
+            assert runtime.identity['calibration_sha256'] == manifest['identity_sha256']
+        finally:
+            runtime.priors.close()
+    with (tmp_path / 'pool.pt').open('ab') as handle:
+        handle.write(b'changed')
+    with calibrated_native_fixture(reference) as runtime:
+        with pytest.raises(ValueError, match='file content changed'):
+            bind_calibration(runtime, settings, tmp_path)
+
+
+def test_native_dev_calibration_observes_router_codes_and_enables_inference(reference, tmp_path):
+    import json
+    from torch import nn
+    from looped_delta_ngram.qwen38.mean_slot.calibration import calibrate_expert
+    from looped_delta_ngram.qwen38.mean_slot.expert_calibration import ExpertThresholdEvidence
+
+    class TopKRouter(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = nn.Parameter(torch.randn(4, 2560) * .01, requires_grad=False)
+        def gating(self, hidden):
+            return torch.nn.functional.linear(hidden, self.weight)
+        def forward(self, hidden):
+            return self.gating(hidden)
+
+    prepared = tmp_path / 'prepared'
+    prepared.mkdir()
+    (prepared / 'prepared.json').write_text(json.dumps({'protected_groups': {'train': ['training'], 'test': ['testing']}}), encoding='utf-8')
+    dev = tmp_path / 'dev.json'
+    dev.write_text(json.dumps({'split': 'dev', 'tokenizer_sha256': 'e' * 64, 'records': [
+        {'id': 'dev-probe', 'group_id': 'development', 'source_blocks': [[0, 1]], 'prompt_ids': [2, 0],
+         'supported_source_positions': [[0, 0]]}]}), encoding='utf-8')
+    with calibrated_native_fixture(reference) as runtime:
+        handles = []
+        for layer in runtime.model.decoder.layers:
+            layer.router = TopKRouter().eval()
+            handles.append(layer.register_forward_hook(lambda module, args, output:
+                (module.router(output[0].reshape(-1, 4, 2560).mean(1)), None)[1]))
+        runtime.module = MeanSlotAddons(SourceFeatures(torch.zeros(16, 16), .2, .3,
+            calibration_identity_sha256='1' * 64, capture_identity_sha256=runtime.capture.contract.identity_sha256),
+            vocab_size=4, accumulation='float32').eval()
+        runtime.policy = online.OnlinePolicy('3' * 64, (online.BudgetPopulation('shared', ('native', 'unigram'), 10.),),
+            state_caps=state.StateCapPolicy(native=state.StateCapConfig('native_relative', 1.)))
+        runtime.priors = SimpleNamespace(sha256='3' * 64, priors={**{('native', i): .01 for i in range(1, 65)}, **{('unigram', i): .01 for i in range(4)}})
+        runtime.caps_provider = reference.fixture_caps
+        try:
+            spec = calibrate_expert(runtime, [(0, 1, 2), (1, 3, 2)], dev, {'expert_top_k': 1}, prepared=prepared)
+            evidence = ExpertThresholdEvidence.from_state_dict(spec['threshold'])
+            assert evidence.origin == 'native_dev_zero_observed_unsupported'
+            assert evidence.observations and any(item.best_overlap >= 0 for item in evidence.observations)
+            assert spec['means'].shape == (3, 4) and torch.isfinite(spec['means']).all()
+            assert all('gating' not in layer.router.__dict__ for layer in runtime.model.decoder.layers)
+            runtime.expert_spec = spec
+            backend = runtime.inference_backend(expert_fallback=True)
+            assert backend.expert_provider.threshold_evidence == evidence
+            assert backend.expert_provider.binding is backend.query_forward.__self__
+        finally:
+            for handle in handles:
+                handle.remove()

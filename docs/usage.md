@@ -147,8 +147,26 @@ explicit prepared curriculum and a fresh output directory. A finite
 
 See [the native model interface](native_mean_slot.md) for backbone binding,
 router expert codes, target-weighted owner gradient reduction and the public
-training session. The caller supplies the loaded frozen model and its expert
-process group.
+training session. The public CLI now loads the pinned native runtime itself:
+
+```bash
+python -m looped_delta_ngram.qwen38.mean_slot prepare --config native.json --out prepared
+torchrun --standalone --nproc_per_node=4 -m looped_delta_ngram.qwen38.mean_slot calibrate --config native.json --out calibration
+torchrun --standalone --nproc_per_node=4 -m looped_delta_ngram.qwen38.mean_slot train --config native.json --out run --stop-after-step 3
+torchrun --standalone --nproc_per_node=4 -m looped_delta_ngram.qwen38.mean_slot train --out run --resume run/step_000003.pt
+torchrun --standalone --nproc_per_node=4 -m looped_delta_ngram.qwen38.mean_slot evaluate --run run --split val --out answers
+torchrun --standalone --nproc_per_node=4 -m looped_delta_ngram.qwen38.mean_slot evaluate-drift --run run --out drift
+```
+
+Start with [the native configuration](../configs/native_mean_slot.example.json)
+and fill every path and required numerical value. `planned_endpoint_updates`
+is explicit and configurable; sparse `--val-steps` and optional `--val-every`
+observe the complete QA/raw validation sets without selecting weights. Only the
+fixed endpoint is a formal evaluation checkpoint. `--expert-fallback` requires
+native DEV evidence from `calibrate --expert-dev`. Generation and drift use
+source-count buckets, rank-zero copies for tail seats, exact output-ID accounting
+and synchronous EOS handling. See the native interface document for artifact,
+runtime, continuation and validation contracts.
 
 ## Differential checks
 
