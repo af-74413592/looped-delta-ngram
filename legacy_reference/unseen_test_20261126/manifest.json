@@ -1,0 +1,97 @@
+{
+  "schema": "original_test_source_archive",
+  "created_utc": "2026-12-08T05:05:47.460970+00:00",
+  "file_count": 15,
+  "files": [
+    {
+      "source_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\unseen6_20261126\\check_v8_val.py",
+      "archive_path": "legacy_reference/unseen_test_20261126/unseen6/check_v8_val.py",
+      "bytes": 2258,
+      "sha256": "a54857979a4de6394dc836f81598d6de826300694d65e2f11a058c74b480e15f"
+    },
+    {
+      "source_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\unseen6_20261126\\closed_backend.py",
+      "archive_path": "legacy_reference/unseen_test_20261126/unseen6/closed_backend.py",
+      "bytes": 3058,
+      "sha256": "9e6ffb6e21c5a07d209ac1fee319f47605389a2faa49ee253508ebbda7d6f29a"
+    },
+    {
+      "source_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\unseen6_20261126\\common.py",
+      "archive_path": "legacy_reference/unseen_test_20261126/unseen6/common.py",
+      "bytes": 2099,
+      "sha256": "b1494fe3496200c3f59969d47b320a1aaf23c2c405c299f37dd86071e62ab0c9"
+    },
+    {
+      "source_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\unseen6_20261126\\control.py",
+      "archive_path": "legacy_reference/unseen_test_20261126/unseen6/control.py",
+      "bytes": 2763,
+      "sha256": "a790baf5fb15cceb7d5bab5642d4ee0e929a6ee4415f89701c5fd896f4af3ca5"
+    },
+    {
+      "source_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\unseen6_20261126\\prepare.py",
+      "archive_path": "legacy_reference/unseen_test_20261126/unseen6/prepare.py",
+      "bytes": 1869,
+      "sha256": "06a76f3176780b8d05fb24e92d77c7487f5524c6a1564ff0d513bf2b04656a69"
+    },
+    {
+      "source_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\unseen6_20261126\\queue_worker.py",
+      "archive_path": "legacy_reference/unseen_test_20261126/unseen6/queue_worker.py",
+      "bytes": 1393,
+      "sha256": "28ac684b3c4369000990ab6f3c6a9da0e3e4dba5875df38962e386d423dec495"
+    },
+    {
+      "source_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\unseen6_20261126\\report.py",
+      "archive_path": "legacy_reference/unseen_test_20261126/unseen6/report.py",
+      "bytes": 14571,
+      "sha256": "33846074770c29326326caf978f886d856c8c79b9d0068a53834ca9f6b69f3cc"
+    },
+    {
+      "source_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\unseen6_20261126\\run_group.py",
+      "archive_path": "legacy_reference/unseen_test_20261126/unseen6/run_group.py",
+      "bytes": 4930,
+      "sha256": "e0ee737c6ff5656f378f65dabf668b1db699312a0f15cb9a0d78c96c92a6c585"
+    },
+    {
+      "source_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\unseen6_20261126\\sync_results.py",
+      "archive_path": "legacy_reference/unseen_test_20261126/unseen6/sync_results.py",
+      "bytes": 7015,
+      "sha256": "7bfa8962975e7a88fc58e9bf9aab230ac7c3d1840dc2009e0eb9c12364c21e91"
+    },
+    {
+      "source_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\unseen6_20261126\\v103_backend.py",
+      "archive_path": "legacy_reference/unseen_test_20261126/unseen6/v103_backend.py",
+      "bytes": 5401,
+      "sha256": "de0a2c1be0a5d4377ba4c7283bd17d5fb223b2b0d25b37d47009c22489c1ba43"
+    },
+    {
+      "source_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\unseen6_20261126\\v8_backend.py",
+      "archive_path": "legacy_reference/unseen_test_20261126/unseen6/v8_backend.py",
+      "bytes": 5817,
+      "sha256": "ff7acd5c248d25066a890239aeec467101235958893b539a7c25a594bcf816db"
+    },
+    {
+      "source_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\unseen_full_20261126\\control_full.py",
+      "archive_path": "legacy_reference/unseen_test_20261126/unseen_full/control_full.py",
+      "bytes": 4909,
+      "sha256": "9c787992b3a970f6c6b1b65fb9a0eed236bcaaa79e83615000d047e1597b68d7"
+    },
+    {
+      "source_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\unseen_full_20261126\\run_full.py",
+      "archive_path": "legacy_reference/unseen_test_20261126/unseen_full/run_full.py",
+      "bytes": 11291,
+      "sha256": "5a99ad5611a1f5c4f954da49bc3af702add6ec10d68db57d2cbf36268e9f4c6a"
+    },
+    {
+      "source_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\unseen_full_20261126\\sync_full.py",
+      "archive_path": "legacy_reference/unseen_test_20261126/unseen_full/sync_full.py",
+      "bytes": 3409,
+      "sha256": "5c01a857004b2927d6d46926721237f64c8c11aff7336553dfd747b3815da9a1"
+    },
+    {
+      "source_path": "C:\\Users\\shijingzi\\Documents\\ChatGPT\\cl\\tmp\\unseen_full_20261126\\source_receipt.json",
+      "archive_path": "legacy_reference/unseen_test_20261126/unseen_full/source_receipt.json",
+      "bytes": 286,
+      "sha256": "e22ea78ece6b57382ffbe79911aa2c65126926d39c1c2dc8cca9a3f3840e1a5d"
+    }
+  ]
+}
