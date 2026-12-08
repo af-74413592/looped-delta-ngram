@@ -65,13 +65,16 @@ def test_registered_macro_equal_strata_and_not_micro_and_plan_complete():
         evaluate_records(runner, records[:-1], scoring_plan=plan)
 
 
-def test_no_registered_plan_has_no_selection_macro():
+def test_no_registered_plan_has_no_primary_macro():
     sample = record()
     sample["stratum"] = "a/memory"
     sample["question"]["kind"] = "memory"
     _, summary = evaluate_records(FakeRunner(), [sample])
     assert summary["scoring"]["lenient_macro"] is None
-    assert not summary["scoring"]["selection_eligible"]
+    assert summary["scoring"]["normalized_em_macro"] is None
+    assert summary["scoring"]["primary_metric"] == "normalized_em_macro"
+    assert summary["scoring"]["checkpoint_policy"] == "fixed_endpoint"
+    assert "selection_eligible" not in summary["scoring"]
 
 
 def test_registered_teacher_forcing_checks_occurrences_but_has_no_macro():
@@ -82,7 +85,10 @@ def test_registered_teacher_forcing_checks_occurrences_but_has_no_macro():
     _, summary = evaluate_records(FakeRunner(), [sample], generate=False, scoring_plan=plan)
     assert summary["scoring"]["plan_occurrences_verified"]
     assert summary["scoring"]["lenient_macro"] is None
-    assert not summary["scoring"]["selection_eligible"]
+    assert summary["scoring"]["normalized_em_macro"] is None
+    assert summary["scoring"]["primary_metric"] == "normalized_em_macro"
+    assert summary["scoring"]["checkpoint_policy"] == "fixed_endpoint"
+    assert "selection_eligible" not in summary["scoring"]
 
 
 def test_probe_actual_prediction_position_and_prompt_only_hits():

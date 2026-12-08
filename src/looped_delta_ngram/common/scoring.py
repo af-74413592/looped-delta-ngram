@@ -37,7 +37,8 @@ def policy_contract():
         "normalized_em": "normal EOS and exact equality of the lenient answer field and reference.answer after lowercasing, deleting ASCII punctuation, removing whole-word English articles and folding whitespace",
         "duplicate_answer_and_trailing_text": "diagnostic only for lenient scoring",
         "headline": "memory; unknown and common separately; strict, lenient and normalized EM side by side",
-        "selection_metric": "lenient_macro", "macro": "equal weight over every registered stratum; complete validation only",
+        "primary_metric": "normalized_em_macro", "checkpoint_policy": "fixed_endpoint",
+        "macro": "equal weight over every registered stratum; complete validation only",
         "hotpot": "same normalized-answer equality for new lenient macro; historical official EM remains a separate diagnostic/old-rule input"}
 
 
@@ -190,9 +191,8 @@ def summarize_outputs(rows, *, arm, plan=None, full_plan=True, expected_strata=N
         "groups": group_metrics, "strata": stratum_metrics,
         "overall_diagnostic": _metrics(scored), "strict_macro": macro("strict"),
         "lenient_macro": macro("lenient"), "normalized_em_macro": macro("normalized_em"),
-        "selection_metric": "lenient_macro",
+        "primary_metric": "normalized_em_macro", "checkpoint_policy": "fixed_endpoint",
         "macro_strata": list(expected_strata), "macro_weighting": "equal per registered stratum",
-        "selection_eligible": full_plan,
         "diagnostics": {"incomplete": sum(not s["completed"] for s in scored),
             "duplicate_answer_lines": sum(s["duplicate_answer_lines"] for s in scored),
             "trailing_text_after_answer": sum(s["trailing_text_after_answer"] for s in scored)}}

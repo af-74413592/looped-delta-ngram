@@ -120,7 +120,7 @@ from .factory import build_runner, runtime_contract
 from .data import load_inputs, prepare, artifact_receipt, protocol_receipt, canonical, file_sha, canonical_config
 from .raw import raw_train_update
 from .validation import (preflight_targets, rng_state, restore_rng, validation_mode,
-                         evaluate_plan, evaluate_raw_validation, update_selection, selection_score)
+                         evaluate_plan, evaluate_raw_validation, qa_validation_record)
 
 
 EXPECTED_INITIAL_WRITER_SHA256 = 'dd746d9993d303fe67873cd8e9a8f2380b93f0fb6ac5315796150da39705f846'
@@ -166,7 +166,7 @@ def empty_task_ledger():
 def make_ledger():
     return {key: 0 for key in ('attempted_updates', 'optimizer_steps', 'skipped_no_gradient_updates',
         'question_exposures', 'target_tokens', *COUNTERS)} | dict(by_task=empty_task_ledger(),
-        audited_stages=[], selection=None, raw_validation=[], history_bytes=0,
+        audited_stages=[], qa_validation=[], raw_validation=[], history_bytes=0,
         history_sha256=hashlib.sha256(b'').hexdigest())
 
 
@@ -286,7 +286,7 @@ def raw_validation_record(result, path, out):
         full_ce_nats_per_token=result['full_ce_nats_per_token'], selects_checkpoint=False)
 
 
-def verify_raw_validation_records(out, records, joint, cursor, schedule, every):
+def verify_raw_validation_records(out, records, joint, cursor, schedule, every, *, qa_records=None):
     if [record['step'] for record in records] != _validation_steps(cursor, schedule['updates'], every):
         raise ValueError('raw validation history differs from the committed validation cursor')
     root = Path(out).resolve()
@@ -301,35 +301,34 @@ def verify_raw_validation_records(out, records, joint, cursor, schedule, every):
                 or result.get('selects_checkpoint') is not False or result.get('selection_candidate') is not False
                 or result.get('split') != 'val' or result.get('status') != 'complete'):
             raise ValueError('raw validation evidence changed on resume')
+        if qa_records is not None and record['writer_sha256'] != next(
+                item['writer_sha256'] for item in qa_records if item['step'] == record['step']):
+            raise ValueError('raw validation writer differs from its committed QA checkpoint')
 
 
-def _selection_source(out, path, saved, contract, schedule):
-    selection = None
-    for step in _validation_steps(saved['step'], schedule['updates'], contract['validation']['every']):
-        directory = out / 'validation' / f'step_{step:06d}'
-        summary = directory / 'summary.json'
+def verify_qa_validation_records(out, records, contract, cursor, schedule):
+    expected = _validation_steps(cursor, schedule['updates'], contract['validation']['every'])
+    if not isinstance(records, list) or [record['step'] for record in records] != expected:
+        raise ValueError('QA validation history differs from the committed validation cursor')
+    root = Path(out).resolve()
+    for index, (step, record) in enumerate(zip(expected, records)):
+        directory = root / 'validation' / f'step_{step:06d}'
+        summary = (root / record['summary_file']).resolve()
+        outputs = (root / record['outputs_file']).resolve()
+        if summary != directory / 'summary.json' or outputs != directory / 'outputs.jsonl':
+            raise ValueError('QA validation evidence path escapes its step directory')
         result = _read_json(summary)
-        selection_score(result)
-        outputs = (directory / result['outputs_file']).resolve()
-        if (result['plan_sha256'] != contract['validation']['plan_sha256']
-                or result.get('readout_arm') != contract['readout_arm']
-                or result.get('dataset_sha256') != contract['dataset_sha256']
-                or result['runtime']['step'] != step or not outputs.is_relative_to(directory.resolve())
-                or file_sha(outputs) != result['outputs_sha256']):
-            raise ValueError('validation evidence differs on resume')
-        selection, _ = update_selection(selection, result, step=step, eligible=True,
-            relative_summary=summary.relative_to(out).as_posix(), summary_sha256=file_sha(summary))
-    if selection != saved['ledger']['selection']:
-        raise ValueError('checkpoint selection differs from committed validation history')
-    if selection is None:
-        return None
-    step = selection['best_step']
-    best_path = path if step == saved['step'] else out / f'step_{step:06d}.pt'
-    winner = saved if best_path == path else read_bundle(best_path)
-    if (winner['method_contract'] != contract or winner['step'] != step
-            or winner['writer_sha256'] != selection['best_writer_sha256']):
-        raise ValueError('selected checkpoint differs from its validation writer')
-    return best_path
+        if (record != qa_validation_record(result, summary, outputs, root)
+                or record['plan_sha256'] != contract['validation']['plan_sha256']
+                or record['dataset_sha256'] != contract['dataset_sha256']
+                or record['readout_arm'] != contract['readout_arm']):
+            raise ValueError('QA validation evidence changed on resume')
+        saved = read_bundle(root / f'step_{step:06d}.pt')
+        if (saved['method_contract'] != contract or saved['step'] != step
+                or saved.get('readout_arm') != contract['readout_arm']
+                or saved.get('curriculum_cursor') != step or saved['writer_sha256'] != record['writer_sha256']
+                or saved.get('ledger', {}).get('qa_validation') != records[:index+1]):
+            raise ValueError('QA validation writer differs from its committed checkpoint')
 
 
 def _validate_optimizer_state(saved, optimizer):
@@ -373,7 +372,7 @@ def _validate_rng_state(state):
         raise ValueError('checkpoint CUDA RNG layout differs')
 
 
-def _recover_outputs(out, offset, cursor, ledger, best_source):
+def _recover_outputs(out, offset, cursor, ledger):
     root = out.resolve()
     recovery = out / 'recovery' / f'after-{cursor:06d}-{uuid4().hex}'
     def archive(path):
@@ -417,21 +416,6 @@ def _recover_outputs(out, offset, cursor, ledger, best_source):
             suffix = item.stem.removeprefix('step_')
             if suffix.isdecimal() and int(suffix) > cursor:
                 archive(item)
-    best = out / 'best.pt'
-    if best.exists() and (best_source is None or file_sha(best) != file_sha(best_source)):
-        archive(best)
-    if best_source is not None and not best.exists():
-        publish_checkpoint_copy(best_source, best)
-    selection = out / 'selection.json'
-    if selection.exists():
-        try:
-            matches = _read_json(selection) == ledger['selection']
-        except (ValueError, UnicodeDecodeError):
-            matches = False
-        if not matches:
-            archive(selection)
-    if ledger['selection'] is not None and not selection.exists():
-        publish_json(selection, ledger['selection'])
     for name in ('final.pt', 'summary.json'):
         path = out / name
         if path.exists():
@@ -481,9 +465,9 @@ def restore_training_checkpoint(path, runner, optimizer, *, contract, schedule, 
     verify_joint_progress(schedule, history, ledger, cursor, checkpoint_every=contract['checkpoint_every'])
     if any(row.get('readout_arm') != runner.readout_arm for row in history):
         raise ValueError('committed training history contains the wrong arm')
-    best_source = _selection_source(out, path, saved, contract, schedule)
+    verify_qa_validation_records(out, ledger['qa_validation'], contract, cursor, schedule)
     verify_raw_validation_records(out, ledger['raw_validation'], contract['joint_inputs'],
-                                  cursor, schedule, contract['validation']['every'])
+                                  cursor, schedule, contract['validation']['every'], qa_records=ledger['qa_validation'])
     writer, fresh = saved['writer'], runner.writer.state_dict()
     if (writer.keys() != fresh.keys() or any(value.shape != fresh[key].shape or value.dtype != fresh[key].dtype
             or not bool(torch.isfinite(value).all()) for key, value in writer.items())
@@ -497,7 +481,7 @@ def restore_training_checkpoint(path, runner, optimizer, *, contract, schedule, 
     runner.writer.load_state_dict(writer, strict=True)
     optimizer.load_state_dict(saved['optimizer'])
     restore_rng(saved['rng'])
-    _recover_outputs(out, offset, cursor, ledger, best_source)
+    _recover_outputs(out, offset, cursor, ledger)
     return cursor, copy.deepcopy(ledger)
 
 
@@ -559,25 +543,21 @@ def _run_updates(config, out, runner, optimizer, *, contract, cursor, ledger, wo
             with validation_mode(runner):
                 result = evaluate_plan(runner, worlds, val, directory, arm=config['arm'],
                     dataset_sha256=contract['dataset_sha256'], max_new_tokens=256,
-                    runtime=dict(step=cursor, selection_candidate=True, method='mean_slot'))
-                selection_score(result)
+                    runtime=dict(step=cursor, selects_checkpoint=False, selection_candidate=False,
+                                 primary_metric='normalized_em_macro', method='mean_slot'))
+                qa_record = qa_validation_record(result, directory/'summary.json',
+                                                directory/result['outputs_file'], out)
                 raw_dir = out / 'raw_validation' / directory.name
                 raw_result = evaluate_raw_validation(runner, raw['val'], raw_dir,
                     step=cursor, joint=contract['joint_inputs'])
             _assert_frozen(runner, versions)
+            ledger['qa_validation'].append(qa_record)
             ledger['raw_validation'].append(raw_validation_record(raw_result, raw_dir/'summary.json', out))
-            ledger['selection'], improved = update_selection(ledger['selection'], result,
-                step=cursor, eligible=True, relative_summary=(directory/'summary.json').relative_to(out).as_posix(),
-                summary_sha256=file_sha(directory/'summary.json'))
         stop = stop_request['stop'] or cursor == stop_after_step
         if cursor % config['checkpoint_every'] == 0 or due or stop:
             path = out / f'step_{cursor:06d}.pt'
             save_checkpoint(path, runner, optimizer, step=cursor, curriculum_cursor=cursor,
                             ledger=ledger, contract=contract, capture_rng=True)
-            if due:
-                if improved:
-                    publish_checkpoint_copy(path, out/'best.pt')
-                publish_json(out/'selection.json', ledger['selection'])
             publish_json(out/'latest.json', dict(checkpoint=path.name, cursor=cursor))
         print(json.dumps({key: row[key] for key in ('step', 'readout_arm', 'update_kind', 'target_tokens',
                         'full_ce_nats_per_token', 'optimizer_step_applied')}), flush=True)
@@ -644,7 +624,8 @@ def run_training(config, out, *, resume=None, stop_after_step=None, val_every=No
                 qa_objective='full R/X target token mean including EOS',
                 raw_objective='original continuation token mean, unit weight',
                 validation=dict(every=config['val_every'], max_new_tokens=256, plan_sha256=val['plan_sha256'],
-                                metric='lenient_macro', tie_break='earliest')))
+                                primary_metric='normalized_em_macro', selects_checkpoint=False,
+                                evaluation_checkpoint='final.pt')))
             if resume is not None:
                 if _read_json(out/'method_contract.json') != contract or _read_json(out/'frozen_inputs.json') != frozen:
                     raise ValueError('saved training method or frozen input receipt differs')
@@ -676,8 +657,8 @@ def run_training(config, out, *, resume=None, stop_after_step=None, val_every=No
                 summary = dict(schema='mean_slot_training', status='complete' if cursor == schedule['updates'] else 'interrupted',
                     readout_arm=config['arm'], step=cursor, ledger=ledger,
                     initial_writer_sha256=digest, writer_sha256=tensor_hash(runner.writer.state_dict().items()),
-                    backbone_unchanged=True, validation_selection=ledger['selection'],
-                    evaluation_checkpoint='best.pt' if ledger['selection'] else None)
+                    backbone_unchanged=True,
+                    evaluation_checkpoint='final.pt' if cursor == schedule['updates'] else None)
                 publish_json(out/'summary.json', summary)
                 return summary
         finally:

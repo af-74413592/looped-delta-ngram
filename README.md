@@ -29,8 +29,13 @@ contain the public question and a fixed arm-specific instruction. Source text
 is encoded into memory before a question is answered.
 Mean-Slot exposes `prepare`, `train`, `evaluate` and `evaluate-drift` through
 `python -m looped_delta_ngram.qwen8b.mean_slot`. Its registered 48,322-step
-curriculum supports validation selection, immutable numbered checkpoints and
-resuming writer, AdamW, RNG and the committed log ledger.
+curriculum supports observational validation, immutable numbered checkpoints and
+resuming writer, AdamW, RNG and the committed log ledger. Full VAL320 and raw
+validation monitor training without selecting checkpoints. The primary answer
+metric is normalized EM, reported as the equal-stratum `normalized_em_macro`;
+strict and lenient scores remain diagnostics. Formal evaluation uses `final.pt`
+at the fixed curriculum endpoint. Partial runs are resumable but are not formal
+evaluation endpoints. Training never publishes `best.pt` or `selection.json`.
 
 Mean-Slot averages both block targets and block event scores with weight
 `1/n` during a verified key's lifetime. A collision starts a new lifetime.
@@ -59,8 +64,8 @@ audits compare stored generation token IDs, drift distributions and complete
 optimizer updates; answer-score agreement alone does not establish numerical
 equivalence.
 
-Acceptance passed 474 distinct CPU tests with no skips, including real
-four-process execution on Linux. All four 8B endpoint checkpoints passed strict
+Acceptance passed 494 distinct CPU tests with no skips, including real
+four-process execution on Linux. Earlier GPU audits of all four 8B endpoint checkpoints passed strict
 loading, 320-question token/EOS comparisons and drift comparisons. Each 8B
 method also matched its reference for a complete deterministic four-QA-plus-raw
 update cycle. Expert-enabled Mean-Slot passed a separately approved complete
@@ -68,12 +73,13 @@ update cycle. Expert-enabled Mean-Slot passed a separately approved complete
 settings; both implementations differed from the historical archive on the
 same two questions.
 
-Fresh Mean-Slot training also matched the archived trainer exactly through
+Earlier fresh Mean-Slot training also matched the archived trainer exactly through
 five real updates: the public CLI trained three updates and resumed the final
 two in a separate process. All per-update metrics and every writer and AdamW
 tensor matched with zero absolute error. A separate run executed full VAL320
-and 24 raw validation episodes at step three, published the best checkpoint,
-and resumed to step five with unchanged validation history and RNG state.
+and 24 raw validation episodes at step three and resumed to step five with
+unchanged validation history and RNG state. The current fixed-endpoint policy
+records these observations without checkpoint selection.
 This bounded acceptance validates the training and recovery path; it does not
 claim a new 48,322-step training run. The full H200 backbone was not executed
 in this audit.

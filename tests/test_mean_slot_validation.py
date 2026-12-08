@@ -42,7 +42,7 @@ def assert_preserved(runner,before):
     assert after=={name:value for name,value in before.items() if name!='torch_rng'}
 
 
-def test_actual_free_generation_persists_bound_evidence_and_rebuilds_selection(tmp_path,runner,monkeypatch):
+def test_actual_free_generation_persists_readonly_evidence_and_verifies_ledger(tmp_path,runner,monkeypatch):
     q=question()
     world=dict(id='world',family='babi_qa1',difficulty=1,split='val',group_id='held-out',
                blocks=['A red key.'],questions=[q])
@@ -64,8 +64,10 @@ def test_actual_free_generation_persists_bound_evidence_and_rebuilds_selection(t
     before=snapshot(runner)
     out=tmp_path/'run'
     directory=out/'validation'/'step_000002'
+    requested_runtime=dict(step=2,selection_candidate=True,selects_checkpoint=True,method='mean_slot')
     result=validation.evaluate_plan(runner,[world],plan,directory,arm='R',dataset_sha256=dataset_sha,
-        runtime=dict(step=2,selection_candidate=True,method='mean_slot'))
+        runtime=requested_runtime)
+    assert requested_runtime['selection_candidate'] is True
     assert_preserved(runner,before)
     summary=directory/'summary.json'
     persisted=json.loads(summary.read_bytes())
@@ -74,8 +76,13 @@ def test_actual_free_generation_persists_bound_evidence_and_rebuilds_selection(t
     assert result['writer_sha256']==before['writer_sha256']
     assert result['dataset_sha256']==dataset_sha and result['plan_sha256']==plan['plan_sha256']
     assert result['runtime']['step']==2 and result['parameters_unchanged'] is True
-    assert result['gradients_unchanged'] is True and result['selection_metric']=='lenient_macro'
-    assert result['macro_selection_accuracy']==result['lenient_macro']
+    assert result['gradients_unchanged'] is True and result['primary_metric']=='normalized_em_macro'
+    assert result['primary_macro_accuracy']==result['normalized_em_macro']
+    assert 'selection_metric' not in result and 'macro_selection_accuracy' not in result
+    for section in (result, result['runtime']):
+        assert section['selects_checkpoint'] is False and section['selection_candidate'] is False
+        assert section['primary_metric']=='normalized_em_macro'
+        assert section['primary_macro_accuracy']==result['normalized_em_macro']
     outputs=directory/result['outputs_file']
     assert result['outputs_sha256']==file_sha(outputs)
     rows=[json.loads(line) for line in outputs.read_text(encoding='utf-8').splitlines()]
@@ -83,17 +90,18 @@ def test_actual_free_generation_persists_bound_evidence_and_rebuilds_selection(t
     generated=rows[0]['generation']
     assert generated['memory_readonly'] is True and generated['vocabulary_mask'] is False
     assert generated['provided_action_prefix']=='' and isinstance(generated['tokens'],list)
-    selected,improved=validation.update_selection(None,result,step=2,eligible=True,
-        relative_summary=summary.relative_to(out).as_posix(),summary_sha256=file_sha(summary))
-    assert improved and selected['best_step']==2 and selected['best_score']==result['lenient_macro']
-    assert selected['history'][0]['summary_sha256']==file_sha(summary)
+    record=validation.qa_validation_record(result,summary,outputs,out)
+    assert record['step']==2 and record['selects_checkpoint'] is False
+    assert record['normalized_em_macro']==result['normalized_em_macro']
+    assert record['summary_sha256']==file_sha(summary) and record['outputs_sha256']==file_sha(outputs)
     contract=dict(readout_arm='R',dataset_sha256=dataset_sha,
                   validation=dict(every=2,plan_sha256=plan['plan_sha256']))
     path=out/'step_000002.pt'
     checkpoint.save_checkpoint(path,runner,step=2,curriculum_cursor=2,
-                               ledger=dict(selection=selected),contract=contract)
+                               ledger=dict(qa_validation=[record]),contract=contract)
     saved=read_bundle(path)
-    assert training._selection_source(out.resolve(),path.resolve(),saved,contract,dict(updates=5))==path.resolve()
+    training.verify_qa_validation_records(out,saved['ledger']['qa_validation'],contract,2,dict(updates=5))
+    assert not (out/'best.pt').exists() and not (out/'selection.json').exists()
 
 
 def test_actual_raw_validation_preserves_state_and_binds_its_ledger(tmp_path,runner):
@@ -123,3 +131,12 @@ def test_actual_raw_validation_preserves_state_and_binds_its_ledger(tmp_path,run
     record=training.raw_validation_record(result,summary,tmp_path)
     assert record['summary_sha256']==file_sha(summary) and record['step']==4
     training.verify_raw_validation_records(tmp_path,[record],joint,4,dict(updates=5),4)
+
+
+@pytest.mark.parametrize('metric',['normalized_em_macro','lenient_macro','strict_macro'])
+@pytest.mark.parametrize('invalid',[float('nan'),float('inf'),-0.1,1.1,True,None])
+def test_qa_ledger_rejects_nonfinite_or_invalid_macro_values_before_reading_evidence(tmp_path,metric,invalid):
+    result=dict(normalized_em_macro=.5,lenient_macro=.4,strict_macro=.3)
+    result[metric]=invalid
+    with pytest.raises(ValueError,match='finite macro scores'):
+        validation.qa_validation_record(result,tmp_path/'summary.json',tmp_path/'outputs.jsonl',tmp_path)

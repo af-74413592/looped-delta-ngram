@@ -113,15 +113,19 @@ def course(monkeypatch):
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=False)
         step = runtime["step"]
-        scores = {2: .4, 4: .4, 5: .6}
+        scores = {2: .6, 4: .4, 5: .2}
         score = scores.get(step, .4)
+        runtime = {**runtime, 'primary_macro_accuracy': score,
+                   'selects_checkpoint': False, 'selection_candidate': False,
+                   'primary_metric': 'normalized_em_macro'}
         output = directory / "outputs.jsonl"
         output.write_text(json.dumps({"step": step, "tokens": [3, 2]}) + "\n", encoding="utf8")
         result = dict(status="complete", split="val", full_plan=True, readout_arm=arm,
                       writer_sha256=tensor_hash(runner.writer.state_dict().items()),
                       plan_sha256=plan["plan_sha256"], dataset_sha256=dataset_sha256,
-                      selection_metric="lenient_macro", lenient_macro=score, strict_macro=.2,
-                      macro_selection_accuracy=score, macro_strict_accuracy=.2,
+                      normalized_em_macro=score, lenient_macro=.3, strict_macro=.2,
+                      primary_metric="normalized_em_macro", primary_macro_accuracy=score,
+                      selects_checkpoint=False, selection_candidate=False,
                       outputs_file=output.name, outputs_sha256=file_hash(output), runtime=runtime)
         dump(directory / "summary.json", result)
         evaluations.append(("qa", step))
@@ -158,12 +162,14 @@ def course(monkeypatch):
     torch.set_num_threads(before_threads)
 
 
-def test_five_real_updates_match_three_then_resume_and_validation_selection(tmp_path, course):
+def test_five_real_updates_match_three_then_resume_with_readonly_validation(tmp_path, course):
     full, resumed = tmp_path / "full", tmp_path / "resumed"
     direct = training.run_training(course["config"], full, val_every=2, checkpoint_every=3)
     interrupted = training.run_training(course["config"], resumed, stop_after_step=3,
                                         val_every=2, checkpoint_every=3)
     assert interrupted["step"] == 3 and interrupted["status"] == "interrupted"
+    assert interrupted["evaluation_checkpoint"] is None
+    assert not (resumed / "best.pt").exists() and not (resumed / "selection.json").exists()
     assert not (resumed / "validation" / "step_000003").exists()
     done = training.run_training(course["config"], resumed, resume=resumed / "step_000003.pt",
                                  stop_after_step=5, val_every=2, checkpoint_every=3)
@@ -178,12 +184,20 @@ def test_five_real_updates_match_three_then_resume_and_validation_selection(tmp_
     for key in ("writer", "optimizer", "rng"):
         assert_same(first[key], second[key])
     assert read_bundle(full / "initial.pt")["writer_sha256"] == course["initial_hash"]
-    selection = json.loads((resumed / "selection.json").read_bytes())
-    assert [row["step"] for row in selection["history"]] == [2, 4, 5]
-    assert [row["best_updated"] for row in selection["history"]] == [True, False, True]
-    assert selection["best_step"] == 5 and selection["best_score"] == .6
-    assert (resumed / "best.pt").read_bytes() == (resumed / "step_000005.pt").read_bytes()
+    records = second["ledger"]["qa_validation"]
+    assert [row["step"] for row in records] == [2, 4, 5]
+    assert [row["normalized_em_macro"] for row in records] == [.6, .4, .2]
+    assert all(row["primary_metric"] == "normalized_em_macro" and row["selects_checkpoint"] is False
+               for row in records)
+    assert direct["evaluation_checkpoint"] == done["evaluation_checkpoint"] == "final.pt"
+    assert "validation_selection" not in direct and "selection" not in second["ledger"]
+    assert (resumed / "final.pt").read_bytes() == (resumed / "step_000005.pt").read_bytes()
+    for path in (full, resumed):
+        assert not (path / "best.pt").exists() and not (path / "selection.json").exists()
     assert [row["step"] for row in second["ledger"]["raw_validation"]] == [2, 4, 5]
+    assert second['method_contract']['validation'] == dict(every=2, max_new_tokens=256,
+        plan_sha256=course['inputs'][3]['plan_sha256'], primary_metric='normalized_em_macro',
+        selects_checkpoint=False, evaluation_checkpoint='final.pt')
     assert len(course["created"]) == 3
     for runner in course["created"]:
         assert runner.writer.training is True
@@ -196,8 +210,7 @@ def test_recovery_preserves_uncommitted_tail_and_future_artifacts(tmp_path, cour
     prefix = (out / "train.jsonl").read_bytes()
     tail = b'{"step":4,"uncommitted":true}\n{"step":'
     (out / "train.jsonl").write_bytes(prefix + tail)
-    future = {"step_000004.pt": b"uncommitted checkpoint", "best.pt": b"uncommitted winner",
-              "selection.json": b'{"uncommitted":true}',
+    future = {"step_000004.pt": b"uncommitted checkpoint",
               "validation/step_000004/summary.json": b"uncommitted QA",
               "raw_validation/step_000004/summary.json": b"uncommitted raw"}
     for relative, data in future.items():
@@ -225,6 +238,34 @@ def test_recovery_preserves_uncommitted_tail_and_future_artifacts(tmp_path, cour
 def test_corrupt_committed_evidence_is_rejected_before_loading_or_recovery(tmp_path, course, monkeypatch):
     source = tmp_path / "source"
     training.run_training(course["config"], source, stop_after_step=3, val_every=2, checkpoint_every=3)
+
+    def change_qa_summary(out, key, value, *, mirror=False):
+        path = out / "validation/step_000002/summary.json"
+        result = json.loads(path.read_bytes())
+        result[key] = value
+        dump(path, result)
+        def update(saved):
+            record = saved["ledger"]["qa_validation"][0]
+            record["summary_sha256"] = file_hash(path)
+            if mirror:
+                record[key] = value
+        alter_checkpoint(out / "step_000003.pt", update)
+
+    def alias_outputs(out):
+        directory = out / "validation/step_000002"
+        shutil.copyfile(directory / "outputs.jsonl", directory / "alias.jsonl")
+        change_qa_summary(out, "outputs_file", "alias.jsonl")
+        alter_checkpoint(out / "step_000003.pt", lambda saved:
+            saved["ledger"]["qa_validation"][0].__setitem__("outputs_file", "validation/step_000002/alias.jsonl"))
+
+    def change_raw_writer(out):
+        path = out / "raw_validation/step_000002/summary.json"
+        result = json.loads(path.read_bytes())
+        result['writer_sha256'] = '0' * 64
+        dump(path, result)
+        alter_checkpoint(out / 'step_000003.pt', lambda saved:
+            saved['ledger']['raw_validation'][0].update(writer_sha256='0' * 64, summary_sha256=file_hash(path)))
+
     changes = {
         "prefix": lambda out: (out / "train.jsonl").write_bytes(b" " + (out / "train.jsonl").read_bytes()),
         "shortened": lambda out: (out / "train.jsonl").write_bytes(b""),
@@ -233,8 +274,25 @@ def test_corrupt_committed_evidence_is_rejected_before_loading_or_recovery(tmp_p
         "raw_summary": lambda out: (out / "raw_validation/step_000002/summary.json").write_bytes(b"{}"),
         "ledger": lambda out: alter_checkpoint(out / "step_000003.pt",
             lambda saved: saved["ledger"].__setitem__("target_tokens", saved["ledger"]["target_tokens"] + 1)),
-        "selection": lambda out: alter_checkpoint(out / "step_000003.pt",
-            lambda saved: saved["ledger"]["selection"].__setitem__("best_score", .9)),
+        "qa_ledger": lambda out: alter_checkpoint(out / "step_000003.pt",
+            lambda saved: saved["ledger"]["qa_validation"][0].__setitem__("normalized_em_macro", .9)),
+        "qa_missing": lambda out: alter_checkpoint(out / "step_000003.pt",
+            lambda saved: saved["ledger"].__setitem__("qa_validation", [])),
+        "qa_cursor": lambda out: alter_checkpoint(out / "step_000003.pt",
+            lambda saved: saved["ledger"]["qa_validation"][0].__setitem__("step", 1)),
+        "qa_path_escape": lambda out: alter_checkpoint(out / "step_000003.pt",
+            lambda saved: saved["ledger"]["qa_validation"][0].__setitem__("summary_file", "../summary.json")),
+        "qa_outputs_alias": alias_outputs,
+        "qa_plan": lambda out: change_qa_summary(out, "plan_sha256", "0" * 64, mirror=True),
+        "qa_dataset": lambda out: change_qa_summary(out, "dataset_sha256", "0" * 64, mirror=True),
+        "qa_arm": lambda out: change_qa_summary(out, "readout_arm", "X", mirror=True),
+        "qa_writer": lambda out: change_qa_summary(out, "writer_sha256", "0" * 64, mirror=True),
+        "qa_selected": lambda out: change_qa_summary(out, "selects_checkpoint", True, mirror=True),
+        "qa_partial": lambda out: change_qa_summary(out, "full_plan", False),
+        "qa_primary": lambda out: change_qa_summary(out, "primary_metric", "lenient_macro", mirror=True),
+        "qa_checkpoint_arm": lambda out: alter_checkpoint(out / "step_000002.pt",
+            lambda saved: saved.__setitem__("readout_arm", "X")),
+        "raw_writer": change_raw_writer,
     }
     for name, tamper in changes.items():
         out = tmp_path / name
@@ -407,7 +465,7 @@ def test_stop_signal_during_progress_publication_saves_current_cursor(tmp_path, 
 def test_recovery_archives_corrupt_mutable_publications(tmp_path, course):
     out = tmp_path / "run"
     training.run_training(course["config"], out, stop_after_step=3, val_every=2, checkpoint_every=3)
-    corrupt = {"selection.json": b'{"truncated":', "summary.json": b'{"unfinished":',
+    corrupt = {"summary.json": b'{"unfinished":',
                "final.pt": b"interrupted mutable checkpoint publication"}
     for name, data in corrupt.items():
         (out / name).write_bytes(data)
@@ -420,7 +478,7 @@ def test_recovery_archives_corrupt_mutable_publications(tmp_path, course):
         assert (recoveries[0] / name).read_bytes() == data
     assert read_bundle(out / "final.pt")["step"] == 5
     assert json.loads((out / "summary.json").read_bytes())["step"] == 5
-    assert json.loads((out / "selection.json").read_bytes())["best_step"] == 5
+    assert not (out / "best.pt").exists() and not (out / "selection.json").exists()
 
 
 def test_resume_completed_checkpoint_repairs_stale_latest_without_replaying(tmp_path, course):

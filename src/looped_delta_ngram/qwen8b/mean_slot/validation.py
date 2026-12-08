@@ -1,7 +1,6 @@
 """Training-time free generation and raw validation with preserved state."""
 from collections import Counter, defaultdict
 from contextlib import contextmanager
-import copy
 import math
 from pathlib import Path
 import random
@@ -80,7 +79,7 @@ def evaluate_plan(runner, worlds, plan, output_dir, *, dataset_sha256,
     arm = runner.readout_arm if arm is None else arm
     require_clean_runner(runner, arm)
     if plan.get('split') != 'val':
-        raise ValueError('training selection requires a fixed validation plan')
+        raise ValueError('training diagnostics require a fixed validation plan')
     verify_validation_plan(plan, worlds, dataset_sha256=dataset_sha256, split='val')
     preflight = preflight_targets(runner, worlds, plan, max_new_tokens=max_new_tokens, arm=arm)
     directory = Path(output_dir)
@@ -91,7 +90,9 @@ def evaluate_plan(runner, worlds, plan, output_dir, *, dataset_sha256,
     raw_path = directory / 'outputs.jsonl'
     summary = dict(schema='mean_slot_free_generation', status='running', split='val', readout_arm=arm,
         plan_sha256=plan['plan_sha256'], dataset_sha256=dataset_sha256, writer_sha256=writer_before,
-        runtime={} if runtime is None else runtime, preflight=preflight,
+        runtime=dict({} if runtime is None else runtime, selects_checkpoint=False,
+                     selection_candidate=False, primary_metric='normalized_em_macro'), preflight=preflight,
+        selects_checkpoint=False, selection_candidate=False, primary_metric='normalized_em_macro',
         generation='unmasked full vocabulary; no supplied action prefix')
     publish_json(directory / 'summary.json', summary)
     try:
@@ -115,8 +116,10 @@ def evaluate_plan(runner, worlds, plan, output_dir, *, dataset_sha256,
         summary.update(status='complete', elapsed_seconds=time.monotonic()-started,
             outputs_file=raw_path.name, outputs_sha256=file_sha(raw_path),
             parameters_unchanged=True, gradients_unchanged=True,
-            macro_selection_accuracy=metrics['lenient_macro'], macro_strict_accuracy=metrics['strict_macro'],
+            primary_macro_accuracy=metrics['normalized_em_macro'], macro_strict_accuracy=metrics['strict_macro'],
+            selects_checkpoint=False, selection_candidate=False, primary_metric='normalized_em_macro',
             scoring_contract=policy_contract())
+        summary['runtime']['primary_macro_accuracy'] = metrics['normalized_em_macro']
         publish_json(directory / 'summary.json', summary)
         return summary
     except Exception as error:
@@ -138,37 +141,43 @@ def evaluate_raw_validation(runner, episodes, directory, *, step, joint):
     return result
 
 
-def selection_score(result):
-    score = result.get('lenient_macro')
-    if (result.get('selection_metric') != 'lenient_macro' or type(score) not in (int, float)
-            or not math.isfinite(score) or not 0 <= score <= 1
-            or result.get('macro_selection_accuracy') != score
-            or result.get('macro_strict_accuracy') != result.get('strict_macro')):
-        raise ValueError('validation requires finite lenient and strict macro scores')
-    return score
-
-
-def update_selection(state, result, *, step, eligible, relative_summary, summary_sha256):
-    score = selection_score(result)
-    arm = result.get('readout_arm')
-    if arm not in ('R', 'X') or (state is not None and state.get('readout_arm') != arm):
-        raise ValueError('checkpoint selection cannot mix readout arms')
-    state = copy.deepcopy(state) if state is not None else dict(
-        best_score=None, best_step=None, best_writer_sha256=None, history=[], readout_arm=arm)
-    if type(step) is not int or step < 1 or (state['history'] and step <= state['history'][-1]['step']):
-        raise ValueError('validation steps must strictly increase')
-    if result.get('split') != 'val' or result.get('status') != 'complete':
-        raise ValueError('checkpoint selection requires complete validation results')
-    if state['history'] and state['history'][0]['plan_sha256'] != result['plan_sha256']:
-        raise ValueError('validation plan changed during checkpoint selection')
-    if eligible and not result['full_plan']:
-        raise ValueError('only the complete validation plan may select a checkpoint')
-    improved = bool(eligible and (state['best_score'] is None or score > state['best_score']))
-    if improved:
-        state.update(best_score=score, best_step=step, best_writer_sha256=result['writer_sha256'])
-    state['history'].append(dict(step=step, eligible=eligible,
-        macro_strict_accuracy=result['strict_macro'], macro_selection_accuracy=score,
-        full_plan=result['full_plan'], best_updated=improved,
-        plan_sha256=result['plan_sha256'], summary_file=relative_summary,
-        summary_sha256=summary_sha256, writer_sha256=result['writer_sha256']))
-    return state, improved
+def qa_validation_record(result, summary_path, outputs_path, out):
+    """Bind complete, read-only QA diagnostics to their exact stored bytes."""
+    from .data import file_sha
+    runtime = result.get('runtime', {})
+    if not isinstance(runtime, dict):
+        raise ValueError('QA validation runtime binding is invalid')
+    step = runtime.get('step')
+    scores = {key: result.get(key) for key in ('normalized_em_macro', 'lenient_macro', 'strict_macro')}
+    if any(type(score) not in (int, float) or not math.isfinite(score) or not 0 <= score <= 1
+           for score in scores.values()):
+        raise ValueError('QA validation requires finite macro scores in [0, 1]')
+    if (type(step) is not int or step < 1 or result.get('readout_arm') not in ('R', 'X')
+            or result.get('split') != 'val' or result.get('status') != 'complete'
+            or result.get('full_plan') is not True
+            or any(value.get('selects_checkpoint') is not False
+                   or value.get('selection_candidate') is not False
+                   or value.get('primary_metric') != 'normalized_em_macro'
+                   or type(value.get('primary_macro_accuracy')) not in (int, float)
+                   or value.get('primary_macro_accuracy') != scores['normalized_em_macro']
+                   for value in (result, runtime))):
+        raise ValueError('QA validation requires complete read-only diagnostics')
+    for key in ('plan_sha256', 'dataset_sha256', 'writer_sha256', 'outputs_sha256'):
+        value = result.get(key)
+        if not isinstance(value, str) or len(value) != 64 or any(char not in '0123456789abcdef' for char in value):
+            raise ValueError('QA validation contains an invalid SHA256 binding: ' + key)
+    root = Path(out).resolve()
+    directory = root / 'validation' / f'step_{step:06d}'
+    summary, outputs = Path(summary_path).resolve(), Path(outputs_path).resolve()
+    output_name = result.get('outputs_file')
+    if (summary != directory / 'summary.json' or output_name != 'outputs.jsonl'
+            or outputs != directory / 'outputs.jsonl'):
+        raise ValueError('QA validation evidence path escapes its step directory')
+    outputs_sha256 = file_sha(outputs)
+    if outputs_sha256 != result['outputs_sha256']:
+        raise ValueError('QA validation outputs changed')
+    return dict(step=step, summary_file=summary.relative_to(root).as_posix(), summary_sha256=file_sha(summary),
+        outputs_file=outputs.relative_to(root).as_posix(), outputs_sha256=outputs_sha256,
+        plan_sha256=result['plan_sha256'], dataset_sha256=result['dataset_sha256'],
+        readout_arm=result['readout_arm'], writer_sha256=result['writer_sha256'], **scores,
+        primary_metric='normalized_em_macro', selects_checkpoint=False)

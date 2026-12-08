@@ -551,9 +551,9 @@ def evaluate_records(runner, records, *, generate=True, max_new_tokens=256,
             for row in scored_rows if row["stratum"] == name) for name in strata) if full_plan else None
         summary["scoring"] = selection
     elif full_plan and not generate:
-        summary["scoring"] = {"selection_eligible": False, "full_plan": False,
+        summary["scoring"] = {"primary_metric": "normalized_em_macro", "checkpoint_policy": "fixed_endpoint", "full_plan": False,
             "plan_occurrences_verified": scoring_plan is not None,
-            "strict_macro": None, "lenient_macro": None,
+            "strict_macro": None, "lenient_macro": None, "normalized_em_macro": None,
             "reason": "teacher-forcing-only evaluation has no generated-answer accuracy"}
     summary["scoring_policy"] = policy_contract()
     return rows, summary

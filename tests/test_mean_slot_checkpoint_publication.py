@@ -12,13 +12,13 @@ from test_mean_slot_native import tiny_runner
 def test_curriculum_checkpoint_keeps_ledger_and_rejects_tampering(tmp_path):
     runner=tiny_runner()
     path=tmp_path/'step.pt'
-    ledger=dict(history_bytes=42,history_sha256='a'*64,selection=dict(best_step=3))
+    ledger=dict(history_bytes=42,history_sha256='a'*64,qa_validation=[dict(step=3,selects_checkpoint=False)])
     try:
         checkpoint.save_checkpoint(path,runner,step=3,curriculum_cursor=3,ledger=ledger)
-        ledger['selection']['best_step']=99
+        ledger['qa_validation'][0]['step']=99
         saved=read_bundle(path)
         assert saved['curriculum_cursor']==saved['step']==3
-        assert saved['ledger']['selection']['best_step']==3
+        assert saved['ledger']['qa_validation'][0]['step']==3
         assert saved['ledger']['history_bytes']==42
         tampered=torch.load(path,weights_only=False)
         tampered['ledger']['history_bytes']=43
@@ -47,15 +47,15 @@ def test_mutable_publications_replace_complete_bytes_and_leave_source_unchanged(
     source=tmp_path/'step.pt'
     source.write_bytes(b'immutable checkpoint\x00\xff')
     before=hashlib.sha256(source.read_bytes()).hexdigest()
-    best=tmp_path/'best.pt'
-    best.write_bytes(b'previous selected checkpoint')
-    checkpoint.publish_checkpoint_copy(source,best)
-    assert best.read_bytes()==source.read_bytes()
+    final=tmp_path/'final.pt'
+    final.write_bytes(b'previous completed checkpoint')
+    checkpoint.publish_checkpoint_copy(source,final)
+    assert final.read_bytes()==source.read_bytes()
     assert hashlib.sha256(source.read_bytes()).hexdigest()==before
     latest=tmp_path/'latest.json'
     checkpoint.publish_json(latest,dict(step=1))
-    checkpoint.publish_json(latest,dict(step=3,checkpoint=str(best)))
-    assert json.loads(latest.read_bytes())==dict(step=3,checkpoint=str(best))
+    checkpoint.publish_json(latest,dict(step=3,checkpoint=str(final)))
+    assert json.loads(latest.read_bytes())==dict(step=3,checkpoint=str(final))
     assert not list(tmp_path.glob('.publish-*.tmp'))
 
 

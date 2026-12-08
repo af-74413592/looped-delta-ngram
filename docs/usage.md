@@ -79,13 +79,20 @@ python -m looped_delta_ngram.qwen8b.mean_slot train --out run --resume run/step_
 
 The stopping step is absolute and must be in 1..48,322. Resume may omit
 `--config` to read `run/config.json`; it verifies the committed log prefix and
-validation selection history before restoring writer, optimizer and RNG state.
+QA and raw observation ledgers before restoring writer, optimizer and RNG state.
+Resume requires the fixed-endpoint method contract. Older selection-based runs
+retain their standalone checkpoint loading support but cannot resume under the
+new training contract.
 Uncommitted log tails and later artifacts are preserved under `recovery/`.
-`initial.pt` and numbered checkpoints are immutable. `best.pt`, `final.pt` and
-the latest, selection and summary JSON files are published by atomic replacement.
-The best checkpoint maximizes VAL `lenient_macro`, with the earliest step winning
-ties. Validation also evaluates the held-out raw-text episodes.
-Both validation passes restore RNG state and the writer's training mode.
+`initial.pt` and numbered checkpoints are immutable. `final.pt`, `latest.json`
+and `summary.json` are published by atomic replacement. Periodic VAL320 and
+held-out raw validation are side-effect-free observations; they do not select
+checkpoints. The primary answer metric is normalized EM (`normalized_em_macro`,
+equal weight across the ten registered strata), alongside strict and lenient
+diagnostics. Both passes preserve RNG, writer mode, parameters and gradients.
+Training never creates `best.pt` or `selection.json`. Only the fixed curriculum
+endpoint sets `summary.json`'s `evaluation_checkpoint` to `final.pt`; a partial
+run retains a resumable `final.pt` alias but has no formal evaluation checkpoint.
 SIGINT and SIGTERM finish the active update and publish a resumable checkpoint;
 they do not interrupt a partially applied optimizer step. Checkpoints bind the
 input and numerical contracts without requiring training-script fingerprints.
@@ -93,8 +100,8 @@ input and numerical contracts without requiring training-script fingerprints.
 Independent answer and natural-text drift evaluation use the same run settings:
 
 ```bash
-python -m looped_delta_ngram.qwen8b.mean_slot evaluate --run run --checkpoint run/best.pt --data worlds.jsonl --plan validation_plan.json --out answers
-python -m looped_delta_ngram.qwen8b.mean_slot evaluate-drift --run run --checkpoint run/best.pt --plan drift_plan.json --worlds worlds.jsonl --pool validation.npy --pool-manifest pool_manifest.json --out drift
+python -m looped_delta_ngram.qwen8b.mean_slot evaluate --run run --checkpoint run/final.pt --data worlds.jsonl --plan validation_plan.json --out answers
+python -m looped_delta_ngram.qwen8b.mean_slot evaluate-drift --run run --checkpoint run/final.pt --plan drift_plan.json --worlds worlds.jsonl --pool validation.npy --pool-manifest pool_manifest.json --out drift
 ```
 
 Answer evaluation supports `--expert-fallback --expert-mu center.pt`. Its
