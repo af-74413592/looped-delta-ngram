@@ -118,18 +118,26 @@ framework. `prepare` only needs the local native tokenizer and frozen inputs;
 the remaining commands use Linux `torchrun --nproc_per_node=4`.
 
 Copy [the native example configuration](../configs/native_mean_slot.example.json).
-Replace every path and every `null` numerical field before running. The planned
-endpoint is an explicit positive integer, frozen after the bounded trial; the
-library does not prescribe a training duration. Native budget, state cap, prior
-smoothing, cap quantile and epsilon ratio must also be explicit. These settings
-are bound into calibration and checkpoint identities. `max_length` is an even
+Replace every path before running. The planned endpoint is an explicit positive
+integer, frozen after the bounded trial; the library does not prescribe a
+training duration. The template fixes the shared measurement constants at
+`cap_quantile=0.5`, `cap_epsilon_ratio=0.01`, `prior_alpha=1.0` and `prior_beta=0.0`.
+Measurement calibration binds only these constants, `calibration_samples` and
+`seed=17`; without expert DEV it accepts absent or null `budget` and
+`native_state_cap`. Before training, use `budget_pressure_report.json` to set
+explicit positive `budget` and `native_state_cap`, and supply a legal
+`accumulation` (`float32` or `native`). The online policy, runtime identity and
+every training checkpoint bind these three online settings. Changing them
+before starting a new run can reuse measurement calibration; changing them
+after training starts is rejected on restore. `max_length` is an even
 integer, defaults to 4096, and must accommodate the prompt plus all 256 generated
 tokens. All CLI paths, including values in `raw_sources` and `raw_text_sources`, resolve relative to
 the configuration JSON. `reference_config` names a frozen JSON file.
 Use `--stop-after-step` to bound a trial within its prepared endpoint. If the
-trial leads to a different endpoint or numerical settings, create new prepared
-and calibration directories before freezing the formal run; the existing SHA
-bindings deliberately reject reuse under changed contracts.
+trial leads to a different endpoint or prepared inputs, create new prepared
+and calibration directories before freezing the formal run. Changed measurement
+settings also require a new calibration directory. Online budget and state-cap
+changes alone do not require measurement recalibration.
 
 ```bash
 python -m looped_delta_ngram.qwen38.mean_slot prepare --config native.json --out prepared
@@ -187,13 +195,34 @@ are checked on entry and exit. Native forwards remain unpadded `[1,T]` calls.
 Calibration observes TRAIN source positions only. It builds array-backed block
 frequency priors, performs full-position bidirectional attention calibration,
 initializes the two learned pooling scalars, and records target-cap statistics.
+Its TRAIN reader verifies only the prepared manifest and requested training
+rank files; ordinary measurement calibration never opens VAL or TEST contents.
+The prior builder verifies its first address-only observation against a complete
+source forward, including actual base rows. It then caches deterministic CPU
+address and mask metadata by block contents, without retaining base vectors,
+and transfers batches of 2048 block steps. Rank zero observes each batch in
+exact step-major, rank-major order, preserving all prior bytes and hashes.
 `cap_quantile` uses the linear quantile of observed PLE-input residual-stream
 norms to set `c_max`; `cap_epsilon_ratio * c_max` sets epsilon. Unigram targets
 are capped at `min(c_max, epsilon / prior_probability)`, with zero prior using
 `c_max`. These are explicit engineering settings, not accepted native-model
 hyperparameters inferred from another model.
+After prior construction, rank zero replays all four prepared TRAIN rank streams
+without pruning (`m=1`, fixed `kappa=1024`) and reports terminal effective
+frequency cost `F=sum(p_eff)`, native and unigram contributions, and unique
+active physical rows. QA statistics are grouped by family and the world ID's
+pressure suffix, including `F_le_5`, `F_gt_5_le_10`, `F_gt_10_le_20`, `F_gt_20`
+and the natural multi-document group without a suffix. Raw statistics use its
+twelve write blocks. The atomic `budget_pressure_report.json` also records
+per-head and global valid native `||T0||_2` quantiles from the calibration source
+blocks (256 by default); its SHA-256 is listed in `calibration.json`.
+This diagnostic reads no VAL or TEST artifacts. Compare the measured
+`F_gt_5_le_10` and `F_gt_10_le_20` distributions when fixing the formal budget,
+and inspect the native base norms when fixing the state cap.
 `--expert-dev dev.json` optionally adds native router threshold evidence; set
-`expert_top_k` explicitly. DEV records bind the native tokenizer, group identity,
+`expert_top_k` and all three online policy settings explicitly before this
+calibration. Expert evidence binds that policy because its donors depend on
+pruning; changed online settings require new expert evidence. DEV records bind the native tokenizer, group identity,
 actual source/query IDs and independent supported source positions. Precomputed
 overlap scores are not accepted as native evidence. Calibration directories are
 immutable, and expert inference requires the resulting bound evidence.
@@ -203,7 +232,9 @@ immutable, and expert inference requires the resulting bound evidence.
 `val_steps` or `--val-steps` accepts an explicit list such as
 `1000,2000,6000,10000,14000,18000`, within the configured endpoint. Optional
 `val_every` or `--val-every` adds periodic observations; the endpoint is always
-included. Each observation runs all VAL320 questions and 24 raw episodes
+included. Before formal training, explicitly fill in sparse intermediate
+`val_steps` in the configuration: the template's empty list with no periodic
+interval observes only the endpoint. Each observation runs all VAL320 questions and 24 raw episodes
 (36,864 supervised tokens). It preserves each rank's Python, NumPy, CPU/CUDA RNG,
 module modes, parameters, gradients and optimizer state.
 
@@ -220,9 +251,22 @@ never creates `best.pt` or `selection.json`.
 
 ```bash
 torchrun --standalone --nproc_per_node=4 -m looped_delta_ngram.qwen38.mean_slot evaluate --run run --split val --out answers
+torchrun --standalone --nproc_per_node=4 -m looped_delta_ngram.qwen38.mean_slot evaluate --run run --checkpoint run/step_000003.pt --split val --out intermediate_answers
 torchrun --standalone --nproc_per_node=4 -m looped_delta_ngram.qwen38.mean_slot evaluate --run run --split test --expert-fallback --out test_answers
 torchrun --standalone --nproc_per_node=4 -m looped_delta_ngram.qwen38.mean_slot evaluate-drift --run run --out drift
 ```
+
+Independent `evaluate --split val` may read a committed `initial.pt` or
+`step_XXXXXX.pt` from the same training directory after checking its payload,
+committed ledger, runtime identity, prepared-input hash and four-rank topology.
+Its `summary.json` and `protocol.json` explicitly record `selects_checkpoint=false`,
+`completed_updates` and `is_planned_endpoint`. TEST and drift evaluation still
+require `completed_updates == planned_endpoint_updates` and collectively reject
+an intermediate checkpoint. This independent observational entry point does
+not change the synchronous VAL320 plus Raw24 flow inside training.
+For the API, pass `split='val'` explicitly to `load_evaluation_checkpoint`, then
+pass its returned receipt as `checkpoint_receipt` to `evaluate`; the loader's
+default split remains endpoint-only TEST.
 
 Both evaluators stay in the native expert stack. Seats are bucketed by source
 block count; a short group copies its current rank-zero question/world into

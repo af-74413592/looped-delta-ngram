@@ -200,8 +200,9 @@ def test_real_native_source_address_calibration_and_unlabelled_logits(reference)
 
 def test_real_native_pool_calibration_uses_train_attention_and_entry_scales(reference):
     from looped_delta_ngram.qwen38.mean_slot.calibration import calibrate_features_and_caps, calibration_settings
-    settings = calibration_settings(dict(native_state_cap=.1, budget=.3, cap_quantile=.5,
-        cap_epsilon_ratio=.01, prior_alpha=1., prior_beta=1., calibration_samples=2))
+    config = dict(native_state_cap=.1, budget=.3, cap_quantile=.5,
+        cap_epsilon_ratio=.01, prior_alpha=1., prior_beta=1., calibration_samples=2)
+    settings = calibration_settings(config)
     with calibrated_native_fixture(reference) as runtime:
         payload = calibrate_features_and_caps(runtime, [(0, 1, 2, 3) * 32, (3, 2, 1, 0) * 32], settings)
         assert payload['baseline'].shape == (129, 129)
@@ -219,8 +220,9 @@ def test_native_calibration_manifest_binds_real_backend_and_rejects_tampering(re
     from looped_delta_ngram.qwen38.mean_slot.framing import source_framing
     from looped_delta_ngram.qwen38.mean_slot.runtime import identity_sha, digest
     from looped_delta_ngram.qwen38.mean_slot.calibration import bind_calibration, calibration_settings
-    settings = calibration_settings(dict(native_state_cap=.1, budget=.3, cap_quantile=.5,
-        cap_epsilon_ratio=.01, prior_alpha=1., prior_beta=1., calibration_samples=2))
+    config = dict(native_state_cap=.1, budget=.3, cap_quantile=.5,
+        cap_epsilon_ratio=.01, prior_alpha=1., prior_beta=1., calibration_samples=2)
+    settings = calibration_settings(config)
     with calibrated_native_fixture(reference) as runtime:
         framing, layout = source_framing(runtime.tokenizer), runtime.adapter.layout
         contract = PriorContract(model_sha256=identity_sha(runtime.identity['model']), tokenizer_sha256='e' * 64,
@@ -244,12 +246,15 @@ def test_native_calibration_manifest_binds_real_backend_and_rejects_tampering(re
         payload = dict(baseline=baseline, kappa_forward_init=.2, kappa_backward_init=.2,
                        contract=pool_contract, contract_sha256=identity_sha(pool_contract))
         torch.save(payload, tmp_path / 'pool.pt')
+        (tmp_path / 'budget_pressure_report.json').write_text('{}', encoding='utf-8')
         manifest = dict(schema='qwen38_native_calibration', status='complete', runtime=runtime.identity,
             settings=settings, prior=prior, expert=False, pool_contract_sha256=payload['contract_sha256'],
-            files={'pool.pt': digest(tmp_path / 'pool.pt')})
+            files={'pool.pt': digest(tmp_path / 'pool.pt'), 'budget_pressure_report.json': digest(tmp_path / 'budget_pressure_report.json')})
         manifest['identity_sha256'] = identity_sha(manifest)
         (tmp_path / 'calibration.json').write_text(json.dumps(manifest), encoding='utf-8')
-        bind_calibration(runtime, settings, tmp_path)
+        with pytest.raises(ValueError, match='explicit positive'):
+            bind_calibration(runtime, settings, tmp_path)
+        bind_calibration(runtime, config, tmp_path)
         try:
             assert runtime.policy.readout == 'mean_slot'
             assert sum(value.numel() for value in runtime.module.parameters()) == 8626501
@@ -257,13 +262,14 @@ def test_native_calibration_manifest_binds_real_backend_and_rejects_tampering(re
             backend = runtime.inference_backend()
             assert backend.query_forward.__self__.fusion_scope is backend.read_scope
             assert runtime.identity['calibration_sha256'] == manifest['identity_sha256']
+            assert runtime.identity['online_policy'] == dict(budget=.3, native_state_cap=.1, accumulation='float32')
         finally:
             runtime.priors.close()
     with (tmp_path / 'pool.pt').open('ab') as handle:
         handle.write(b'changed')
     with calibrated_native_fixture(reference) as runtime:
         with pytest.raises(ValueError, match='file content changed'):
-            bind_calibration(runtime, settings, tmp_path)
+            bind_calibration(runtime, config, tmp_path)
 
 
 def test_native_dev_calibration_observes_router_codes_and_enables_inference(reference, tmp_path):
@@ -271,6 +277,7 @@ def test_native_dev_calibration_observes_router_codes_and_enables_inference(refe
     from torch import nn
     from looped_delta_ngram.qwen38.mean_slot.calibration import calibrate_expert
     from looped_delta_ngram.qwen38.mean_slot.expert_calibration import ExpertThresholdEvidence
+    from looped_delta_ngram.qwen38.mean_slot.runtime import identity_sha
 
     class TopKRouter(nn.Module):
         def __init__(self):
@@ -301,8 +308,13 @@ def test_native_dev_calibration_observes_router_codes_and_enables_inference(refe
             state_caps=state.StateCapPolicy(native=state.StateCapConfig('native_relative', 1.)))
         runtime.priors = SimpleNamespace(sha256='3' * 64, priors={**{('native', i): .01 for i in range(1, 65)}, **{('unigram', i): .01 for i in range(4)}})
         runtime.caps_provider = reference.fixture_caps
+        policy = dict(budget=10., native_state_cap=1., accumulation='float32')
+        runtime.identity = {**runtime.identity, 'online_policy': policy, 'online_policy_sha256': identity_sha(policy)}
         try:
-            spec = calibrate_expert(runtime, [(0, 1, 2), (1, 3, 2)], dev, {'expert_top_k': 1}, prepared=prepared)
+            with pytest.raises(ValueError, match='bound explicit online policy'):
+                calibrate_expert(runtime, [(0, 1, 2), (1, 3, 2)], dev,
+                    {'expert_top_k': 1, **policy, 'budget': 9.}, prepared=prepared)
+            spec = calibrate_expert(runtime, [(0, 1, 2), (1, 3, 2)], dev, {'expert_top_k': 1, **policy}, prepared=prepared)
             evidence = ExpertThresholdEvidence.from_state_dict(spec['threshold'])
             assert evidence.origin == 'native_dev_zero_observed_unsupported'
             assert evidence.observations and any(item.best_overlap >= 0 for item in evidence.observations)
@@ -312,6 +324,10 @@ def test_native_dev_calibration_observes_router_codes_and_enables_inference(refe
             backend = runtime.inference_backend(expert_fallback=True)
             assert backend.expert_provider.threshold_evidence == evidence
             assert backend.expert_provider.binding is backend.query_forward.__self__
+            assert spec['online_policy'] == policy
+            runtime.expert_spec = {**spec, 'online_policy': {**policy, 'budget': 9.}}
+            with pytest.raises(ValueError, match='expert evidence differs'):
+                runtime.inference_backend(expert_fallback=True)
         finally:
             for handle in handles:
                 handle.remove()

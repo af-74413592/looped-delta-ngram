@@ -17,7 +17,7 @@ from looped_delta_ngram.qwen38.mean_slot.runtime import (
     verify_prepared_tokenizer,
 )
 from looped_delta_ngram.qwen38.mean_slot.calibration import (
-    CalibratedCaps, calibration_settings, calibrate_features_and_caps,
+    CalibratedCaps, calibration_settings, online_settings, calibrate_features_and_caps,
     select_calibration_blocks, load_expert_dev,
 )
 
@@ -248,13 +248,30 @@ def settings():
         cap_epsilon_ratio=.01, prior_alpha=1., prior_beta=1., calibration_samples=2))
 
 
-def test_calibration_requires_explicit_native_scales_and_smoothing():
+def test_calibration_requires_only_explicit_native_measurement_scales_and_smoothing():
     with pytest.raises(ValueError, match='explicit native'):
         calibration_settings({})
     value = settings()
-    assert value['accumulation'] == 'float32'
+    assert value['seed'] == 17
+    assert not {'budget', 'native_state_cap', 'accumulation'} & value.keys()
+    assert calibration_settings({**value, 'budget': None, 'native_state_cap': None}) == value
+    assert calibration_settings({**value, 'budget': .1, 'native_state_cap': 7., 'accumulation': 'native'}) == value
     with pytest.raises(ValueError, match='invalid native'):
         calibration_settings({**value, 'cap_epsilon_ratio': 0})
+
+
+@pytest.mark.parametrize('key,value', [('budget', None), ('budget', 0), ('budget', True),
+    ('budget', float('nan')), ('native_state_cap', None), ('native_state_cap', -1),
+    ('native_state_cap', float('inf')), ('accumulation', None), ('accumulation', 'other')])
+def test_online_binding_requires_positive_explicit_scales_and_legal_accumulation(key, value):
+    with pytest.raises(ValueError, match='online'):
+        online_settings({**dict(budget=2., native_state_cap=.5, accumulation='float32'), key: value})
+
+
+def test_online_settings_cannot_inherit_missing_scales():
+    with pytest.raises(ValueError, match='explicit positive'):
+        online_settings({})
+    assert online_settings({'budget': 2., 'native_state_cap': .5}) == dict(budget=2., native_state_cap=.5, accumulation='float32')
 
 
 def test_unigram_caps_use_only_written_token_probabilities():
@@ -278,12 +295,17 @@ def test_two_pass_calibration_observes_full_attention_and_actual_ple_entry():
         length = len(tokens) + 2
         ple(torch.full((length, 1, 10240), float(tokens[0])))
         attention = torch.ones(1, length, length).tril() * float(tokens[0])
-        return None, None, attention
+        write = torch.ones(1, length, dtype=torch.bool)
+        write[:, :2] = False
+        base = SimpleNamespace(base_rows=torch.full((1, length, 16, 160), float(tokens[0])),
+                               valid_mask=torch.ones_like(write), write_mask=write)
+        return None, SimpleNamespace(base=base), attention
     runtime.capture_source = capture
     previous = torch.get_num_threads()
     torch.set_num_threads(1)
     try:
-        payload = calibrate_features_and_caps(runtime, [(1,) * 128, (3,) * 128], settings())
+        norms = []
+        payload = calibrate_features_and_caps(runtime, [(1,) * 128, (3,) * 128], settings(), native_t0_norms=norms)
     finally:
         torch.set_num_threads(previous)
     assert payload['baseline'].shape == (130, 130)
@@ -291,6 +313,10 @@ def test_two_pass_calibration_observes_full_attention_and_actual_ple_entry():
     assert payload['kappa_forward_init'] == payload['kappa_backward_init'] == .5
     assert payload['contract']['statistics']['two_pass_attention_bitexact'] is True
     assert payload['contract']['caps']['positions'] == 1024
+    assert len(norms) == 2 and all(value.shape == (128, 16) and value.device.type == 'cpu' for value in norms)
+    torch.testing.assert_close(norms[0], torch.full((128, 16), 160 ** .5))
+    torch.testing.assert_close(norms[1], torch.full((128, 16), 3 * 160 ** .5))
+    assert 'native_t0_norms' not in payload
     assert not ple._forward_pre_hooks
 
 

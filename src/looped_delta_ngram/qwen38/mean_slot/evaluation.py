@@ -368,7 +368,8 @@ def publish_results(runtime, out, *, rows, summary, protocol, rows_name):
     return root_result(runtime, publish)
 
 
-def evaluate(runtime, records, out, *, split='val', expert_fallback=False, max_new_tokens=256, plan=None):
+def evaluate(runtime, records, out, *, split='val', expert_fallback=False, max_new_tokens=256, plan=None,
+             checkpoint_receipt=None):
     """Formal VAL320/TEST3095 entry point, shared by CLI and training monitors."""
     records = list(records)
     def formal_admission():
@@ -376,7 +377,19 @@ def evaluate(runtime, records, out, *, split='val', expert_fallback=False, max_n
             raise ValueError('formal native QA requires all VAL320 or TEST3095 occurrences')
         if collective_info(runtime)[1] != 4:
             raise ValueError('formal native QA requires the four-rank expert stack')
-        return dict(count=len(records), split=split)
+        if checkpoint_receipt is not None:
+            if not isinstance(checkpoint_receipt, dict):
+                raise ValueError('standalone evaluation requires a validated checkpoint receipt')
+            cursor, endpoint = (checkpoint_receipt.get(key) for key in ('completed_updates', 'planned_endpoint_updates'))
+            is_endpoint = checkpoint_receipt.get('is_planned_endpoint')
+            if (type(cursor) is not int or type(endpoint) is not int or not 0 <= cursor <= endpoint or endpoint < 1
+                    or type(is_endpoint) is not bool or is_endpoint != (cursor == endpoint)
+                    or (not is_endpoint and split != 'val')
+                    or checkpoint_receipt.get('selects_checkpoint') is not False
+                    or checkpoint_receipt.get('evaluation_split') != split
+                    or checkpoint_receipt.get('checkpoint_policy') != 'fixed_endpoint'):
+                raise ValueError('standalone checkpoint receipt differs from the requested evaluation boundary')
+        return dict(count=len(records), split=split, checkpoint=checkpoint_receipt)
     collective_preflight(runtime, formal_admission)
     rows, summary = evaluate_records(runtime, records, split=split, expert_fallback=expert_fallback,
         max_new_tokens=max_new_tokens, plan=plan, formal=True)
@@ -388,6 +401,12 @@ def evaluate(runtime, records, out, *, split='val', expert_fallback=False, max_n
         token_reporting='tokens excludes first EOS; tokens_including_eos includes first EOS',
         duplicate_policy='copy group rank zero into empty seats, execute and discard',
         scoring=policy_contract(), expert_fallback=expert_fallback, checkpoint_policy='fixed_endpoint')
+    if checkpoint_receipt is not None:
+        metadata = {key: checkpoint_receipt[key] for key in
+                    ('completed_updates', 'planned_endpoint_updates', 'is_planned_endpoint')}
+        metadata.update(selects_checkpoint=False, checkpoint=dict(checkpoint_receipt))
+        summary.update(metadata)
+        protocol.update(metadata)
     return publish_results(runtime, out, rows=rows, summary=summary, protocol=protocol, rows_name='generations.jsonl')
 
 

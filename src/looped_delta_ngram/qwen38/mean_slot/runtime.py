@@ -250,10 +250,29 @@ class RuntimeContext:
     def inference_backend(self, *, expert_fallback=False):
         return self._backend(inference_only=True, expert_fallback=expert_fallback)
 
+    def assert_online_policy(self):
+        """The bound training identity includes the actual online operators."""
+        from .calibration import online_settings
+        expected = online_settings(self.identity.get('online_policy', {}))
+        if self.identity.get('online_policy_sha256') != identity_sha(expected):
+            raise ValueError('native online policy identity changed')
+        populations = self.policy.populations
+        if (len(populations) != 1 or populations[0].name != 'shared'
+                or populations[0].banks != ('native', 'unigram')
+                or populations[0].budget != expected['budget']
+                or self.policy.kappa != 1024.0
+                or self.policy.frequency_contract_sha256 != self.priors.sha256
+                or self.policy.state_caps.native.mode != 'native_relative'
+                or self.policy.state_caps.native.limit != expected['native_state_cap']
+                or self.policy.state_caps.unigram.mode != 'none'
+                or self.module.fusion.config.accumulation != expected['accumulation']):
+            raise ValueError('native online operators differ from their bound policy identity')
+
     def _backend(self, *, bridge=None, inference_only=False, expert_fallback=False):
         from .model import make_backend
         if self.module is None:
             raise ValueError('training and inference require a completed native calibration')
+        self.assert_online_policy()
         provider = None
         if expert_fallback:
             if self.expert_spec is None:
@@ -261,6 +280,9 @@ class RuntimeContext:
             from .expert_code import ExpertCodeConfig, FrozenRouterCodeProvider, RouterLogitSite
             from .expert_calibration import ExpertThresholdEvidence
             spec = self.expert_spec
+            if (spec.get('online_policy') != self.identity['online_policy']
+                    or spec.get('online_policy_sha256') != self.identity['online_policy_sha256']):
+                raise ValueError('native expert evidence differs from the bound online policy')
             provider = FrozenRouterCodeProvider(ExpertCodeConfig(**spec['config']), [RouterLogitSite(**item) for item in spec['sites']], spec['means'].to(self.device), threshold_evidence=ExpertThresholdEvidence.from_state_dict(spec['threshold']))
         backend = make_backend(self.module, self.model, self.adapter, attention_capture=self.capture, tokenizer=self.tokenizer, policy=self.policy, prior_probabilities=self.priors.priors, prior_contract_sha256=self.priors.sha256, caps_provider=self.caps_provider, bridge=bridge, inference_only=inference_only, topology=self.topology, expert_provider=provider)
         return backend

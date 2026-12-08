@@ -472,31 +472,92 @@ def run_training(config, out, *, prepared=None, calibration=None, resume=None, s
         return train_session(session, config, out, observe=observe, resume=resume, stop_after_step=stop_after_step)
 
 
-def load_evaluation_checkpoint(runtime, path, prepared):
-    """Strictly load one owner's add-ons from a complete fixed-endpoint bundle."""
+def load_evaluation_checkpoint(runtime, path, prepared, *, split='test', run=None):
+    """Load committed add-ons; only explicit VAL admits an earlier run boundary."""
+    from .checkpoint import _module_state, _parameters, _STATE_SCHEMA
     from .evaluation import collective_preflight
     approved = []
     def validate():
-        bundle = torch.load(Path(path), map_location='cpu', weights_only=True)
+        if split not in ('val', 'test'):
+            raise ValueError('checkpoint evaluation split must be val or test')
+        supplied = Path(path)
+        checkpoint = supplied.resolve()
+        out = checkpoint.parent
+        if supplied.is_symlink() or (run is not None and out != Path(run).resolve()):
+            raise ValueError('evaluation checkpoint must belong to the same training run')
+        bundle = torch.load(checkpoint, map_location='cpu', weights_only=True)
         if (bundle.get('schema') != 'native_collective_training'
                 or bundle.get('payload_sha256') != _content_sha256({k: v for k, v in bundle.items() if k != 'payload_sha256'})
-                or bundle['completed_updates'] != bundle['config']['planned_endpoint_updates']
                 or len(bundle.get('rank_payloads', [])) != 4):
-            raise ValueError('evaluation requires an intact fixed-endpoint collective checkpoint')
-        payload = bundle['rank_payloads'][dist.get_rank()]
-        manifest = payload['manifest']
-        if (payload['completed_updates'] != bundle['completed_updates'] or payload['boundary_state'] != bundle['ledger']
-                or manifest['runtime'] != runtime.identity
-                or manifest['prepared_sha256'] != _sha(Path(prepared)/'prepared.json')
-                or manifest['local_training_session']['execution_topology'] != runtime.topology.contract()):
-            raise ValueError('evaluation runtime, prepared input, ledger or topology differs')
-        expected, actual = runtime.module.state_dict(), payload['module']
-        if actual.keys() != expected.keys() or any(
-                not isinstance(actual[key], torch.Tensor) or actual[key].shape != expected[key].shape
-                or actual[key].dtype != expected[key].dtype or not bool(torch.isfinite(actual[key]).all()) for key in expected):
-            raise ValueError('evaluation checkpoint add-on tensors differ')
-        approved.append(actual)
-        return dict(completed_updates=bundle['completed_updates'], checkpoint_sha256=_sha(path),
+            raise ValueError('evaluation requires an intact collective checkpoint payload')
+        config = training_config(bundle['config'])
+        cursor, endpoint = bundle['completed_updates'], config['planned_endpoint_updates']
+        if type(cursor) is not int or not 0 <= cursor <= endpoint:
+            raise ValueError('evaluation checkpoint cursor is outside its planned endpoint')
+        is_endpoint = cursor == endpoint
+        if not is_endpoint and (split != 'val' or checkpoint.name == 'final.pt'):
+            raise ValueError('fixed-endpoint evaluation requires the planned endpoint; earlier VAL needs an immutable step or initial checkpoint')
+        name = 'initial.pt' if cursor == 0 else f'step_{cursor:06d}.pt'
+        if checkpoint.name not in (name, 'final.pt'):
+            raise ValueError('evaluation checkpoint is not a committed initial or numbered run boundary')
+        if any((out/filename).is_symlink() for filename in ('config.json', 'latest.json', 'train.jsonl')):
+            raise ValueError('evaluation run declarations and history must stay inside the same run')
+        if bundle['config'] != config or _read(out/'config.json') != config:
+            raise ValueError('evaluation checkpoint differs from its saved training run configuration')
+        latest = _read(out/'latest.json')
+        latest_cursor = latest.get('completed_updates')
+        if (type(latest_cursor) is not int or not cursor <= latest_cursor <= endpoint
+                or latest.get('checkpoint') != ('initial.pt' if latest_cursor == 0 else f'step_{latest_cursor:06d}.pt')
+                or not (out/latest['checkpoint']).is_file() or (out/latest['checkpoint']).is_symlink()):
+            raise ValueError('evaluation checkpoint is ahead of or differs from the committed run boundary')
+        canonical = out/name
+        if not canonical.is_file() or canonical.is_symlink():
+            raise ValueError('evaluation checkpoint lacks its immutable same-run commit')
+        if checkpoint != canonical:
+            committed = torch.load(canonical, map_location='cpu', weights_only=True)
+            if _content_sha256(committed) != _content_sha256(bundle):
+                raise ValueError('evaluation final alias differs from its immutable same-run commit')
+        _validate_ledger(out, bundle['ledger'], cursor, config)
+        topology = runtime.topology.contract()
+        if (not dist.is_initialized() or topology['world_size'] != 4 or topology['expert_parallel_size'] != 4
+                or topology['owner_group_ranks'] != list(range(4))
+                or topology['expert_group_ranks'] != list(range(4))):
+            raise ValueError('evaluation checkpoint requires all four original expert and owner ranks')
+        expected, signature = _module_state(runtime.module)
+        parameters = _parameters(runtime.module)
+        prepared_sha = _sha(Path(prepared)/'prepared.json')
+        policy = json.loads(_json(asdict(runtime.policy)))
+        for owner, payload in enumerate(bundle['rank_payloads']):
+            manifest = payload['manifest']
+            session = manifest['local_training_session']
+            if (payload.get('schema') != _STATE_SCHEMA
+                    or payload.get('payload_sha256') != _content_sha256({k: v for k, v in payload.items() if k != 'payload_sha256'})):
+                raise ValueError('evaluation rank checkpoint payload integrity differs')
+            if (payload['completed_updates'] != cursor or payload['boundary_state'] != bundle['ledger']
+                    or manifest['runtime'] != runtime.identity or manifest['prepared_sha256'] != prepared_sha
+                    or manifest['training_config'] != config or manifest['online_policy'] != policy
+                    or manifest['checkpoint_policy'] != 'fixed_endpoint'
+                    or manifest['primary_metric'] != 'normalized_em_macro'
+                    or session['execution_topology'] != {**topology, 'global_rank': owner}
+                    or session.get('mean_slot_method') != runtime.module.contract()):
+                raise ValueError('evaluation runtime, prepared input, ledger or rank topology differs')
+            actual = payload['module']
+            if (payload['module_signature'] != signature or payload['parameters'] != parameters
+                    or actual.keys() != expected.keys() or any(
+                        not isinstance(actual[key], torch.Tensor) or actual[key].layout != torch.strided
+                        or actual[key].shape != expected[key].shape or actual[key].dtype != expected[key].dtype
+                        or not bool(torch.isfinite(actual[key]).all()) for key in expected)):
+                raise ValueError('evaluation checkpoint add-on tensors differ')
+        rank = dist.get_rank()
+        payload = bundle['rank_payloads'][rank]
+        shard = out/'ranks'/f'rank_{rank}'/name
+        if (shard.is_symlink() or not shard.resolve().is_relative_to(out)
+                or _content_sha256(torch.load(shard, map_location='cpu', weights_only=True)) != _content_sha256(payload)):
+            raise ValueError('evaluation owner shard differs from its committed same-run payload')
+        approved.append(payload['module'])
+        return dict(completed_updates=cursor, planned_endpoint_updates=endpoint, is_planned_endpoint=is_endpoint,
+                    checkpoint_sha256=_sha(checkpoint), checkpoint_name=checkpoint.name, run_directory=str(out),
+                    evaluation_split=split, selects_checkpoint=False,
                     checkpoint_policy='fixed_endpoint', primary_metric='normalized_em_macro')
     receipt = collective_preflight(runtime, validate)
     runtime.module.load_state_dict(approved[0], strict=True)

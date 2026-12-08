@@ -88,13 +88,14 @@ def main(argv=None):
     from .training import load_evaluation_checkpoint
     checkpoint = args.checkpoint or (str(Path(args.run)/'final.pt') if args.run else None)
     if checkpoint is None:
-        raise ValueError('evaluation requires a fixed-endpoint checkpoint')
+        raise ValueError('evaluation requires a committed training checkpoint')
     with build_runtime(config, prepared=config['prepared'], calibration=config['calibration']) as runtime:
-        load_evaluation_checkpoint(runtime, checkpoint, config['prepared'])
+        receipt = load_evaluation_checkpoint(runtime, checkpoint, config['prepared'], run=args.run,
+                                             split=args.split if args.command == 'evaluate' else 'test')
         if args.command == 'evaluate':
             from .evaluation import evaluate
             return evaluate(runtime, load_evaluation_records(config['prepared'], args.split), args.out,
-                            split=args.split, expert_fallback=args.expert_fallback)
+                            split=args.split, expert_fallback=args.expert_fallback, checkpoint_receipt=receipt)
         from .drift import evaluate_drift
         return evaluate_drift(runtime, load_drift_records(config['prepared']), args.out,
                               expert_fallback=args.expert_fallback)

@@ -5,14 +5,19 @@ from contextlib import nullcontext
 from dataclasses import asdict
 import json
 import math
+import os
 from pathlib import Path
 import random
+import tempfile
 
 import numpy as np
 import torch
 import torch.distributed as dist
 
 from .runtime import build_runtime, digest, identity_sha
+
+
+PRIOR_BATCH_STEPS = 2048
 
 
 def _rank():
@@ -56,30 +61,50 @@ def _checked_local(operation):
 
 
 def _write_json(path, value):
-    with Path(path).open('x', encoding='utf-8', newline='\n') as handle:
-        json.dump(value, handle, sort_keys=True, indent=2, ensure_ascii=True, allow_nan=False)
-        handle.write('\n')
+    """Publish complete JSON bytes without exposing a partial artifact."""
+    path = Path(path)
+    descriptor, temporary = tempfile.mkstemp(prefix='.' + path.name + '-', suffix='.tmp', dir=path.parent)
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8', newline='\n') as handle:
+            json.dump(value, handle, sort_keys=True, indent=2, ensure_ascii=True, allow_nan=False)
+            handle.write('\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+        # Linking the completed same-filesystem temporary file is atomic and
+        # retains the immutable publisher's refusal to overwrite a destination.
+        os.link(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 def calibration_settings(config):
-    """No cross-model cap, budget or smoothing numbers are inferred."""
-    names = ('native_state_cap', 'budget', 'cap_quantile', 'cap_epsilon_ratio', 'prior_alpha', 'prior_beta')
+    """Reusable TRAIN measurements, independent of all online policy choices."""
+    names = ('cap_quantile', 'cap_epsilon_ratio', 'prior_alpha', 'prior_beta')
     missing = [name for name in names if name not in config]
     if missing:
         raise ValueError('explicit native calibration settings required: ' + ', '.join(missing))
     result = {name: config[name] for name in names}
     if any(type(value) not in (int, float) or not math.isfinite(value) for value in result.values()):
         raise ValueError('native calibration settings must be finite numbers')
-    if result['native_state_cap'] <= 0 or result['budget'] <= 0 or not 0 <= result['cap_quantile'] <= 1 or result['cap_epsilon_ratio'] <= 0 or min(result['prior_alpha'], result['prior_beta']) < 0:
-        raise ValueError('invalid native calibration cap, budget, quantile or smoothing')
-    result['accumulation'] = config.get('accumulation', 'float32')
-    if result['accumulation'] not in ('float32', 'native'):
-        raise ValueError('accumulation must be float32 or native')
+    if not 0 <= result['cap_quantile'] <= 1 or result['cap_epsilon_ratio'] <= 0 or min(result['prior_alpha'], result['prior_beta']) < 0:
+        raise ValueError('invalid native calibration quantile, cap ratio or smoothing')
     result['calibration_samples'] = config.get('calibration_samples', 256)
     if type(result['calibration_samples']) is not int or result['calibration_samples'] < 2:
         raise ValueError('calibration_samples must be an integer of at least two')
-    if config.get('seed', 17) != 17:
+    if type(config.get('seed', 17)) is not int or config.get('seed', 17) != 17:
         raise ValueError('the native Mean-Slot recipe fixes seed=17')
+    result['seed'] = 17
+    return result
+
+
+def online_settings(config):
+    """Require explicit online scales only when an online module is bound."""
+    result = {name: config.get(name) for name in ('budget', 'native_state_cap')}
+    if any(type(value) not in (int, float) or not math.isfinite(value) or value <= 0 for value in result.values()):
+        raise ValueError('explicit positive finite native online budget and native_state_cap required')
+    result['accumulation'] = config.get('accumulation', 'float32')
+    if result['accumulation'] not in ('float32', 'native'):
+        raise ValueError('native online accumulation must be float32 or native')
     return result
 
 
@@ -106,46 +131,93 @@ def select_calibration_blocks(data, count):
 
 def _address_packet(ids, observation):
     # Only address metadata is transferred. Base vectors never enter a DF count.
-    return {'input_ids': ids.cpu(), **{name: getattr(observation, name).cpu() for name in ('native_ids', 'physical_rows', 'owner_ids', 'valid_mask', 'write_mask')}, 'native_dtype': observation.native_dtype, 'lookup_backend': observation.lookup_backend, 'mode': observation.mode}
+    def copy(value):
+        return value.detach().to(device='cpu').clone()
+    return {'input_ids': copy(ids), **{name: copy(getattr(observation, name)) for name in ('native_ids', 'physical_rows', 'owner_ids', 'valid_mask', 'write_mask')}, 'native_dtype': observation.native_dtype, 'lookup_backend': observation.lookup_backend, 'mode': observation.mode}
 
 
-def build_corpus_prior(runtime, prepared, output, settings):
-    from .prepare import load_prepared
+def _cache_address(cache, block, packet):
+    """Identical body contents must keep identical frozen address metadata."""
+    previous = cache.get(block)
+    if previous is not None:
+        if previous.keys() != packet.keys() or any(
+                not torch.equal(previous[key], value) if isinstance(value, torch.Tensor)
+                else previous[key] != value for key, value in packet.items()):
+            raise ValueError('native address metadata changed for identical TRAIN block contents')
+    else:
+        cache[block] = packet
+
+
+def build_corpus_prior(runtime, prepared, output, settings, *, address_cache=None):
+    from .pressure import load_training_data
     from .array_priors import ExternalBlockFrequencyBuilder
     from .native_capture import NativeBaseObservation
     from .priors import PriorContract
     from .framing import source_framing
-    loaded = _checked_local(lambda: load_prepared(prepared, _rank()))
-    blocks = tuple(training_blocks(loaded.data))
-    if not blocks:
-        raise ValueError('native prior corpus has no TRAIN blocks')
+    def local_blocks():
+        if address_cache is not None and (type(address_cache) is not dict or address_cache):
+            raise ValueError('native prior address output cache must be an empty dictionary')
+        result = tuple(tuple(block) for block in training_blocks(load_training_data(prepared, _rank())))
+        if not result:
+            raise ValueError('native prior corpus has no TRAIN blocks')
+        return result
+    blocks = _checked_local(local_blocks)
     counts = _peers(len(blocks))
     framing, layout = source_framing(runtime.tokenizer), runtime.adapter.layout
     contract = PriorContract(model_sha256=identity_sha(runtime.identity['model']), tokenizer_sha256=runtime.identity['model']['tokenizer_sha256'], corpus_sha256=digest(Path(prepared) / 'prepared.json'), framing_sha256=framing.sha256, address_layout_sha256=identity_sha(asdict(layout)), write_mask_sha256=framing.write_mask_sha256, block_size=128, tail_policy='include', empty_policy='reject', native_capacity=layout.row_capacity, head_offsets=layout.head_offsets, head_vocab_sizes=layout.head_vocab_sizes, vocab_size=runtime.binding.language_model.config.padded_vocab_size, padding_token_id=None, alpha=settings['prior_alpha'], beta=settings['prior_beta'])
     # Before the fast token-only path, prove its actual native IDs/T0 match a
     # complete clean backbone source forward on every rank.
-    _, full, _ = runtime.capture_source(blocks[0], attention=False)
-    ids, address = runtime.capture_addresses(blocks[0])
-    for field in ('native_ids', 'physical_rows', 'base_rows', 'valid_mask', 'write_mask'):
-        if not torch.equal(getattr(full.base, field), getattr(address, field)):
-            raise ValueError('native PLE address observation differs from the full backbone')
+    def first_address():
+        _, full, _ = runtime.capture_source(blocks[0], attention=False)
+        ids, address = runtime.capture_addresses(blocks[0])
+        for field in ('native_ids', 'physical_rows', 'base_rows', 'valid_mask', 'write_mask'):
+            if not torch.equal(getattr(full.base, field), getattr(address, field)):
+                raise ValueError('native PLE address observation differs from the full backbone')
+        return _address_packet(ids, address)
+    local_cache = {blocks[0]: _checked_local(first_address)}
     builder = ExternalBlockFrequencyBuilder(contract, Path(output) / 'workspace') if _rank() == 0 else None
     try:
-        for number in range(max(counts)):
-            real = number < len(blocks)
-            ids, observed = runtime.capture_addresses(blocks[number] if real else blocks[0])
-            packets = _peers(_address_packet(ids, observed) if real else None)
+        for begin in range(0, max(counts), PRIOR_BATCH_STEPS):
+            end = min(begin + PRIOR_BATCH_STEPS, max(counts))
+            local, error = [], None
+            try:
+                for number in range(begin, end):
+                    if number >= len(blocks):
+                        local.append(None)
+                        continue
+                    block = blocks[number]
+                    if block not in local_cache:
+                        ids, observed = runtime.capture_addresses(block)
+                        local_cache[block] = _address_packet(ids, observed)
+                    local.append((block, local_cache[block]))
+            except Exception as caught:
+                error = f'{type(caught).__name__}: {caught}'
+            packets = _peers({'error': error, 'blocks': local})
 
             def accept():
-                for packet in packets:
-                    if packet is None:
-                        continue
-                    tokens = packet['input_ids']
-                    values = {key: value for key, value in packet.items() if key != 'input_ids'}
-                    # The DF builder validates addresses/masks only; no fabricated
-                    # base vector is used for a numerical or writer operation.
-                    observation = NativeBaseObservation(base_rows=torch.empty(0), **values)
-                    builder.observe(observation, tokens, contract_sha256=contract.sha256, real_lanes=torch.ones(1, dtype=torch.bool))
+                errors = [value['error'] for value in packets]
+                if any(value is not None for value in errors):
+                    raise ValueError('native address batch rejected across ranks: ' + repr(errors))
+                if any(len(value['blocks']) != end - begin for value in packets):
+                    raise ValueError('native address batch step count differs across ranks')
+                # Preserve the scalar reference's exact step-major, rank-major
+                # observation order; batching changes transport only.
+                for offset in range(end - begin):
+                    for rank, values in enumerate(packets):
+                        item = values['blocks'][offset]
+                        if (item is None) != (begin + offset >= counts[rank]):
+                            raise ValueError('native address batch real-block mask differs')
+                        if item is None:
+                            continue
+                        block, packet = item
+                        if address_cache is not None:
+                            _cache_address(address_cache, block, packet)
+                        tokens = packet['input_ids']
+                        metadata = {key: value for key, value in packet.items() if key != 'input_ids'}
+                        # The DF builder validates addresses/masks only; no base
+                        # vector is used for a numerical or writer operation.
+                        observation = NativeBaseObservation(base_rows=torch.empty(0), **metadata)
+                        builder.observe(observation, tokens, contract_sha256=contract.sha256, real_lanes=torch.ones(1, dtype=torch.bool))
             _leader(accept)
         def finish():
             artifact = builder.finish(Path(output) / 'priors')
@@ -160,7 +232,7 @@ def build_corpus_prior(runtime, prepared, output, settings):
 
 
 @torch.no_grad()
-def calibrate_features_and_caps(runtime, blocks, settings):
+def calibrate_features_and_caps(runtime, blocks, settings, *, native_t0_norms=None):
     from .framing import source_framing
     from .pooling import calibrate_bidirectional_two_pass
     prefix = source_framing(runtime.tokenizer).prefix_ids
@@ -185,7 +257,13 @@ def calibrate_features_and_caps(runtime, blocks, settings):
             nonlocal calls
             active['record'] = calls < len(blocks)
             calls += 1
-            _, _, attention = runtime.capture_source(blocks[index])
+            _, observed, attention = runtime.capture_source(blocks[index])
+            if active['record'] and native_t0_norms is not None:
+                base = observed.base
+                values = base.base_rows[base.valid_mask & base.write_mask].detach().float()
+                if tuple(values.shape) != (128, 16, 160) or not bool(torch.isfinite(values).all()):
+                    raise ValueError('native base-norm measurement requires full finite TRAIN body rows')
+                native_t0_norms.append(values.norm(dim=-1).cpu())
             return attention
         baseline, forward, backward, statistics = calibrate_bidirectional_two_pass(sample, tuple(range(len(blocks))), prefix_length=len(prefix))
     finally:
@@ -216,7 +294,7 @@ class CalibratedCaps:
         return {'native_caps': None, 'unigram_caps': cap.float()}
 
 
-def _bind_payload(runtime, settings, prior_info, payload, root):
+def _bind_payload(runtime, settings, policy_settings, prior_info, payload, root):
     from .array_priors import ArrayPriorArtifact
     from .priors import PriorContract
     from .source_features import SourceFeatures
@@ -246,12 +324,14 @@ def _bind_payload(runtime, settings, prior_info, payload, root):
     prior = ArrayPriorArtifact.load(Path(root) / 'priors', expected_contract=prior_contract, expected_artifact_sha256=prior_info['sha256'])
     try:
         features = SourceFeatures(payload['baseline'].to(runtime.device), payload['kappa_forward_init'], payload['kappa_backward_init'], calibration_identity_sha256=payload['contract_sha256'], capture_identity_sha256=runtime.capture.contract.identity_sha256)
-        module = MeanSlotAddons(features, vocab_size=prior.contract.vocab_size, accumulation=settings['accumulation'], seed=17).to(device=runtime.device, dtype=torch.float32)
+        module = MeanSlotAddons(features, vocab_size=prior.contract.vocab_size, accumulation=policy_settings['accumulation'], seed=17).to(device=runtime.device, dtype=torch.float32)
         if sum(parameter.numel() for parameter in module.parameters() if parameter.requires_grad) != 8626501:
             raise ValueError('native Mean-Slot trainable parameter count differs')
         runtime.module, runtime.priors = module, prior
-        runtime.policy = OnlinePolicy(prior.sha256, (BudgetPopulation('shared', ('native', 'unigram'), settings['budget']),), state_caps=StateCapPolicy(native=StateCapConfig('native_relative', settings['native_state_cap'])), readout='mean_slot')
+        runtime.policy = OnlinePolicy(prior.sha256, (BudgetPopulation('shared', ('native', 'unigram'), policy_settings['budget']),), state_caps=StateCapPolicy(native=StateCapConfig('native_relative', policy_settings['native_state_cap'])), readout='mean_slot')
         runtime.caps_provider = CalibratedCaps(prior, payload['contract']['caps'])
+        runtime.identity = {**runtime.identity, 'online_policy': policy_settings,
+                            'online_policy_sha256': identity_sha(policy_settings)}
     except BaseException:
         prior.close()
         raise
@@ -264,8 +344,14 @@ def bind_calibration(runtime, config, directory):
     if manifest.get('schema') != 'qwen38_native_calibration' or manifest.get('status') != 'complete' or identity_sha(body) != manifest.get('identity_sha256'):
         raise ValueError('native calibration manifest is incomplete or changed')
     settings = calibration_settings(config)
+    policy_settings = online_settings(config)
     if settings != manifest['settings'] or runtime.identity != manifest['runtime']:
         raise ValueError('native calibration runtime, prepared input or settings differ')
+    if manifest.get('expert') and manifest.get('expert_online_policy') != policy_settings:
+        raise ValueError('native expert calibration online policy differs')
+    required = {'pool.pt', 'budget_pressure_report.json'} | ({'expert.pt'} if manifest.get('expert') else set())
+    if not isinstance(manifest.get('files'), dict) or not required <= manifest['files'].keys():
+        raise ValueError('native calibration manifest omits a required measurement artifact')
     for name, expected in manifest['files'].items():
         candidate = (root / name).resolve()
         if not candidate.is_relative_to(root.resolve()) or digest(candidate) != expected:
@@ -273,13 +359,15 @@ def bind_calibration(runtime, config, directory):
     payload = torch.load(root / 'pool.pt', map_location='cpu', weights_only=True)
     if payload['contract_sha256'] != manifest['pool_contract_sha256']:
         raise ValueError('native pool contract differs from the calibration manifest')
-    _bind_payload(runtime, settings, manifest['prior'], payload, root)
+    _bind_payload(runtime, settings, policy_settings, manifest['prior'], payload, root)
     if manifest.get('expert'):
         from .expert_code import ExpertCodeConfig, FrozenRouterCodeProvider, RouterLogitSite
         from .expert_calibration import ExpertThresholdEvidence
         spec = torch.load(root / 'expert.pt', map_location='cpu', weights_only=True)
         if spec['config']['model_identity_sha256'] != identity_sha(runtime.identity['model']) or spec['train_blocks_sha256'] != payload['contract']['training_blocks_sha256']:
             raise ValueError('native expert evidence model or TRAIN mean sample differs')
+        if spec.get('online_policy') != policy_settings or spec.get('online_policy_sha256') != identity_sha(policy_settings):
+            raise ValueError('native expert evidence online policy differs')
         FrozenRouterCodeProvider(ExpertCodeConfig(**spec['config']), [RouterLogitSite(**site) for site in spec['sites']], spec['means'], threshold_evidence=ExpertThresholdEvidence.from_state_dict(spec['threshold']))
         runtime.expert_spec = spec
     runtime.identity = {**runtime.identity, 'calibration_sha256': manifest['identity_sha256'], 'calibration_manifest_sha256': digest(root / 'calibration.json'), 'settings': settings, 'method': runtime.module.contract()}
@@ -290,13 +378,15 @@ def bind_calibration(runtime, config, directory):
 
 def calibrate(config, out, prepared=None, *, runtime=None, expert_dev=None):
     """Publish calibration after actual native observations; never select weights."""
-    from .prepare import load_prepared
+    from .pressure import load_training_data
     settings = calibration_settings(config)
+    needs_expert = expert_dev is not None or config.get('expert_dev') is not None
+    policy_settings = online_settings(config) if needs_expert else None
     prepared = Path(prepared or config['prepared'])
     out = Path(out)
     context = build_runtime(config, prepared=prepared) if runtime is None else nullcontext(runtime)
     with context as active:
-        agreements = _peers({'settings': settings, 'runtime': active.identity})
+        agreements = _peers({'settings': settings, 'runtime': active.identity, 'expert_online_policy': policy_settings})
         if any(value != agreements[0] for value in agreements):
             raise ValueError('native calibration ranks disagree on runtime or settings')
         def create():
@@ -305,12 +395,14 @@ def calibrate(config, out, prepared=None, *, runtime=None, expert_dev=None):
             out.mkdir(parents=True, exist_ok=True)
         _leader(create)
         original_identity = json.loads(json.dumps(active.identity))
-        prior = build_corpus_prior(active, prepared, out, settings)
+        address_cache = {}
+        prior = build_corpus_prior(active, prepared, out, settings, address_cache=address_cache)
         # All expert owners use the same fixed TRAIN sample for both passes.
-        blocks = _checked_local(lambda: select_calibration_blocks(load_prepared(prepared, 0).data, settings['calibration_samples']))
+        blocks = _checked_local(lambda: select_calibration_blocks(load_training_data(prepared, 0), settings['calibration_samples']))
         if len(set(_peers(identity_sha(blocks)))) != 1:
             raise ValueError('native calibration ranks disagree on TRAIN sample identity')
-        payload = calibrate_features_and_caps(active, blocks, settings)
+        native_t0_norms = []
+        payload = calibrate_features_and_caps(active, blocks, settings, native_t0_norms=native_t0_norms)
         identities = _peers(payload['contract_sha256'])
         if any(value != identities[0] for value in identities):
             raise ValueError('native ranks disagree on pool or cap calibration')
@@ -319,9 +411,21 @@ def calibrate(config, out, prepared=None, *, runtime=None, expert_dev=None):
                 torch.save(payload, handle)
             return digest(out / 'pool.pt')
         pool_sha = _leader(save_pool)
+        def save_pressure():
+            from .array_priors import ArrayPriorArtifact
+            from .pressure import build_pressure_report
+            from .priors import PriorContract
+            artifact = ArrayPriorArtifact.load(out / 'priors', expected_contract=PriorContract.from_state_dict(prior['contract']), expected_artifact_sha256=prior['sha256'])
+            try:
+                report = build_pressure_report(prepared, artifact, address_cache, native_t0_norms=torch.cat(native_t0_norms, dim=0))
+            finally:
+                artifact.close()
+            _write_json(out / 'budget_pressure_report.json', report)
+            return digest(out / 'budget_pressure_report.json')
+        pressure_sha = _leader(save_pressure)
         expert = None
-        if expert_dev is not None or config.get('expert_dev') is not None:
-            _bind_payload(active, settings, prior, payload, out)
+        if needs_expert:
+            _bind_payload(active, settings, policy_settings, prior, payload, out)
             active.module.eval()
             expert = calibrate_expert(active, blocks, expert_dev or config['expert_dev'], config, prepared=prepared)
             def save_expert():
@@ -330,7 +434,9 @@ def calibrate(config, out, prepared=None, *, runtime=None, expert_dev=None):
                 return digest(out / 'expert.pt')
             expert_sha = _leader(save_expert)
         active.assert_frozen()
-        manifest = {'schema': 'qwen38_native_calibration', 'status': 'complete', 'runtime': original_identity, 'settings': settings, 'source_split': 'TRAIN', 'prior': prior, 'pool_contract_sha256': payload['contract_sha256'], 'expert': expert is not None, 'files': {'pool.pt': pool_sha, **({'expert.pt': expert_sha} if expert is not None else {})}}
+        manifest = {'schema': 'qwen38_native_calibration', 'status': 'complete', 'runtime': original_identity, 'settings': settings, 'source_split': 'TRAIN', 'prior': prior, 'pool_contract_sha256': payload['contract_sha256'], 'expert': expert is not None,
+                    **({'expert_online_policy': policy_settings} if expert is not None else {}),
+                    'files': {'pool.pt': pool_sha, 'budget_pressure_report.json': pressure_sha, **({'expert.pt': expert_sha} if expert is not None else {})}}
         manifest['identity_sha256'] = identity_sha(manifest)
         _leader(lambda: _write_json(out / 'calibration.json', manifest))
         return manifest
@@ -443,6 +549,10 @@ def calibrate_expert(runtime, blocks, path, config, *, prepared):
     from .expert_code import ExpertCodeConfig, ExpertBankIndex, ExpertCodeIndex, FrozenRouterCodeProvider
     from .expert_lookup import search_expert_candidates, native_head_ids
     from .schedule import SourceInput, WriteBlock
+    policy_settings = online_settings(config)
+    if runtime.identity.get('online_policy') != policy_settings or runtime.identity.get('online_policy_sha256') != identity_sha(policy_settings):
+        raise ValueError('native expert calibration requires the bound explicit online policy')
+    runtime.assert_online_policy()
     records = _checked_local(lambda: load_expert_dev(path, prepared=prepared, tokenizer_sha256=runtime.identity['model']['tokenizer_sha256']))
     if len(set(_peers(identity_sha(records)))) != 1:
         raise ValueError('native calibration ranks disagree on DEV inputs')
@@ -503,7 +613,8 @@ def calibrate_expert(runtime, blocks, path, config, *, prepared):
     address = expert_address_identity(model_identity_sha256=model_sha, layers=temporary.layers, units=temporary.units, top_k=top_k, means_sha256=means_sha, router_sites=sites)
     evidence = ExpertThresholdEvidence(address, temporary.layers * top_k, 'native_dev_zero_observed_unsupported', 'terminal zero-shot native inference comparison requested by the experiment protocol', dev_manifest_sha256=digest(path), label_definition='Latest donor source token is independently marked supported, unclear, or otherwise unsupported in DEV. Candidates are actual post-prune exact-miss same-owner/head native rows; this is a source-support proxy.', observations=tuple(observations))
     final_config = ExpertCodeConfig(temporary.layers, temporary.units, top_k, evidence.min_overlap, model_sha, evidence.identity_sha256)
-    spec = {'config': asdict(final_config), 'sites': [asdict(site) for site in sites], 'means': means, 'threshold': evidence.state_dict(), 'train_blocks_sha256': identity_sha(blocks)}
+    spec = {'config': asdict(final_config), 'sites': [asdict(site) for site in sites], 'means': means, 'threshold': evidence.state_dict(), 'train_blocks_sha256': identity_sha(blocks),
+            'online_policy': policy_settings, 'online_policy_sha256': identity_sha(policy_settings)}
     FrozenRouterCodeProvider(final_config, sites, means, threshold_evidence=evidence)
     if len(set(_peers(evidence.identity_sha256))) != 1:
         raise ValueError('native ranks disagree on DEV threshold observations')
