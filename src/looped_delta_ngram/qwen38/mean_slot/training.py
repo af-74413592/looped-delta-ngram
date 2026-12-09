@@ -462,7 +462,7 @@ def run_training(config, out, *, prepared=None, calibration=None, resume=None, s
         if data.prepared['planned_endpoint_updates'] < config['planned_endpoint_updates']:
             raise ValueError('prepared endpoint is shorter than the frozen training configuration')
         qa_per_update = data.stream.recipe.qa_trajectories_per_update
-        if 'qa_trajectories_per_update' in config and config['qa_trajectories_per_update'] != qa_per_update:
+        if config.get('qa_trajectories_per_update', 1) != qa_per_update:
             raise ValueError('prepared qa_trajectories_per_update differs from the training configuration')
         eval_batch = config.get('eval_batch_size', qa_per_update)
         runtime.module.train()

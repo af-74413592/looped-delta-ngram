@@ -496,6 +496,15 @@ def test_prefix_endpoint_and_eval_batch_size_admission_without_gloo(tmp_path, mo
         mismatch_cfg = {**prefix_cfg, 'qa_trajectories_per_update': 2}
         with pytest.raises(ValueError, match='qa_trajectories_per_update'):
             training.run_training(mismatch_cfg, tmp_path / 'mismatch_run')
+
+        # A B=2 prepared stream must also reject configs that omit qa_trajectories_per_update=2.
+        b2_recipe = replace(rt.session().stream.recipe, qa_trajectories_per_update=2)
+        b2_stream = type(rt.session().stream)(rt.session().stream.data, b2_recipe)
+        monkeypatch.setattr(prep, 'load_prepared', lambda *_: SimpleNamespace(
+            prepared=dict(planned_endpoint_updates=10), stream=b2_stream,
+        ))
+        with pytest.raises(ValueError, match='qa_trajectories_per_update'):
+            training.run_training(prefix_cfg, tmp_path / 'omitted_b2_run')
     finally:
         rt.close()
 
