@@ -68,8 +68,11 @@ def _training_rank(root, manifest, rank):
         value = json.load(stream)
     data = FrozenTokenizedData(tuple(TokenizedQA(**item) for item in value['qa']),
                                tuple(TokenizedRaw(**item) for item in value['raw']))
+    qa_per_update = manifest.get('recipe', {}).get('qa_trajectories_per_update', 1)
+    if type(qa_per_update) is not int or qa_per_update < 1:
+        raise ValueError('qa_trajectories_per_update must be a positive integer')
     recipe = StreamRecipe(seed=17, order='fixed', exhaustion='cycle', raw_prefix_tokens=128,
-                          qa_trajectories_per_update=1)
+                          qa_trajectories_per_update=qa_per_update)
     if (data.sha256 != manifest['dataset_sha256_by_rank'][rank]
             or manifest['recipe_sha256'] != recipe.sha256 or manifest['recipe'] != recipe.state_dict()):
         raise ValueError('prepared TRAIN owner dataset or recipe differs')

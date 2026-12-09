@@ -59,7 +59,14 @@ def training_config(config):
     endpoint = value.get('planned_endpoint_updates')
     if type(endpoint) is not int or endpoint < 1:
         raise ValueError('planned_endpoint_updates must be an explicit positive integer')
-    for key, default in (('seed', 17), ('checkpoint_every', 1024), ('query_batch_size', 1)):
+    for optional in ('qa_trajectories_per_update', 'eval_batch_size'):
+        if optional in value and (type(value[optional]) is not int or value[optional] < 1):
+            raise ValueError(optional + ' must be a positive integer')
+    value.setdefault('backward_mode', 'streaming')
+    if value['backward_mode'] not in ('direct', 'adjoint', 'streaming'):
+        raise ValueError('unsupported backward mode')
+    default_query_batch = value.get('qa_trajectories_per_update', 1) if value['backward_mode'] == 'streaming' else 1
+    for key, default in (('seed', 17), ('checkpoint_every', 1024), ('query_batch_size', default_query_batch)):
         value.setdefault(key, default)
         if type(value[key]) is not int or value[key] < 1:
             raise ValueError(key + ' must be a positive integer')
@@ -77,9 +84,6 @@ def training_config(config):
     if not isinstance(steps, (list, tuple)) or any(type(step) is not int or not 1 <= step <= endpoint for step in steps):
         raise ValueError('val_steps must lie within the planned endpoint')
     value['val_steps'] = sorted(set(steps))
-    value.setdefault('backward_mode', 'streaming')
-    if value['backward_mode'] not in ('direct', 'adjoint', 'streaming'):
-        raise ValueError('unsupported backward mode')
     for key, default in (('lr', 3e-4), ('weight_decay', .01), ('clip_norm', 1.)):
         value.setdefault(key, default)
         if type(value[key]) not in (int, float) or not math.isfinite(value[key]) or value[key] < 0:
@@ -454,8 +458,12 @@ def run_training(config, out, *, prepared=None, calibration=None, resume=None, s
     with build_runtime(config, prepared=prepared, calibration=calibration) as runtime:
         rank = dist.get_rank()
         data = load_prepared(prepared, rank)
-        if data.prepared['planned_endpoint_updates'] != config['planned_endpoint_updates']:
-            raise ValueError('prepared endpoint differs from the frozen training configuration')
+        if data.prepared['planned_endpoint_updates'] < config['planned_endpoint_updates']:
+            raise ValueError('prepared endpoint is shorter than the frozen training configuration')
+        qa_per_update = data.stream.recipe.qa_trajectories_per_update
+        if 'qa_trajectories_per_update' in config and config['qa_trajectories_per_update'] != qa_per_update:
+            raise ValueError('prepared qa_trajectories_per_update differs from the training configuration')
+        eval_batch = config.get('eval_batch_size', qa_per_update)
         runtime.module.train()
         optimizer = torch.optim.AdamW([p for p in runtime.module.parameters() if p.requires_grad],
                                      lr=config['lr'], weight_decay=config['weight_decay'])
@@ -468,7 +476,7 @@ def run_training(config, out, *, prepared=None, calibration=None, resume=None, s
         qa = load_evaluation_records(prepared, 'val')
         raw = load_raw_validation_records(prepared)
         def observe(step, qa_dir, raw_dir):
-            return evaluate(runtime, qa, qa_dir, split='val'), raw_validation(runtime, raw, raw_dir)
+            return evaluate(runtime, qa, qa_dir, split='val', batch_size=eval_batch), raw_validation(runtime, raw, raw_dir)
         return train_session(session, config, out, observe=observe, resume=resume, stop_after_step=stop_after_step)
 
 

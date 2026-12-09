@@ -412,7 +412,7 @@ class CalibratedCaps:
         return {'native_caps': None, 'unigram_caps': cap.float()}
 
 
-def _bind_payload(runtime, settings, policy_settings, prior_info, payload, root):
+def _bind_payload(runtime, settings, policy_settings, prior_info, payload, root, *, expected_corpus_sha256=None):
     from .array_priors import ArrayPriorArtifact
     from .priors import PriorContract
     from .source_features import SourceFeatures
@@ -437,7 +437,10 @@ def _bind_payload(runtime, settings, policy_settings, prior_info, payload, root)
         if payload[key] != statistics[key] or payload[key] != statistics['positive_excess_sum_fp64'] / statistics['pair_count']:
             raise ValueError('native pooling coefficient differs from its all-pair calibration')
     prior_contract = PriorContract.from_state_dict(prior_info['contract'])
-    if prior_contract.model_sha256 != identity_sha(runtime.identity['model']) or prior_contract.tokenizer_sha256 != runtime.identity['model']['tokenizer_sha256'] or ('prepared_sha256' in runtime.identity and prior_contract.corpus_sha256 != runtime.identity['prepared_sha256']):
+    corpus_expected = runtime.identity.get('prepared_sha256') if expected_corpus_sha256 is None else expected_corpus_sha256
+    if (prior_contract.model_sha256 != identity_sha(runtime.identity['model'])
+            or prior_contract.tokenizer_sha256 != runtime.identity['model']['tokenizer_sha256']
+            or (corpus_expected is not None and prior_contract.corpus_sha256 != corpus_expected)):
         raise ValueError('native corpus prior model, tokenizer or TRAIN manifest differs')
     prior = ArrayPriorArtifact.load(Path(root) / 'priors', expected_contract=prior_contract, expected_artifact_sha256=prior_info['sha256'])
     try:
@@ -455,15 +458,61 @@ def _bind_payload(runtime, settings, policy_settings, prior_info, payload, root)
         raise
 
 
+def _compatible_runtime_identity(active, recorded, *, allow_reuse):
+    if not allow_reuse:
+        return active == recorded
+    if not isinstance(active, dict) or not isinstance(recorded, dict):
+        return False
+    ignored = {'prepared_sha256', 'sources'}
+    if (active.keys() - {'prepared_sha256'}) != (recorded.keys() - {'prepared_sha256'}):
+        return False
+    if any(active[key] != recorded[key] for key in (active.keys() - ignored)):
+        return False
+    if 'sources' in active:
+        left, right = active.get('sources'), recorded.get('sources')
+        if not isinstance(left, dict) or not isinstance(right, dict) or left.keys() != right.keys():
+            return False
+        # PLE lookup and attention capture define calibration values and must stay exact;
+        # binding/runtime dispatch wrappers may advance for multi-lane execution.
+        if any(left[key] != right[key] for key in left if key not in ('binding', 'runtime')):
+            return False
+    return True
+
+
+def _calibration_reuse_receipt(runtime, config, manifest, root):
+    receipt = {
+        'calibration_prepared_sha256': manifest['runtime'].get('prepared_sha256'),
+        'active_prepared_sha256': runtime.identity.get('prepared_sha256'),
+        'calibration_sources': manifest['runtime'].get('sources'),
+        'active_sources': runtime.identity.get('sources'),
+        'prior_block_count': manifest['prior'].get('block_count'),
+    }
+    prepared_dir = config.get('prepared')
+    pressure_path = Path(root) / 'budget_pressure_report.json'
+    if prepared_dir and Path(prepared_dir, 'prepared.json').is_file() and pressure_path.is_file():
+        active_prepared = json.loads(Path(prepared_dir, 'prepared.json').read_bytes())
+        pressure_report = json.loads(pressure_path.read_bytes())
+        cal_qa = pressure_report.get('totals', {}).get('qa_trajectories')
+        act_qa = active_prepared.get('qa', {}).get('retained_questions')
+        if type(cal_qa) is int and type(act_qa) is int:
+            receipt['calibration_qa_questions'] = cal_qa
+            receipt['active_qa_questions'] = act_qa
+            receipt['qa_question_delta'] = act_qa - cal_qa
+    return receipt
+
+
 def bind_calibration(runtime, config, directory):
     root = Path(directory)
     manifest = json.loads((root / 'calibration.json').read_bytes())
     body = {key: value for key, value in manifest.items() if key != 'identity_sha256'}
     if manifest.get('schema') != 'qwen38_native_calibration' or manifest.get('status') != 'complete' or identity_sha(body) != manifest.get('identity_sha256'):
         raise ValueError('native calibration manifest is incomplete or changed')
+    allow_reuse = config.get('allow_calibration_reuse', False)
+    if type(allow_reuse) is not bool:
+        raise ValueError('allow_calibration_reuse must be a boolean')
     settings = calibration_settings(config)
     policy_settings = online_settings(config)
-    if settings != manifest['settings'] or runtime.identity != manifest['runtime']:
+    if settings != manifest['settings'] or not _compatible_runtime_identity(runtime.identity, manifest['runtime'], allow_reuse=allow_reuse):
         raise ValueError('native calibration runtime, prepared input or settings differ')
     if manifest.get('expert') and manifest.get('expert_online_policy') != policy_settings:
         raise ValueError('native expert calibration online policy differs')
@@ -477,7 +526,9 @@ def bind_calibration(runtime, config, directory):
     payload = torch.load(root / 'pool.pt', map_location='cpu', weights_only=True)
     if payload['contract_sha256'] != manifest['pool_contract_sha256']:
         raise ValueError('native pool contract differs from the calibration manifest')
-    _bind_payload(runtime, settings, policy_settings, manifest['prior'], payload, root)
+    expected_corpus = manifest['runtime'].get('prepared_sha256') if allow_reuse else None
+    _bind_payload(runtime, settings, policy_settings, manifest['prior'], payload, root,
+                  expected_corpus_sha256=expected_corpus)
     if manifest.get('expert'):
         from .expert_code import ExpertCodeConfig, FrozenRouterCodeProvider, RouterLogitSite
         from .expert_calibration import ExpertThresholdEvidence
@@ -488,7 +539,8 @@ def bind_calibration(runtime, config, directory):
             raise ValueError('native expert evidence online policy differs')
         FrozenRouterCodeProvider(ExpertCodeConfig(**spec['config']), [RouterLogitSite(**site) for site in spec['sites']], spec['means'], threshold_evidence=ExpertThresholdEvidence.from_state_dict(spec['threshold']))
         runtime.expert_spec = spec
-    runtime.identity = {**runtime.identity, 'calibration_sha256': manifest['identity_sha256'], 'calibration_manifest_sha256': digest(root / 'calibration.json'), 'settings': settings, 'method': runtime.module.contract()}
+    extra = {'calibration_reuse': _calibration_reuse_receipt(runtime, config, manifest, root)} if (allow_reuse and runtime.identity != manifest['runtime']) else {}
+    runtime.identity = {**runtime.identity, 'calibration_sha256': manifest['identity_sha256'], 'calibration_manifest_sha256': digest(root / 'calibration.json'), 'settings': settings, 'method': runtime.module.contract(), **extra}
     # Expose the actual memory binding to callers, while capture_source keeps a
     # separate clean binding for calibration only.
     runtime.binding = runtime.backend_factory().query_forward.__self__

@@ -4,10 +4,11 @@ The backend owns source framing, old-memory reads, writing, and query label
 alignment. A model binding must implement both callbacks and consume the
 supplied zero-base unigram read at its explicitly selected fusion point.
 No fusion architecture, distributed collective schedule or model is guessed.
-Runtime lanes are executed serially; the scheduler still owns update boundaries.
+Runtime lanes execute in right-padded [B,T] waves with distinct per-lane owners;
+the scheduler still owns update boundaries.
 """
 from __future__ import annotations
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 import hashlib
@@ -18,13 +19,15 @@ from torch import Tensor
 from torch.nn import functional as F
 from .adjoint import MultiTensorAdjointBridge
 from .native_bridge import NativeReadBatch, NativeSourceEncoder, NativeSourceObservation
-from .online import OnlineMemory, OnlinePolicy
+from .native_capture import NativeBaseObservation
+from .online import OnlineMemory, OnlinePolicy, OnlineReadView
 from .priors import SparsePriorMapping
 from .array_priors import ArrayPriorMapping
 from .schedule import QueryResult, _tokens
+from .state import ActiveRowBank
 from .writer import TwoBankWriter
 from .source_observer import SourceObservation, SourceObserver
-from .expert_code import ExpertCodeIndex, FrozenRouterCodeProvider, validate_codes
+from .expert_code import ExpertBankIndex, ExpertCodeIndex, FrozenRouterCodeProvider, validate_codes
 from .write_diagnostics import WriteDiagnostics
 
 @dataclass(frozen=True)
@@ -56,13 +59,13 @@ class SourceFraming:
 
 @dataclass(frozen=True)
 class NativeForwardFrame:
-    """All tensors are batch-major, one unpadded lane.
+    """All tensors are batch-major, one or more right-padded lanes.
 
-    attention_mask is token validity (True=present), including templates; the
-    callback must translate it to its model's causal/blocked-mask convention.
-    address_mask
-    controls native/unigram memory reads: templates are excluded. labels are
-    already shifted once, or None for a source call that stops before the head.
+    attention_mask is token validity (True=present, False=right-pad), including
+    templates; the callback must translate it to its model's causal/blocked-mask
+    convention. address_mask controls native/unigram memory reads: templates and
+    right-padding are excluded. labels are already shifted once, or None for a
+    source call that stops before the head.
     The native model binding must not perform another shift or loss reduction.
     """
     input_ids: Tensor
@@ -75,6 +78,79 @@ class NativeForwardFrame:
     question_kind: str | None = None
     routing_observer: Callable | None = None
     inference_only: bool = False
+    owner_ids: tuple[int, ...] | None = None
+
+    @property
+    def lane_owners(self) -> tuple[int, ...]:
+        if self.owner_ids is None:
+            if isinstance(self.input_ids, Tensor) and self.input_ids.ndim == 2 and self.input_ids.shape[0] != 1:
+                raise ValueError('multi-lane frames require explicit owner_ids')
+            if type(self.owner_id) is not int or self.owner_id < 0:
+                raise ValueError('owner_id must be a nonnegative integer')
+            return (self.owner_id,)
+        owners = tuple(self.owner_ids)
+        if (not owners or any(type(value) is not int or value < 0 for value in owners)
+                or (isinstance(self.input_ids, Tensor) and self.input_ids.ndim == 2 and len(owners) != self.input_ids.shape[0])
+                or owners[0] != self.owner_id):
+            raise ValueError('frame owner_ids must list one nonnegative int per lane starting with owner_id')
+        return owners
+
+
+def merge_read_views(entries: Sequence[tuple[int, OnlineReadView]]) -> OnlineReadView:
+    """Combine distinct owners' read views while preserving each lane's autograd leaves."""
+    if not entries:
+        raise ValueError('merge_read_views requires at least one lane view')
+    if len(entries) == 1:
+        return entries[0][1]
+    owners = [owner for owner, _ in entries]
+    if any(type(owner) is not int or owner < 0 for owner in owners) or len(set(owners)) != len(owners):
+        raise ValueError('merged read views require distinct nonnegative owner IDs')
+    ordered = sorted(entries, key=lambda pair: pair[0])
+    merged_banks, merged_masks = {}, {}
+    for name in ('native', 'unigram'):
+        banks = [getattr(view, name + '_rows') for _, view in ordered]
+        masks = [getattr(view, name + '_masks') for _, view in ordered]
+        for (owner, _), bank in zip(ordered, banks):
+            if len(bank) and bool((bank.owner_ids != owner).any()):
+                raise ValueError('read view contains rows belonging to another owner')
+        merged_banks[name] = ActiveRowBank(
+            torch.cat([bank.owner_ids for bank in banks], dim=0),
+            torch.cat([bank.row_ids for bank in banks], dim=0),
+            torch.cat([bank.delta for bank in banks], dim=0),
+            torch.cat([bank.counts for bank in banks], dim=0),
+            torch.cat([bank.base_rows for bank in banks], dim=0),
+        )
+        merged_masks[name] = torch.cat(masks, dim=0)
+    return OnlineReadView(merged_banks['native'], merged_banks['unigram'], merged_masks['native'], merged_masks['unigram'])
+
+
+def merge_expert_indices(entries: Sequence[tuple[int, ExpertCodeIndex]]) -> ExpertCodeIndex | None:
+    """Combine distinct owners' frozen expert indices in the same sorted owner order."""
+    if not entries:
+        return None
+    if len(entries) == 1:
+        return entries[0][1]
+    owners = [owner for owner, _ in entries]
+    if any(type(owner) is not int or owner < 0 for owner in owners) or len(set(owners)) != len(owners):
+        raise ValueError('merged expert indices require distinct nonnegative owner IDs')
+    ordered = sorted(entries, key=lambda pair: pair[0])
+    first = ordered[0][1]
+    for owner, index in ordered:
+        if index.config != first.config or index.provider_identity_sha256 != first.provider_identity_sha256:
+            raise ValueError('merged expert indices disagree on configuration or provider identity')
+        for name in ('native', 'unigram'):
+            bank = getattr(index, name)
+            if len(bank.owner_ids) and bool((bank.owner_ids != owner).any()):
+                raise ValueError('expert index contains rows belonging to another owner')
+    merged = {}
+    for name in ('native', 'unigram'):
+        banks = [getattr(index, name) for _, index in ordered]
+        merged[name] = ExpertBankIndex(
+            torch.cat([bank.owner_ids for bank in banks], dim=0),
+            torch.cat([bank.row_ids for bank in banks], dim=0),
+            torch.cat([bank.codes for bank in banks], dim=0),
+        )
+    return ExpertCodeIndex(first.config, merged['native'], merged['unigram'], first.provider_identity_sha256)
 
 @dataclass(frozen=True)
 class NativeTrajectoryState:
@@ -311,24 +387,97 @@ class NativeTrainingBackend:
         ids = frame.input_ids
         if self.read_scope is not None:
             return torch.zeros((*ids.shape, 2560), device=ids.device, dtype=torch.float32)
-        owners = torch.full_like(ids, frame.owner_id).flatten()
+        lane_owners = torch.tensor(frame.lane_owners, device=ids.device, dtype=torch.long)
+        owners = lane_owners[:, None].expand_as(ids).flatten()
         values = memory_or_view.read_unigram(owners, ids.flatten()).reshape(*ids.shape, 2560)
         return torch.where(frame.address_mask[..., None], values, torch.zeros_like(values))
+
+    def _encode_single_source(self, item):
+        state = self._state(item)
+        frame = self._source_frame(state, item.block.token_ids)
+        expert_codes = self._expert_codes(frame)
+        unigram = self._unigram_read(frame, state.memory)
+        scope = self.read_scope.bind(frame, state.memory.reader_view()) if self.read_scope is not None else nullcontext()
+        capture = self.source_observer.observe(frame) if self.source_observer is not None else nullcontext(None)
+        with scope, capture as auxiliary:
+            observation = self.encoder.encode(lambda: self.source_forward(frame, unigram), input_ids=frame.input_ids, valid_mask=frame.address_mask, write_mask=frame.write_mask, owner_ids=torch.tensor([state.owner_id], device=self.device), bank=state.memory.native.rows, masks=state.memory.native.masks, base_only=self.policy.readout == 'mean_slot')
+        return EncodedSource(state, item.block.token_ids, frame, observation, None if auxiliary is None else auxiliary.result, expert_codes)
 
     def source_batch(self, inputs):
         if torch.is_grad_enabled():
             raise RuntimeError('source_batch must run under no_grad')
+        if not inputs:
+            return ()
+        if len(inputs) == 1:
+            return (self._encode_single_source(inputs[0]),)
+        states = [self._state(item) for item in inputs]
+        frames = [self._source_frame(state, item.block.token_ids) for state, item in zip(states, inputs)]
+        owners = tuple(state.owner_id for state in states)
+        if len(set(owners)) != len(owners):
+            raise ValueError('a batched source wave requires distinct trajectory owners per lane')
+        lengths = [int(frame.input_ids.shape[1]) for frame in frames]
+        max_len = max(lengths)
+        batch = len(frames)
+        ids = torch.zeros((batch, max_len), dtype=torch.long, device=self.device)
+        attention = torch.zeros((batch, max_len), dtype=torch.bool, device=self.device)
+        address = torch.zeros_like(attention)
+        writes = torch.zeros_like(attention)
+        features = torch.zeros_like(attention)
+        for lane, (frame, length) in enumerate(zip(frames, lengths)):
+            ids[lane, :length] = frame.input_ids[0]
+            attention[lane, :length] = True
+            address[lane, :length] = frame.address_mask[0]
+            writes[lane, :length] = frame.write_mask[0]
+            features[lane, :length] = frame.feature_mask[0]
+        batch_frame = NativeForwardFrame(ids, attention, address, None, writes, features, owners[0], owner_ids=owners)
+        merged_view = merge_read_views([(state.owner_id, state.memory.reader_view()) for state in states])
+        expert_codes = self._expert_codes(batch_frame)
+        unigram = self._unigram_read(batch_frame, merged_view)
+        scope = self.read_scope.bind(batch_frame, merged_view) if self.read_scope is not None else nullcontext()
+        capture = self.source_observer.observe(batch_frame) if self.source_observer is not None else nullcontext(None)
+        owner_tensor = torch.tensor(owners, dtype=torch.long, device=self.device)
+        with scope, capture as auxiliary:
+            batch_obs = self.encoder.encode(
+                lambda: self.source_forward(batch_frame, unigram),
+                input_ids=batch_frame.input_ids,
+                valid_mask=batch_frame.address_mask,
+                write_mask=batch_frame.write_mask,
+                owner_ids=owner_tensor,
+                bank=merged_view.native_rows,
+                masks=merged_view.native_masks,
+                base_only=self.policy.readout == 'mean_slot',
+            )
+        batch_aux = None if auxiliary is None else auxiliary.result
         outputs = []
-        for item in inputs:
-            state = self._state(item)
-            frame = self._source_frame(state, item.block.token_ids)
-            expert_codes = self._expert_codes(frame)
-            unigram = self._unigram_read(frame, state.memory)
-            scope = self.read_scope.bind(frame, state.memory.reader_view()) if self.read_scope is not None else nullcontext()
-            capture = self.source_observer.observe(frame) if self.source_observer is not None else nullcontext(None)
-            with scope, capture as auxiliary:
-                observation = self.encoder.encode(lambda: self.source_forward(frame, unigram), input_ids=frame.input_ids, valid_mask=frame.address_mask, write_mask=frame.write_mask, owner_ids=torch.tensor([state.owner_id], device=self.device), bank=state.memory.native.rows, masks=state.memory.native.masks, base_only=self.policy.readout == 'mean_slot')
-            outputs.append(EncodedSource(state, item.block.token_ids, frame, observation, None if auxiliary is None else auxiliary.result, expert_codes))
+        local_zero = torch.zeros(1, dtype=torch.long, device=self.device)
+        for lane, (item, state, frame, length) in enumerate(zip(inputs, states, frames, lengths)):
+            owner_one = torch.tensor([state.owner_id], dtype=torch.long, device=self.device)
+            base = NativeBaseObservation(
+                base_rows=batch_obs.base.base_rows[lane:lane + 1, :length].contiguous(),
+                native_ids=batch_obs.base.native_ids[lane:lane + 1, :length].contiguous(),
+                physical_rows=batch_obs.base.physical_rows[lane:lane + 1, :length].contiguous(),
+                owner_ids=local_zero.clone(),
+                valid_mask=batch_obs.base.valid_mask[lane:lane + 1, :length].contiguous(),
+                write_mask=batch_obs.base.write_mask[lane:lane + 1, :length].contiguous(),
+                native_dtype=batch_obs.base.native_dtype,
+                lookup_backend=batch_obs.base.lookup_backend,
+                mode=batch_obs.base.mode,
+            )
+            observation = NativeSourceObservation(
+                hidden=batch_obs.hidden[lane:lane + 1, :length].contiguous(),
+                base=base,
+                input_ids=frame.input_ids.detach().clone(),
+                owner_ids=owner_one,
+                local_owner_ids=local_zero.clone(),
+            )
+            lane_aux = None
+            if batch_aux is not None:
+                lane_aux = SourceObservation(
+                    summed_attention=batch_aux.summed_attention[lane:lane + 1, :length, :length].contiguous(),
+                    successor=self.source_observer.successor_lookup(frame),
+                )
+            lane_codes = None if expert_codes is None else expert_codes[lane:lane + 1, :length].contiguous()
+            outputs.append(EncodedSource(state, item.block.token_ids, frame, observation, lane_aux, lane_codes))
         return tuple(outputs)
 
     def write_batch(self, inputs, encoded):
@@ -368,37 +517,109 @@ class NativeTrainingBackend:
             outputs.append(NativeTrajectoryState(state.owner_name, state.owner_id, memory, history, self._binding, expert_index))
         return tuple(outputs)
 
+    def _query_single(self, item):
+        state = self._state(item)
+        ids, labels = item.block.pre_shifted()
+        if not ids:
+            return QueryResult(0.0, 0)
+        ids = torch.tensor([ids], device=self.device, dtype=torch.long)
+        labels = torch.tensor([labels], device=self.device, dtype=torch.long)
+        valid = torch.ones_like(ids, dtype=torch.bool)
+        observer = None
+        frame = NativeForwardFrame(ids, valid, valid, labels, torch.zeros_like(valid), torch.zeros_like(valid), state.owner_id, question_kind=item.block.question_kind, routing_observer=observer, inference_only=self.inference_only)
+        expert_codes = self._expert_codes(frame)
+        payload = self.bridge.prepare_query(state.memory.reader_payload()).reader_payload if self.bridge is not None else None
+        view = state.memory.reader_view(payload)
+        query_requires_grad = torch.is_grad_enabled() and any(
+            len(rows) > 0 and (rows.delta.requires_grad or masks.requires_grad)
+            for rows, masks in ((view.native_rows, view.native_masks),
+                                (view.unigram_rows, view.unigram_masks)))
+        self.topology.validate_query_graph(query_requires_grad)
+        owners = torch.tensor([state.owner_id], device=self.device)
+        binding = NativeReadBatch.base_only(owners)
+        unigram = self._unigram_read(frame, view)
+        scope = self.read_scope.bind(frame, view, expert_index=state.expert_index, expert_codes=expert_codes, native_state_cap=self.policy.state_caps.native) if self.read_scope is not None else nullcontext()
+        with scope, observer if observer is not None else nullcontext():
+            losses, _ = self.adapter.run_native(lambda: self.query_forward(frame, unigram), input_ids=ids, valid_mask=valid, owner_ids=binding.local_owner_ids, mode=binding.adapter_mode, state=binding.state)
+        if not isinstance(losses, Tensor) or losses.shape != labels.shape or losses.device != labels.device or (not losses.is_floating_point()) or (not bool(torch.isfinite(losses).all())):
+            raise ValueError('native query must return finite unreduced [1,T] token losses')
+        loss = losses.masked_select(labels != -100).sum()
+        return QueryResult(loss, int(labels.ne(-100).sum()))
+
     def query_batch(self, inputs):
         if not torch.is_grad_enabled() and (not self.inference_only):
             raise RuntimeError('query_batch must preserve the reader graph')
-        outputs = []
-        for item in inputs:
+        if not inputs:
+            return ()
+        if len(inputs) == 1:
+            return (self._query_single(inputs[0]),)
+        results = [None] * len(inputs)
+        active = []
+        for index, item in enumerate(inputs):
             state = self._state(item)
             ids, labels = item.block.pre_shifted()
             if not ids:
-                outputs.append(QueryResult(0.0, 0))
-                continue
-            ids = torch.tensor([ids], device=self.device, dtype=torch.long)
-            labels = torch.tensor([labels], device=self.device, dtype=torch.long)
-            valid = torch.ones_like(ids, dtype=torch.bool)
-            observer = None
-            frame = NativeForwardFrame(ids, valid, valid, labels, torch.zeros_like(valid), torch.zeros_like(valid), state.owner_id, question_kind=item.block.question_kind, routing_observer=observer, inference_only=self.inference_only)
-            expert_codes = self._expert_codes(frame)
+                results[index] = QueryResult(0.0, 0)
+            else:
+                active.append((index, item, state, ids, labels))
+        if not active:
+            return tuple(results)
+        if len(active) == 1:
+            only_index, only_item, _, _, _ = active[0]
+            results[only_index] = self._query_single(only_item)
+            return tuple(results)
+        owners = tuple(entry[2].owner_id for entry in active)
+        if len(set(owners)) != len(owners):
+            raise ValueError('a batched query wave requires distinct trajectory owners per lane')
+        lengths = [len(entry[3]) for entry in active]
+        max_len = max(lengths)
+        batch = len(active)
+        ids = torch.zeros((batch, max_len), device=self.device, dtype=torch.long)
+        labels = torch.full((batch, max_len), -100, device=self.device, dtype=torch.long)
+        valid = torch.zeros((batch, max_len), device=self.device, dtype=torch.bool)
+        kinds, views, expert_entries = [], [], []
+        for lane, (_, item, state, lane_ids, lane_labels) in enumerate(active):
+            length = len(lane_ids)
+            ids[lane, :length] = torch.tensor(lane_ids, device=self.device, dtype=torch.long)
+            labels[lane, :length] = torch.tensor(lane_labels, device=self.device, dtype=torch.long)
+            valid[lane, :length] = True
+            kinds.append(item.block.question_kind)
             payload = self.bridge.prepare_query(state.memory.reader_payload()).reader_payload if self.bridge is not None else None
-            view = state.memory.reader_view(payload)
-            query_requires_grad = torch.is_grad_enabled() and any(
-                len(rows) > 0 and (rows.delta.requires_grad or masks.requires_grad)
-                for rows, masks in ((view.native_rows, view.native_masks),
-                                    (view.unigram_rows, view.unigram_masks)))
-            self.topology.validate_query_graph(query_requires_grad)
-            owners = torch.tensor([state.owner_id], device=self.device)
-            binding = NativeReadBatch.base_only(owners)
-            unigram = self._unigram_read(frame, view)
-            scope = self.read_scope.bind(frame, view, expert_index=state.expert_index, expert_codes=expert_codes, native_state_cap=self.policy.state_caps.native) if self.read_scope is not None else nullcontext()
-            with scope, observer if observer is not None else nullcontext():
-                losses, _ = self.adapter.run_native(lambda: self.query_forward(frame, unigram), input_ids=ids, valid_mask=valid, owner_ids=binding.local_owner_ids, mode=binding.adapter_mode, state=binding.state)
-            if not isinstance(losses, Tensor) or losses.shape != labels.shape or losses.device != labels.device or (not losses.is_floating_point()) or (not bool(torch.isfinite(losses).all())):
-                raise ValueError('native query must return finite unreduced [1,T] token losses')
-            loss = losses.masked_select(labels != -100).sum()
-            outputs.append(QueryResult(loss, int(labels.ne(-100).sum())))
-        return tuple(outputs)
+            views.append((state.owner_id, state.memory.reader_view(payload)))
+            if state.expert_index is not None:
+                expert_entries.append((state.owner_id, state.expert_index))
+        kind = kinds[0] if len(set(kinds)) == 1 else None
+        zeros_mask = torch.zeros_like(valid)
+        frame = NativeForwardFrame(
+            ids, valid, valid, labels, zeros_mask, zeros_mask,
+            owners[0], question_kind=kind, routing_observer=None,
+            inference_only=self.inference_only, owner_ids=owners,
+        )
+        expert_codes = self._expert_codes(frame)
+        merged_view = merge_read_views(views)
+        merged_expert = merge_expert_indices(expert_entries) if expert_entries else None
+        query_requires_grad = torch.is_grad_enabled() and any(
+            len(rows) > 0 and (rows.delta.requires_grad or masks.requires_grad)
+            for rows, masks in ((merged_view.native_rows, merged_view.native_masks),
+                                (merged_view.unigram_rows, merged_view.unigram_masks)))
+        self.topology.validate_query_graph(query_requires_grad)
+        owner_tensor = torch.tensor(owners, device=self.device, dtype=torch.long)
+        binding = NativeReadBatch.base_only(owner_tensor)
+        unigram = self._unigram_read(frame, merged_view)
+        scope = self.read_scope.bind(
+            frame, merged_view, expert_index=merged_expert, expert_codes=expert_codes,
+            native_state_cap=self.policy.state_caps.native,
+        ) if self.read_scope is not None else nullcontext()
+        with scope:
+            losses, _ = self.adapter.run_native(
+                lambda: self.query_forward(frame, unigram),
+                input_ids=ids, valid_mask=valid, owner_ids=binding.local_owner_ids,
+                mode=binding.adapter_mode, state=binding.state,
+            )
+        if (not isinstance(losses, Tensor) or losses.shape != labels.shape or losses.device != labels.device
+                or (not losses.is_floating_point()) or (not bool(torch.isfinite(losses).all()))):
+            raise ValueError('native query must return finite unreduced [B,T] token losses')
+        for lane, (index, _, _, _, _) in enumerate(active):
+            lane_mask = labels[lane] != -100
+            results[index] = QueryResult(losses[lane].masked_select(lane_mask).sum(), int(lane_mask.sum()))
+        return tuple(results)

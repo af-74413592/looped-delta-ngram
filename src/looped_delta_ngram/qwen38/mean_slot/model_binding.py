@@ -89,12 +89,13 @@ class Qwen38ModelBinding:
     The fusion's trainable parameters stay outside the frozen model and should
     be optimized/checkpointed independently.
 
-    Only the backend's single, unpadded, unpacked lane is accepted. Each call
-    starts positions at zero and supplies a boolean [1,1,T,T] causal mask, with
-    True meaning blocked. No inference/KV state or packed parameters are passed.
+    Unpacked [B,T] lanes with contiguous real prefixes and optional right padding
+    are accepted. Each lane starts positions at zero and supplies a boolean
+    [B,1,T,T] causal mask, with True meaning blocked. No inference/KV state or
+    packed parameters are passed.
     Source calls run without gradients and let the encoder's pre-head stop
     exception escape unchanged, so the fusion scope always performs cleanup.
-    Query calls retain autograd and return native floating [1,T] token losses.
+    Query calls retain autograd and return native floating [B,T] token losses.
     """
 
     def __init__(self, model: nn.Module, fusion_scope) -> None:
@@ -135,14 +136,19 @@ class Qwen38ModelBinding:
         if not isinstance(frame, NativeForwardFrame):
             raise TypeError('model callbacks require a NativeForwardFrame')
         ids = frame.input_ids
-        if not isinstance(ids, Tensor) or ids.layout != torch.strided or ids.dtype != torch.long or (ids.ndim != 2) or (ids.shape[0] != 1) or (ids.shape[1] < 1) or bool((ids < 0).any()):
-            raise ValueError('input_ids must be nonnegative int64 [1,T] with T > 0')
+        if not isinstance(ids, Tensor) or ids.layout != torch.strided or ids.dtype != torch.long or (ids.ndim != 2) or (ids.shape[0] < 1) or (ids.shape[1] < 1) or bool((ids < 0).any()):
+            raise ValueError('input_ids must be nonnegative int64 [B,T] with B, T > 0')
         for name in ('attention_mask', 'address_mask', 'write_mask', 'feature_mask'):
             value = getattr(frame, name)
             if not isinstance(value, Tensor) or value.layout != torch.strided or value.dtype != torch.bool or (value.shape != ids.shape) or (value.device != ids.device):
-                raise ValueError(f'{name} must be boolean [1,T] on the input device')
-        if not bool(frame.attention_mask.all()):
-            raise ValueError('only an unpadded lane is supported')
+                raise ValueError(f'{name} must be boolean [B,T] on the input device')
+        batch, t = ids.shape
+        lengths = frame.attention_mask.long().sum(dim=1)
+        expected_attention = torch.arange(t, device=ids.device)[None, :] < lengths[:, None]
+        if bool((lengths < 1).any()) or int(lengths.max().item()) != t or not torch.equal(frame.attention_mask, expected_attention):
+            raise ValueError('only unpadded prefixes with optional right padding are supported')
+        if bool((frame.address_mask & ~frame.attention_mask).any()):
+            raise ValueError('address_mask cannot include right-padded positions')
         if bool(((frame.write_mask | frame.feature_mask) & ~frame.address_mask).any()):
             raise ValueError('write/feature masks must be subsets of address_mask')
         for name in ('packed_seq_params', 'inference_context', 'inference_params'):
@@ -151,12 +157,13 @@ class Qwen38ModelBinding:
         labels = frame.labels
         if query:
             if not isinstance(labels, Tensor) or labels.layout != torch.strided or labels.dtype != torch.long or (labels.shape != ids.shape) or (labels.device != ids.device) or bool(((labels < 0) & (labels != -100)).any()):
-                raise ValueError('query labels must be already-shifted int64 [1,T], with -100 ignored')
+                raise ValueError('query labels must be already-shifted int64 [B,T], with -100 ignored')
+            if bool((labels[~frame.attention_mask] != -100).any()):
+                raise ValueError('padded query positions must ignore labels with -100')
         elif labels is not None:
             raise ValueError('source frames must have labels=None')
-        t = ids.shape[1]
-        positions = torch.arange(t, device=ids.device, dtype=torch.long).unsqueeze(0)
-        blocked = torch.ones((t, t), device=ids.device, dtype=torch.bool).triu(1)[None, None]
+        positions = torch.arange(t, device=ids.device, dtype=torch.long).unsqueeze(0).expand(batch, t).contiguous()
+        blocked = torch.ones((t, t), device=ids.device, dtype=torch.bool).triu(1)[None, None].expand(batch, 1, t, t).contiguous()
         return {'input_ids': ids, 'position_ids': positions, 'attention_mask': blocked, 'labels': labels}
 
     def source_forward(self, frame: NativeForwardFrame, unigram: Tensor):
@@ -170,7 +177,7 @@ class Qwen38ModelBinding:
         inputs = self._inputs(frame, query=True)
         output = self.fusion_scope.run(lambda: self.model(**inputs), unigram=unigram, valid_mask=frame.address_mask)
         if not isinstance(output, Tensor) or output.layout != torch.strided or output.shape != frame.labels.shape or (not output.is_floating_point()) or (output.device != frame.labels.device):
-            raise ValueError('native model must return unreduced floating [1,T] CE')
+            raise ValueError('native model must return unreduced floating [B,T] CE')
         scored = frame.labels.ne(-100)
         if not bool(torch.isfinite(output.detach()[scored]).all()):
             raise ValueError('native CE contains nonfinite scored-token losses')
@@ -186,9 +193,9 @@ class Qwen38ModelBinding:
         output = self.fusion_scope.run(lambda: self.model(**inputs), unigram=unigram, valid_mask=frame.address_mask)
         if not isinstance(output, Tensor) or output.layout != torch.strided or output.ndim != 3 or not output.is_floating_point() or output.device != frame.input_ids.device:
             raise ValueError('native inference must return dense floating logits')
-        length = frame.input_ids.shape[1]
-        if output.shape[:2] == (length, 1) and length != 1:
+        batch, length = frame.input_ids.shape
+        if output.shape[:2] == (length, batch) and length != batch:
             output = output.transpose(0, 1)
-        if output.shape[:2] != (1, length) or output.shape[2] < 1 or not bool(torch.isfinite(output).all()):
-            raise ValueError('native inference logits must be finite [1,T,V]')
+        if output.shape[:2] != (batch, length) or output.shape[2] < 1 or not bool(torch.isfinite(output).all()):
+            raise ValueError('native inference logits must be finite [B,T,V]')
         return output

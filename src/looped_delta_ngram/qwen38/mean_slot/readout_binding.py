@@ -32,10 +32,21 @@ class ExpertReadEvent:
     outcome: str
 _expert_trace = ContextVar('qwen38_expert_trace', default=None)
 
+def _frame_lane_owners(frame) -> tuple[int, ...]:
+    lane_owners = getattr(frame, 'lane_owners', None)
+    if lane_owners is not None:
+        return lane_owners
+    owners = getattr(frame, 'owner_ids', None)
+    if owners is not None:
+        return tuple(owners)
+    return (frame.owner_id,)
+
+
 def _emit_expert_reads(observer, frame, bank_name, heads, token_indices, receivers, selected=None):
     """Stream scalar identities in bounded transfers without retaining a device tensor or a graph."""
     phase = 'query' if frame.labels is not None or getattr(frame, 'inference_only', False) is True else 'source'
     ids = frame.input_ids
+    lane_owners = _frame_lane_owners(frame)
     for start in range(0, len(receivers), 4096):
         stop = min(start + 4096, len(receivers))
         addresses = torch.arange(start, stop, device=ids.device)
@@ -47,7 +58,7 @@ def _emit_expert_reads(observer, frame, bank_name, heads, token_indices, receive
             batch, position = divmod(token, ids.shape[1])
             selected_row = row if row >= 0 else None
             outcome = 'miss' if selected_row is None else 'exact' if row == receiver else 'borrowed'
-            observer(ExpertReadEvent(phase, bank_name, frame.owner_id, batch, position, token_id, head if bank_name == 'native' else None, receiver, selected_row, outcome))
+            observer(ExpertReadEvent(phase, bank_name, lane_owners[batch], batch, position, token_id, head if bank_name == 'native' else None, receiver, selected_row, outcome))
 
 class ScopedMeanSlotReadout(ScopedUnigramFusion):
     """Read a single masked value per physical address on source and query forwards."""
@@ -115,7 +126,9 @@ class ScopedMeanSlotReadout(ScopedUnigramFusion):
             raise ValueError('read mask differs from the bound source/query frame')
         if unigram.shape != (*ids.shape, 2560) or unigram.device != ids.device:
             raise ValueError('unigram placeholder and native frame differ')
+        lane_owners = torch.tensor(_frame_lane_owners(frame), dtype=torch.long, device=ids.device)
         token_indices = valid_mask.flatten().nonzero().flatten()
+        token_lanes = torch.div(token_indices, ids.shape[1], rounding_mode='floor')
         token_codes = None if expert_codes is None else take_code_rows(expert_codes.flatten(0, 1), token_indices, dtype=expert_codes.dtype)
         trace = None if expert_index is None else _expert_trace.get()
         observer = trace[1] if trace is not None and trace[0] is self else None
@@ -131,7 +144,7 @@ class ScopedMeanSlotReadout(ScopedUnigramFusion):
                 _emit_expert_reads(observer, frame, bank_name, heads, token_indices, receivers)
                 return dense.reshape(*ids.shape, heads * bank.width)
             rows = receivers
-            owners = torch.full_like(rows, frame.owner_id)
+            owners = lane_owners[token_lanes][:, None].expand(-1, heads).reshape(-1)
             if expert_index is not None:
                 eligible = None
                 if expert_index.config.only_after_exact_hit:

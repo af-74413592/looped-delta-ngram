@@ -124,7 +124,9 @@ class NativeModel(nn.Module):
         self.phase = 'logits'
 
     def forward(self, input_ids, position_ids, attention_mask, labels):
-        assert input_ids.shape[0] == 1 and torch.equal(position_ids, torch.arange(input_ids.shape[1])[None])
+        batch, length = input_ids.shape
+        expected_positions = torch.arange(length, device=input_ids.device, dtype=torch.long).unsqueeze(0).expand(batch, length)
+        assert batch >= 1 and torch.equal(position_ids, expected_positions)
         self.statistics[self.phase] += 1
         hidden = self.embedding.word_embeddings(input_ids).repeat(1, 1, 4).transpose(0, 1)
         hidden = hidden + self.decoder.layers[1].ple(hidden, input_ids)
@@ -139,13 +141,17 @@ class NativeModel(nn.Module):
         if labels is not None:
             return F.cross_entropy(logits.flatten(0, 1), labels.flatten(), ignore_index=-100,
                                    reduction='none').reshape_as(labels)
-        marker = int(input_ids[0, 0])
-        if marker in (8, 9, 10, 11):
-            stop = {8: 2, 9: 5, 10: 9, 11: None}[marker]
-            step = input_ids.shape[1] - 1
-            chosen = 0 if step == stop else 1 + (marker + step) % 4
-            bias = torch.zeros_like(logits)
-            bias[:, -1, chosen] = 100.
+        bias = None
+        for lane in range(batch):
+            marker = int(input_ids[lane, 0])
+            if marker in (8, 9, 10, 11):
+                stop = {8: 2, 9: 5, 10: 9, 11: None}[marker]
+                if bias is None:
+                    bias = torch.zeros_like(logits)
+                for step in range(length):
+                    chosen = 0 if step == stop else 1 + (marker + step) % 4
+                    bias[lane, step, chosen] = 100.
+        if bias is not None:
             logits = logits + bias
         return logits
 
@@ -220,16 +226,17 @@ class ReadScope(ScopedUnigramFusion):
     def run(self, model_call, *, unigram, valid_mask):
         frame, view, expert, codes = self.bound
         ids = frame.input_ids
+        lane_owners = torch.tensor(frame.lane_owners, dtype=torch.long, device=ids.device)
         def read(name, row_ids):
             rows, masks = getattr(view, name + '_rows'), getattr(view, name + '_masks')
             shape, flat = row_ids.shape, row_ids.flatten()
-            owners = torch.full_like(flat, frame.owner_id)
+            heads = 1 if row_ids.ndim == 2 else row_ids.shape[2]
+            owners = lane_owners[:, None, None].expand(ids.shape[0], ids.shape[1], heads).reshape(-1)
             if expert is not None:
-                heads = 16 if name == 'native' else 1
                 token_codes = codes[:, :, None].expand(-1, -1, heads, -1, -1).reshape(len(flat), *codes.shape[-2:])
                 flat, _ = select_expert_rows(expert, name, view, owners, flat, token_codes,
                     layout=self.adapter.layout if name == 'native' else None)
-            base = torch.zeros(len(flat), rows.width)
+            base = torch.zeros(len(flat), rows.width, device=ids.device)
             if not len(rows):
                 return base.reshape(*shape, rows.width)
             positions = rows._positions(rows._queries(owners, flat))
@@ -265,10 +272,12 @@ class ExpertProvider(FrozenRouterCodeProvider):
             inputs = self.binding._inputs(frame, query=False) if frame.labels is None else self.binding._inputs(
                 type(frame)(**{**frame.__dict__, 'labels': None}), query=False)
             self.adapter.run_native(lambda: model(**inputs), input_ids=frame.input_ids,
-                valid_mask=frame.attention_mask, owner_ids=torch.zeros(1, dtype=torch.long), mode='evidence', state=None)
+                valid_mask=frame.attention_mask,
+                owner_ids=torch.zeros(frame.input_ids.shape[0], dtype=torch.long, device=frame.input_ids.device),
+                mode='evidence', state=None)
         finally:
             model.phase = previous
-        return torch.tensor([0, 1], dtype=torch.int64).expand(*frame.input_ids.shape, 2, 2).clone()
+        return torch.tensor([0, 1], dtype=torch.int64, device=frame.input_ids.device).expand(*frame.input_ids.shape, 2, 2).clone()
 
 
 class Backend(NativeTrainingBackend):

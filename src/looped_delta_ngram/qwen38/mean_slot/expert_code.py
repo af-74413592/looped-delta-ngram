@@ -387,7 +387,11 @@ class FrozenRouterCodeProvider:
                     except _StopBeforeVocabularyHead:
                         return None
                     raise RuntimeError('clean expert forward did not reach the vocabulary head')
-                self.adapter.run_native(clean_call, input_ids=frame.input_ids, valid_mask=frame.address_mask, owner_ids=torch.tensor([frame.owner_id], dtype=torch.int64, device=frame.input_ids.device), mode='evidence', state=None)
+                lane_owners = getattr(frame, 'lane_owners', None)
+                if lane_owners is None:
+                    raw_owners = getattr(frame, 'owner_ids', None)
+                    lane_owners = tuple(raw_owners) if raw_owners is not None else (frame.owner_id,)
+                self.adapter.run_native(clean_call, input_ids=frame.input_ids, valid_mask=frame.address_mask, owner_ids=torch.tensor(lane_owners, dtype=torch.int64, device=frame.input_ids.device), mode='evidence', state=None)
             if len(seen) != self.config.layers:
                 raise ValueError('clean expert forward missed an explicitly bound router-logit site')
             result = torch.stack([seen[i] for i in range(self.config.layers)], -2)

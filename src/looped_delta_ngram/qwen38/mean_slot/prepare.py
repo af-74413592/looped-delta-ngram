@@ -188,15 +188,17 @@ def verify_collective_alignment(datasets, recipe, planned_endpoint_updates):
             "signature_sha256": digest.hexdigest(), "updates_by_kind": dict(kinds)}
 
 
-def bucket_training_records(records, families, *, seed=17, window=128):
+def bucket_training_records(records, families, *, seed=17, window=128, qa_trajectories_per_update=1):
     """Group equal K, discard only incomplete buckets, then minimize prefix deficits.
 
-    Integer four-question groups cannot have arbitrary exact real-valued family
+    Integer synchronous groups cannot have arbitrary exact real-valued family
     proportions at every prefix. Each choice minimizes the squared discrepancy
     from the original course; the receipt exposes measured prefix error, never
     claims impossible exact proportions. Hash ordering supplies deterministic
     randomness within each composition stratum and each reporting window.
     """
+    _positive("qa_trajectories_per_update", qa_trajectories_per_update)
+    group_size = 4 * qa_trajectories_per_update
     buckets = defaultdict(list)
     for record in records:
         if not record.source_blocks:
@@ -207,11 +209,11 @@ def bucket_training_records(records, families, *, seed=17, window=128):
     queues, discarded, group_total = defaultdict(list), {}, 0
     for size, values in sorted(buckets.items()):
         values.sort(key=lambda item: (canonical([seed, "bucket", size, item.id]), item.id))
-        tail = len(values) % 4
+        tail = len(values) % group_size
         discarded[str(size)] = {"input_questions": len(values), "dropped": tail,
             "dropped_ids": [item.id for item in values[len(values) - tail:]] if tail else []}
-        for start in range(0, len(values) - tail, 4):
-            group = tuple(values[start:start + 4])
+        for start in range(0, len(values) - tail, group_size):
+            group = tuple(values[start:start + group_size])
             vector = tuple(sum(families[item.id] == family for item in group) for family in names)
             queues[vector].append(group)
             group_total += 1
@@ -224,7 +226,7 @@ def bucket_training_records(records, families, *, seed=17, window=128):
     total = len(records)
     for index in range(group_total):
         def priority(vector):
-            errors = [(count[j] + vector[j]) * total - (index + 1) * 4 * totals[name]
+            errors = [(count[j] + vector[j]) * total - (index + 1) * group_size * totals[name]
                       for j, name in enumerate(names)]
             return (sum(error * error for error in errors),
                 canonical([seed, "window", index // window, vector, [q.id for q in queues[vector][0]]]))
@@ -234,11 +236,11 @@ def bucket_training_records(records, families, *, seed=17, window=128):
             del queues[chosen]
         for j, name in enumerate(names):
             count[j] += chosen[j]
-            maximum[j] = max(maximum[j], abs(count[j] - (index + 1) * 4 * totals[name] / total))
+            maximum[j] = max(maximum[j], abs(count[j] - (index + 1) * group_size * totals[name] / total))
         if (index + 1) % window == 0 or index + 1 == group_total:
             windows.append({"qa_steps": index + 1, "cumulative_questions": dict(zip(names, count))})
     receipt = {"seed": seed, "window_steps": window, "original_questions": len(records),
-        "retained_questions": group_total * 4, "synchronous_qa_steps": group_total,
+        "retained_questions": group_total * group_size, "synchronous_qa_steps": group_total,
         "buckets": discarded, "original_family_counts": dict(totals),
         "retained_family_counts": dict(zip(names, count)),
         "maximum_absolute_prefix_deviation_questions": dict(zip(names, maximum)),
@@ -250,14 +252,15 @@ def bucket_training_records(records, families, *, seed=17, window=128):
 
 def planned_prefix_receipt(seats, families, original_counts, qa_updates):
     """Measure the exact original-proportion discrepancy through every planned QA prefix."""
+    group_size = len(seats[0]) if seats else 4
     counts = Counter()
     maximum = {name: 0. for name in original_counts}
     total = sum(original_counts.values())
     for index in range(qa_updates):
         counts.update(families[item.id] for item in seats[index % len(seats)])
         for name, original in original_counts.items():
-            maximum[name] = max(maximum[name], abs(counts[name] - (index + 1) * 4 * original / total))
-    return {"qa_steps": qa_updates, "question_exposures": 4 * qa_updates,
+            maximum[name] = max(maximum[name], abs(counts[name] - (index + 1) * group_size * original / total))
+    return {"qa_steps": qa_updates, "question_exposures": group_size * qa_updates,
         "family_exposures": dict(counts), "maximum_absolute_prefix_deviation_questions": maximum,
         "reference_proportions": "original frozen course before bucket-tail removal",
         "includes_all_cyclic_replays": True}
@@ -395,12 +398,15 @@ def prepare(config, out, tokenizer=None):
             qa.append(TokenizedQA(identifier, world["id"], source(world), tuple(encoded["prompt_ids"]),
                                   tuple(encoded["target_ids"]), question["kind"]))
             families[identifier] = _family(world)
-    seats, qa_receipt = bucket_training_records(qa, families)
+    qa_per_update = _positive("qa_trajectories_per_update", config.get("qa_trajectories_per_update", 1))
+    seats, qa_receipt = bucket_training_records(qa, families, qa_trajectories_per_update=qa_per_update)
     raw, raw_val, raw_receipt = _raw_records(bundle, tokenizer, groups)
     for document in raw_receipt["documents"]:
         groups[document["split"]].add(document["group_id"])
-    recipe = StreamRecipe(seed=17, order="fixed", exhaustion="cycle", raw_prefix_tokens=128, qa_trajectories_per_update=1)
-    datasets = [FrozenTokenizedData(tuple(group[rank] for group in seats),
+    recipe = StreamRecipe(seed=17, order="fixed", exhaustion="cycle", raw_prefix_tokens=128,
+                          qa_trajectories_per_update=qa_per_update)
+    datasets = [FrozenTokenizedData(
+        tuple(item for group in seats for item in group[rank * qa_per_update:(rank + 1) * qa_per_update]),
         tuple(TokenizedRaw(item["id"], tuple(item["token_ids"])) for item in raw[rank::4])) for rank in range(4)]
     alignment = verify_collective_alignment(datasets, recipe, endpoint)
     root = Path(out).resolve()
@@ -477,7 +483,8 @@ def prepare(config, out, tokenizer=None):
         "frozen_inputs": bundle["receipt"], "qa": qa_receipt, "raw": raw_receipt,
         "protected_groups": {split: sorted(values) for split, values in groups.items()},
         "isolation": {"train_val_dependency_overlap": 0, "train_test_dependency_overlap": 0, "val_test_dependency_overlap": 0},
-        "collective_alignment": alignment, "replay_by_rank": {"qa": replay(qa_updates, len(seats)),
+        "collective_alignment": alignment,
+        "replay_by_rank": {"qa": replay(qa_updates * qa_per_update, len(seats) * qa_per_update),
             "raw": replay(raw_updates, len(raw) // 4)},
         "files": {name: {"sha256": file_sha(root / name), "bytes": (root / name).stat().st_size} for name in files}}
     prepared["binding_sha256"] = canonical(prepared)
@@ -518,7 +525,10 @@ def load_prepared(out, rank):
     value = _read(root / ("rank_" + str(rank) + ".json.gz"))
     dataset = FrozenTokenizedData(tuple(TokenizedQA(**item) for item in value["qa"]),
                                  tuple(TokenizedRaw(**item) for item in value["raw"]))
-    recipe = StreamRecipe(seed=17, order="fixed", exhaustion="cycle", raw_prefix_tokens=128, qa_trajectories_per_update=1)
+    qa_per_update = _positive("qa_trajectories_per_update",
+                              prepared.get("recipe", {}).get("qa_trajectories_per_update", 1))
+    recipe = StreamRecipe(seed=17, order="fixed", exhaustion="cycle", raw_prefix_tokens=128,
+                          qa_trajectories_per_update=qa_per_update)
     if (dataset.sha256 != prepared["dataset_sha256_by_rank"][rank] or recipe.sha256 != prepared["recipe_sha256"]
             or recipe.state_dict() != prepared["recipe"]):
         raise ValueError("prepared owner dataset or recipe differs")

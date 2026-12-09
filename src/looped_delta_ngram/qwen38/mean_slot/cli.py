@@ -36,14 +36,19 @@ def parser():
         item.add_argument('--config')
         item.add_argument('--out', required=True)
         item.add_argument('--prepared')
+        if name in ('prepare', 'train'):
+            item.add_argument('--qa-trajectories-per-update', type=int)
         if name != 'prepare':
             item.add_argument('--calibration')
             item.add_argument('--max-length', type=int)
+        if name in ('train', 'evaluate', 'evaluate-drift'):
+            item.add_argument('--allow-calibration-reuse', action='store_true')
         if name == 'train':
             item.add_argument('--resume')
             item.add_argument('--stop-after-step', type=int)
             item.add_argument('--val-steps')
             item.add_argument('--val-every', type=int)
+            item.add_argument('--eval-batch-size', type=int)
         if name == 'calibrate':
             item.add_argument('--expert-dev')
         if name in ('evaluate', 'evaluate-drift'):
@@ -52,6 +57,7 @@ def parser():
             item.add_argument('--expert-fallback', action='store_true')
         if name == 'evaluate':
             item.add_argument('--split', choices=('val', 'test'), default='val')
+            item.add_argument('--eval-batch-size', type=int)
     return root
 
 
@@ -70,10 +76,12 @@ def main(argv=None):
         value = getattr(args, key, None)
         if value is not None:
             config[key] = str(Path(value).resolve())
-    for key in ('max_length', 'val_steps', 'val_every'):
+    for key in ('max_length', 'val_steps', 'val_every', 'qa_trajectories_per_update', 'eval_batch_size'):
         value = getattr(args, key, None)
         if value is not None:
             config[key] = value
+    if getattr(args, 'allow_calibration_reuse', False):
+        config['allow_calibration_reuse'] = True
     if args.command == 'prepare':
         from .prepare import prepare
         return prepare(config, args.out)
@@ -94,8 +102,10 @@ def main(argv=None):
                                              split=args.split if args.command == 'evaluate' else 'test')
         if args.command == 'evaluate':
             from .evaluation import evaluate
+            eval_batch = config.get('eval_batch_size', config.get('qa_trajectories_per_update', 1))
             return evaluate(runtime, load_evaluation_records(config['prepared'], args.split), args.out,
-                            split=args.split, expert_fallback=args.expert_fallback, checkpoint_receipt=receipt)
+                            split=args.split, expert_fallback=args.expert_fallback, checkpoint_receipt=receipt,
+                            batch_size=eval_batch)
         from .drift import evaluate_drift
         return evaluate_drift(runtime, load_drift_records(config['prepared']), args.out,
                               expert_fallback=args.expert_fallback)

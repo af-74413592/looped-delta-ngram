@@ -20,7 +20,7 @@ import torch.distributed as dist
 
 from ...common.scoring import score_row, summarize_outputs, policy_contract, VALIDATION_STRATA, VALIDATION_COUNTS
 from .adjoint import DirectBackward
-from .backend import NativeForwardFrame
+from .backend import NativeForwardFrame, merge_expert_indices, merge_read_views
 from .checkpoint import _content_sha256
 from .distributed import DistributedTopology
 from .native_bridge import NativeReadBatch
@@ -169,20 +169,38 @@ def bucket_seats(records, seats=4):
     return groups
 
 
-def write_record(runtime, record, *, expert_fallback=False):
-    """Rebuild a distinct owner using the unchanged source and write callbacks."""
+def write_records(runtime, records, *, expert_fallback=False):
+    """Rebuild distinct per-lane owners across one equal-K batch of records."""
+    records = tuple(records)
+    if not records:
+        raise ValueError('write_records requires at least one evaluation record')
     backend = runtime.inference_backend(expert_fallback=expert_fallback)
     if backend.inference_only is not True or backend.topology.contract() != runtime.topology.contract():
         raise ValueError('runtime must supply an inference backend with the same topology')
-    state = backend.create_state(record['id'])
-    for tokens in source_blocks(record):
-        inputs = (SourceInput(state.owner_name, state, WriteBlock(tokens)),)
+    all_blocks = [source_blocks(record) for record in records]
+    steps = {len(blocks) for blocks in all_blocks}
+    if len(steps) != 1:
+        raise ValueError('batched evaluation source writes require equal source block counts')
+    states, seen = [], set()
+    for lane, record in enumerate(records):
+        name = record['id'] if record['id'] not in seen else f"{record['id']}#dup{lane}"
+        seen.add(name)
+        states.append(backend.create_state(name))
+    states = tuple(states)
+    for step in range(next(iter(steps))):
+        inputs = tuple(SourceInput(state.owner_name, state, WriteBlock(blocks[step]))
+                       for state, blocks in zip(states, all_blocks))
         encoded = backend.source_batch(inputs)
         states = backend.write_batch(inputs, encoded)
-        if len(states) != 1:
-            raise ValueError('source writes must preserve the one real lane')
-        state = states[0]
-    return backend, state
+        if len(states) != len(records):
+            raise ValueError('source writes must preserve every real evaluation lane')
+    return backend, states
+
+
+def write_record(runtime, record, *, expert_fallback=False):
+    """Rebuild a distinct owner using the unchanged source and write callbacks."""
+    backend, states = write_records(runtime, (record,), expert_fallback=expert_fallback)
+    return backend, states[0]
 
 
 def inference_logits(runtime, backend, state, tokens, *, question_kind=None):
@@ -213,6 +231,62 @@ def inference_logits(runtime, backend, state, tokens, *, question_kind=None):
             or not logits.is_floating_point() or logits.device != ids.device or logits.shape[-1] < 1
             or not bool(torch.isfinite(logits).all())):
         raise ValueError('native inference must return finite floating [1,T,V] logits')
+    return logits
+
+
+def inference_logits_batch(runtime, backend, states, token_sequences, *, question_kinds=None):
+    """Read B independent frozen memories in one right-padded [B,T,V] native forward."""
+    if torch.is_grad_enabled() or not backend.inference_only:
+        raise RuntimeError('native logits inference requires no_grad and an inference backend')
+    states = tuple(states)
+    sequences = [token_ids(seq, name='native inference input', maximum=runtime.max_length) for seq in token_sequences]
+    if not states or len(states) != len(sequences):
+        raise ValueError('batched inference requires matching nonempty state and token sequences')
+    if question_kinds is None:
+        kinds = [None] * len(states)
+    else:
+        kinds = [normalize_question_kind(kind, allow_raw=True) for kind in question_kinds]
+        if len(kinds) != len(states):
+            raise ValueError('question_kinds must match the batched inference lane count')
+    if len(states) == 1:
+        return inference_logits(runtime, backend, states[0], sequences[0], question_kind=kinds[0])
+    owners = tuple(state.owner_id for state in states)
+    if len(set(owners)) != len(owners):
+        raise ValueError('batched inference requires distinct trajectory owners per lane')
+    lengths = [len(seq) for seq in sequences]
+    max_len = max(lengths)
+    batch = len(states)
+    ids = torch.zeros((batch, max_len), dtype=torch.long, device=backend.device)
+    valid = torch.zeros((batch, max_len), dtype=torch.bool, device=backend.device)
+    for lane, (seq, length) in enumerate(zip(sequences, lengths)):
+        ids[lane, :length] = torch.tensor(seq, dtype=torch.long, device=backend.device)
+        valid[lane, :length] = True
+    zeros = torch.zeros_like(valid)
+    shared_kind = kinds[0] if len(set(kinds)) == 1 else None
+    frame = NativeForwardFrame(ids, valid, valid, None, zeros, zeros,
+        owners[0], question_kind=shared_kind, inference_only=True, owner_ids=owners)
+    for state in states:
+        backend._validate_expert_index(state)
+    codes = backend._expert_codes(frame)
+    backend.topology.validate_query_graph(False)
+    merged_view = merge_read_views([(state.owner_id, state.memory.reader_view()) for state in states])
+    expert_entries = [(state.owner_id, state.expert_index) for state in states if state.expert_index is not None]
+    merged_expert = merge_expert_indices(expert_entries) if expert_entries else None
+    owner_tensor = torch.tensor(owners, device=backend.device, dtype=torch.long)
+    native = NativeReadBatch.base_only(owner_tensor)
+    binding = getattr(backend.query_forward, '__self__', None)
+    if binding is None or binding.fusion_scope is not backend.read_scope or not callable(getattr(binding, 'logits_forward', None)):
+        raise ValueError('inference requires the backend-bound native logits callback')
+    unigram = backend._unigram_read(frame, merged_view)
+    with backend.read_scope.bind(frame, merged_view, expert_index=merged_expert, expert_codes=codes,
+                                 native_state_cap=backend.policy.state_caps.native):
+        logits, _ = backend.adapter.run_native(lambda: binding.logits_forward(frame, unigram),
+            input_ids=ids, valid_mask=valid, owner_ids=native.local_owner_ids,
+            mode=native.adapter_mode, state=native.state)
+    if (not isinstance(logits, torch.Tensor) or logits.ndim != 3 or logits.shape[:2] != ids.shape
+            or not logits.is_floating_point() or logits.device != ids.device or logits.shape[-1] < 1
+            or not bool(torch.isfinite(logits).all())):
+        raise ValueError('native inference must return finite floating [B,T,V] logits')
     return logits
 
 
@@ -255,10 +329,63 @@ def greedy_generate(runtime, backend, state, prompt_ids, *, question_kind=None, 
         first_generated_token_id=generated[0], memory_readonly=True, provided_action_prefix='', vocabulary_mask=False)
 
 
-def _qa_preflight(runtime, records, *, split, expert_fallback, max_new_tokens, plan, formal):
+def greedy_generate_batch(runtime, backend, states, prompt_sequences, *, question_kinds=None, max_new_tokens=256):
+    if type(max_new_tokens) is not int or max_new_tokens != 256:
+        raise ValueError('native free generation uses exactly the fixed 256-token ceiling')
+    states = tuple(states)
+    prompts = [token_ids(prompt, name='question prompt') for prompt in prompt_sequences]
+    if not states or len(states) != len(prompts):
+        raise ValueError('batched greedy generation requires matching nonempty states and prompts')
+    if question_kinds is None:
+        kinds = [None] * len(states)
+    else:
+        kinds = list(question_kinds)
+        if len(kinds) != len(states):
+            raise ValueError('question_kinds must match the batched generation lane count')
+    if len(states) == 1:
+        return [greedy_generate(runtime, backend, states[0], prompts[0],
+                                question_kind=kinds[0], max_new_tokens=max_new_tokens)]
+    if any(len(prompt) + max_new_tokens > runtime.max_length for prompt in prompts):
+        raise ValueError('question prompt plus generation ceiling exceeds native max_length')
+    eos = eos_token_id(runtime)
+    before = [memory_sha256(state) for state in states]
+    generated = [[] for _ in states]
+    first_eos = [None] * len(states)
+    _, size, group = collective_info(runtime)
+    for _ in range(max_new_tokens):
+        sequences = [prompt + tuple(tokens) for prompt, tokens in zip(prompts, generated)]
+        logits = inference_logits_batch(runtime, backend, states, sequences, question_kinds=kinds)
+        for lane, sequence in enumerate(sequences):
+            following = int(logits[lane, len(sequence) - 1].argmax())
+            generated[lane].append(following)
+            if first_eos[lane] is None and following == eos:
+                first_eos[lane] = len(generated[lane])
+        complete = torch.tensor(int(all(step is not None for step in first_eos)),
+                                dtype=torch.int64, device=backend.device)
+        if size > 1:
+            dist.all_reduce(complete, op=dist.ReduceOp.MIN, group=group)
+        if bool(complete):
+            break
+    if [memory_sha256(state) for state in states] != before:
+        raise RuntimeError('native greedy generation changed historical memory')
+    results = []
+    for prompt, lane_tokens, eos_step in zip(prompts, generated, first_eos):
+        reported = lane_tokens if eos_step is None else lane_tokens[:eos_step-1]
+        through_eos = lane_tokens if eos_step is None else lane_tokens[:eos_step]
+        results.append(dict(text=runtime.tokenizer.decode(reported, skip_special_tokens=True), tokens=reported,
+            tokens_including_eos=through_eos, completed=eos_step is not None, truncated=eos_step is None,
+            finish_reason='length' if eos_step is None else 'eos', first_eos_step=eos_step,
+            synchronized_forward_steps=len(lane_tokens), prompt_tokens=len(prompt), generated_tokens=len(reported),
+            first_generated_token_id=lane_tokens[0], memory_readonly=True,
+            provided_action_prefix='', vocabulary_mask=False))
+    return results
+
+
+def _qa_preflight(runtime, records, *, split, expert_fallback, max_new_tokens, plan, formal, batch_size=1):
     if (split not in ('val', 'test') or type(expert_fallback) is not bool or type(formal) is not bool
-            or type(max_new_tokens) is not int or max_new_tokens != 256):
-        raise ValueError('native QA requires an explicit split, boolean expert mode and 256-token ceiling')
+            or type(max_new_tokens) is not int or max_new_tokens != 256
+            or type(batch_size) is not int or batch_size < 1):
+        raise ValueError('native QA requires an explicit split, boolean expert mode, positive batch_size and 256-token ceiling')
     if not records:
         raise ValueError('native QA records are empty')
     identifiers = set()
@@ -302,7 +429,7 @@ def _qa_preflight(runtime, records, *, split, expert_fallback, max_new_tokens, p
             raise ValueError('native QA strata differ from the complete registered plan')
     return dict(records_sha256=canonical_sha256(records), split=split, expert_fallback=expert_fallback,
         max_new_tokens=max_new_tokens, max_length=runtime.max_length, eos_token_id=eos, formal=formal,
-        plan_sha256=None if plan is None else canonical_sha256(plan))
+        batch_size=batch_size, plan_sha256=None if plan is None else canonical_sha256(plan))
 
 
 def _ordered_rows(runtime, local, records):
@@ -316,27 +443,33 @@ def _ordered_rows(runtime, local, records):
 
 
 def evaluate_records(runtime, records, *, split='val', expert_fallback=False, max_new_tokens=256,
-                     plan=None, formal=False):
+                     plan=None, formal=False, batch_size=1):
     """Evaluate an explicitly registered record list; also supports small CPU fixtures."""
     records = list(records)
     admission = collective_preflight(runtime, lambda: _qa_preflight(runtime, records, split=split,
-        expert_fallback=expert_fallback, max_new_tokens=max_new_tokens, plan=plan, formal=formal))
+        expert_fallback=expert_fallback, max_new_tokens=max_new_tokens, plan=plan, formal=formal,
+        batch_size=batch_size))
     rank, size, _ = collective_info(runtime)
-    seats, local = bucket_seats(records, size), []
+    total_seats = size * batch_size
+    seats, local = bucket_seats(records, total_seats), []
     with preserve_runtime(runtime):
         for group in seats:
-            record = records[group['indices'][rank]]
-            backend, state = write_record(runtime, record, expert_fallback=expert_fallback)
-            generation = greedy_generate(runtime, backend, state, record['prompt_ids'],
-                question_kind=record['kind'], max_new_tokens=max_new_tokens)
-            if rank < group['real_seats']:
-                row = {key: record[key] for key in ('id', 'world_id', 'question_id', 'family', 'kind', 'stratum', 'group_id', 'split')}
-                if plan is not None:
-                    row.update(next(item for item in plan['items'] if item['id'] == record['id']))
-                row.update(readout_arm='R', reference=record['reference'], generation=generation)
-                scores = score_row(row, arm='R')
-                row['score'] = {key: scores[key] for key in ('strict_answer_correct', 'lenient_answer_correct', 'normalized_em')}
-                local.append(row)
+            seat_positions = [rank * batch_size + lane for lane in range(batch_size)]
+            lane_records = [records[group['indices'][pos]] for pos in seat_positions]
+            backend, states = write_records(runtime, lane_records, expert_fallback=expert_fallback)
+            generations = greedy_generate_batch(runtime, backend, states,
+                [record['prompt_ids'] for record in lane_records],
+                question_kinds=[record['kind'] for record in lane_records],
+                max_new_tokens=max_new_tokens)
+            for pos, record, generation in zip(seat_positions, lane_records, generations):
+                if pos < group['real_seats']:
+                    row = {key: record[key] for key in ('id', 'world_id', 'question_id', 'family', 'kind', 'stratum', 'group_id', 'split')}
+                    if plan is not None:
+                        row.update(next(item for item in plan['items'] if item['id'] == record['id']))
+                    row.update(readout_arm='R', reference=record['reference'], generation=generation)
+                    scores = score_row(row, arm='R')
+                    row['score'] = {key: scores[key] for key in ('strict_answer_correct', 'lenient_answer_correct', 'normalized_em')}
+                    local.append(row)
     rows = _ordered_rows(runtime, local, records)
     strata = VALIDATION_STRATA if formal else sorted({record['stratum'] for record in records})
     summary = summarize_outputs(rows, arm='R', plan=plan, full_plan=True, expected_strata=strata,
@@ -346,8 +479,9 @@ def evaluate_records(runtime, records, *, split='val', expert_fallback=False, ma
         selects_checkpoint=False, selection_candidate=False, expert_fallback=expert_fallback,
         parameters_unchanged=True, gradients_unchanged=True, rng_preserved=True, memory_readonly=True,
         optimizer_steps=0, records_sha256=admission['records_sha256'],
-        duplicate_seats_discarded=sum(size-group['real_seats'] for group in seats),
-        synchronized_groups=len(seats), expert_parallel_size=size)
+        duplicate_seats_discarded=sum(total_seats-group['real_seats'] for group in seats),
+        synchronized_groups=len(seats), expert_parallel_size=size,
+        **({'eval_batch_size': batch_size} if batch_size != 1 else {}))
     return rows, summary
 
 
@@ -369,10 +503,12 @@ def publish_results(runtime, out, *, rows, summary, protocol, rows_name):
 
 
 def evaluate(runtime, records, out, *, split='val', expert_fallback=False, max_new_tokens=256, plan=None,
-             checkpoint_receipt=None):
+             checkpoint_receipt=None, batch_size=1):
     """Formal VAL320/TEST3095 entry point, shared by CLI and training monitors."""
     records = list(records)
     def formal_admission():
+        if type(batch_size) is not int or batch_size < 1:
+            raise ValueError('formal native QA requires a positive integer batch_size')
         if split not in ('val', 'test') or len(records) != {'val': 320, 'test': 3095}[split]:
             raise ValueError('formal native QA requires all VAL320 or TEST3095 occurrences')
         if collective_info(runtime)[1] != 4:
@@ -389,18 +525,19 @@ def evaluate(runtime, records, out, *, split='val', expert_fallback=False, max_n
                     or checkpoint_receipt.get('evaluation_split') != split
                     or checkpoint_receipt.get('checkpoint_policy') != 'fixed_endpoint'):
                 raise ValueError('standalone checkpoint receipt differs from the requested evaluation boundary')
-        return dict(count=len(records), split=split, checkpoint=checkpoint_receipt)
+        return dict(count=len(records), split=split, checkpoint=checkpoint_receipt, batch_size=batch_size)
     collective_preflight(runtime, formal_admission)
     rows, summary = evaluate_records(runtime, records, split=split, expert_fallback=expert_fallback,
-        max_new_tokens=max_new_tokens, plan=plan, formal=True)
+        max_new_tokens=max_new_tokens, plan=plan, formal=True, batch_size=batch_size)
     protocol = dict(schema='qwen38_native_evaluation_protocol', records_sha256=canonical_sha256(records),
         expected_ids=[record['id'] for record in records], expert_parallel_size=4,
-        seats=bucket_seats(records, 4), decoding='greedy full-vocabulary argmax; no KV cache',
+        seats=bucket_seats(records, 4 * batch_size), decoding='greedy full-vocabulary argmax; no KV cache',
         max_new_tokens=256, max_length=runtime.max_length, eos_token_id=eos_token_id(runtime),
         eos_policy='continue each real autoregressive lane until all first EOS or 256 steps; report first EOS only',
         token_reporting='tokens excludes first EOS; tokens_including_eos includes first EOS',
         duplicate_policy='copy group rank zero into empty seats, execute and discard',
-        scoring=policy_contract(), expert_fallback=expert_fallback, checkpoint_policy='fixed_endpoint')
+        scoring=policy_contract(), expert_fallback=expert_fallback, checkpoint_policy='fixed_endpoint',
+        **({'eval_batch_size': batch_size} if batch_size != 1 else {}))
     if checkpoint_receipt is not None:
         metadata = {key: checkpoint_receipt[key] for key in
                     ('completed_updates', 'planned_endpoint_updates', 'is_planned_endpoint')}
