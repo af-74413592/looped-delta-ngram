@@ -85,9 +85,17 @@ def _unsupported_execution(module):
         for name in ('sequence_parallel', 'checkpoint_core_attention', 'qk_clip', 'apply_query_key_layer_scaling', 'recompute_activations', 'gradient_checkpointing', 'enable_cuda_graph'):
             if getattr(obj, name, False):
                 raise ValueError(f'unsupported native attention capture option: {name}')
-        for name in ('recompute_granularity', 'recompute_method', 'window_size'):
+        for name in ('recompute_granularity', 'recompute_method'):
             if getattr(obj, name, None) is not None:
                 raise ValueError(f'unsupported native attention capture option: {name}')
+        window_size = getattr(obj, 'window_size', None)
+        # TE normalizes None to these unbounded noncausal/causal sentinels.
+        if window_size is not None and not (
+            type(window_size) is tuple and len(window_size) == 2
+            and all(type(value) is int for value in window_size)
+            and window_size in ((-1, -1), (-1, 0))
+        ):
+            raise ValueError('unsupported native attention capture option: window_size')
         if getattr(obj, 'softmax_type', 'vanilla') != 'vanilla':
             raise ValueError('native attention capture requires vanilla softmax')
         if getattr(obj, 'qkv_format', 'sbhd') != 'sbhd':

@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import random
 import tempfile
+import time
 
 import numpy as np
 import torch
@@ -148,13 +149,83 @@ def _cache_address(cache, block, packet):
         cache[block] = packet
 
 
-def build_corpus_prior(runtime, prepared, output, settings, *, address_cache=None):
+def _reuse_prior_settings(path, sha256):
+    if path is None and sha256 is None:
+        return None
+    if (not isinstance(path, (str, os.PathLike)) or not str(path)
+            or not isinstance(sha256, str) or len(sha256) != 64
+            or any(character not in '0123456789abcdef' for character in sha256)):
+        raise ValueError('native prior reuse requires a path and explicit lowercase SHA256')
+    return Path(path).resolve(), sha256
+
+
+def _publish_reused_prior(source, output, contract, sha256):
+    """Verify an externally pinned prior and publish only its five hardlinks."""
+    from .array_priors import ArrayPriorArtifact
+    started = time.perf_counter()
+    destination = Path(output) / 'priors'
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError('native reused prior destination already exists')
+    artifact = ArrayPriorArtifact.load(source, expected_contract=contract,
+        expected_artifact_sha256=sha256)
+    try:
+        info = {'contract': contract.state_dict(), 'sha256': artifact.sha256,
+                'block_count': artifact.block_count, 'statistics': dict(artifact.statistics)}
+    finally:
+        artifact.close()
+    verified = time.perf_counter()
+    names = ('native.rows.i64', 'native.df.u64', 'unigram.rows.i64',
+             'unigram.df.u64', 'manifest.json')
+    Path(output).mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix='.native-prior-reuse-', dir=output))
+    try:
+        for name in names:
+            os.link(source / name, staging / name)
+        staged = ArrayPriorArtifact.load(staging, expected_contract=contract,
+            expected_artifact_sha256=sha256)
+        staged.close()
+        # Refuse even an empty existing destination. On publication failure an
+        # incomplete new destination is deliberately retained for inspection.
+        destination.mkdir(exist_ok=False)
+        for name in names:
+            os.link(staging / name, destination / name)
+    finally:
+        # Cleanup is confined to this invocation's private staging directory.
+        for name in names:
+            (staging / name).unlink(missing_ok=True)
+        staging.rmdir()
+    return {'prior': info, 'reuse_source': str(source), 'expected_sha256': sha256,
+            'checks': {'external_contract_matched': True, 'all_array_sha256_verified': True,
+                       'all_array_contents_validated': True, 'staged_artifact_verified': True,
+                       'five_files_hardlinked': True},
+            'phase_seconds': {'source_validation': verified - started,
+                              'staging_validation_and_publication': time.perf_counter() - verified}}
+
+
+def _reuse_progress(output, value):
+    """Replace a disposable progress snapshot inside the new calibration output."""
+    path = Path(output) / 'prior_reuse_progress.json'
+    descriptor, temporary = tempfile.mkstemp(prefix='.prior-reuse-progress-', dir=output)
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf8', newline='\n') as handle:
+            json.dump(value, handle, sort_keys=True, allow_nan=False)
+            handle.write('\n')
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def build_corpus_prior(runtime, prepared, output, settings, *, address_cache=None,
+                       reuse_prior=None, reuse_prior_sha256=None):
     from .pressure import load_training_data
     from .array_priors import ExternalBlockFrequencyBuilder
     from .native_capture import NativeBaseObservation
-    from .priors import PriorContract
+    from .priors import PriorContract, _validated_included_lanes
     from .framing import source_framing
+    reuse = None
     def local_blocks():
+        nonlocal reuse
+        reuse = _reuse_prior_settings(reuse_prior, reuse_prior_sha256)
         if address_cache is not None and (type(address_cache) is not dict or address_cache):
             raise ValueError('native prior address output cache must be an empty dictionary')
         result = tuple(tuple(block) for block in training_blocks(load_training_data(prepared, _rank())))
@@ -165,6 +236,19 @@ def build_corpus_prior(runtime, prepared, output, settings, *, address_cache=Non
     counts = _peers(len(blocks))
     framing, layout = source_framing(runtime.tokenizer), runtime.adapter.layout
     contract = PriorContract(model_sha256=identity_sha(runtime.identity['model']), tokenizer_sha256=runtime.identity['model']['tokenizer_sha256'], corpus_sha256=digest(Path(prepared) / 'prepared.json'), framing_sha256=framing.sha256, address_layout_sha256=identity_sha(asdict(layout)), write_mask_sha256=framing.write_mask_sha256, block_size=128, tail_policy='include', empty_policy='reject', native_capacity=layout.row_capacity, head_offsets=layout.head_offsets, head_vocab_sizes=layout.head_vocab_sizes, vocab_size=runtime.binding.language_model.config.padded_vocab_size, padding_token_id=None, alpha=settings['prior_alpha'], beta=settings['prior_beta'])
+    reused, replay_statistics, replay_block_count = None, None, 0
+    if reuse is not None:
+        def publish_reuse():
+            result = _publish_reused_prior(reuse[0], output, contract, reuse[1])
+            if result['prior']['block_count'] != sum(counts):
+                raise ValueError('reused native prior TRAIN block count differs')
+            _reuse_progress(output, {'phase': 'first_full_forward_verification',
+                'completed_occurrences': 0, 'total_occurrences': sum(counts),
+                'prior_sha256': reuse[1], 'phase_seconds': result['phase_seconds']})
+            return result
+        reused = _leader(publish_reuse)
+        replay_statistics = dict.fromkeys(reused['prior']['statistics'], 0)
+    replay_started = time.perf_counter()
     # Before the fast token-only path, prove its actual native IDs/T0 match a
     # complete clean backbone source forward on every rank.
     def first_address():
@@ -175,7 +259,7 @@ def build_corpus_prior(runtime, prepared, output, settings, *, address_cache=Non
                 raise ValueError('native PLE address observation differs from the full backbone')
         return _address_packet(ids, address)
     local_cache = {blocks[0]: _checked_local(first_address)}
-    builder = ExternalBlockFrequencyBuilder(contract, Path(output) / 'workspace') if _rank() == 0 else None
+    builder = ExternalBlockFrequencyBuilder(contract, Path(output) / 'workspace') if _rank() == 0 and reused is None else None
     try:
         for begin in range(0, max(counts), PRIOR_BATCH_STEPS):
             end = min(begin + PRIOR_BATCH_STEPS, max(counts))
@@ -195,6 +279,7 @@ def build_corpus_prior(runtime, prepared, output, settings, *, address_cache=Non
             packets = _peers({'error': error, 'blocks': local})
 
             def accept():
+                nonlocal replay_block_count
                 errors = [value['error'] for value in packets]
                 if any(value is not None for value in errors):
                     raise ValueError('native address batch rejected across ranks: ' + repr(errors))
@@ -217,9 +302,42 @@ def build_corpus_prior(runtime, prepared, output, settings, *, address_cache=Non
                         # The DF builder validates addresses/masks only; no base
                         # vector is used for a numerical or writer operation.
                         observation = NativeBaseObservation(base_rows=torch.empty(0), **metadata)
-                        builder.observe(observation, tokens, contract_sha256=contract.sha256, real_lanes=torch.ones(1, dtype=torch.bool))
+                        if reused is None:
+                            builder.observe(observation, tokens, contract_sha256=contract.sha256, real_lanes=torch.ones(1, dtype=torch.bool))
+                        else:
+                            included, statistics = _validated_included_lanes(contract, observation, tokens,
+                                contract_sha256=contract.sha256, real_lanes=torch.ones(1, dtype=torch.bool))
+                            replay_block_count += int(included.sum())
+                            for name, value in statistics.items():
+                                replay_statistics[name] += value
+                if reused is not None:
+                    _reuse_progress(output, {'phase': 'address_replay', 'completed_steps': end,
+                        'total_steps': max(counts), 'completed_occurrences': replay_block_count,
+                        'total_occurrences': sum(counts), 'elapsed_seconds': time.perf_counter() - replay_started,
+                        'cached_unique_bodies_rank0': len(address_cache) if address_cache is not None else None,
+                        'prior_sha256': reused['prior']['sha256'], 'df_observations': 0})
             _leader(accept)
+        unique_counts = _peers(len(local_cache)) if reused is not None else None
         def finish():
+            if reused is not None:
+                info = reused['prior']
+                if replay_block_count != info['block_count'] or replay_statistics != info['statistics']:
+                    raise ValueError('reused native prior TRAIN replay statistics differ')
+                receipt = {**reused, 'schema': 'qwen38_native_prior_reuse', 'status': 'complete',
+                    'rank_block_counts': counts, 'rank_unique_body_counts': unique_counts,
+                    'checks': {**reused['checks'], 'first_full_forward_five_fields_verified_per_rank': True,
+                               'all_replayed_address_packets_validated': True,
+                               'replayed_block_count_and_statistics_match': True},
+                    'phase_seconds': {**reused['phase_seconds'],
+                                      'address_replay_and_first_full_forward': time.perf_counter() - replay_started},
+                    'df_builder_created': False, 'df_observations': 0,
+                    'batch_steps': PRIOR_BATCH_STEPS, 'order': 'step-major then rank-major'}
+                _write_json(Path(output) / 'prior_reuse_receipt.json', receipt)
+                _reuse_progress(output, {'phase': 'complete', 'completed_occurrences': replay_block_count,
+                    'total_occurrences': sum(counts), 'prior_sha256': info['sha256'],
+                    'phase_seconds': receipt['phase_seconds'], 'df_observations': 0})
+                return {**info, 'rank_block_counts': counts,
+                    'address_path': 'actual native PLE, verified against complete source forward; no replacement hash'}
             artifact = builder.finish(Path(output) / 'priors')
             try:
                 return {'contract': contract.state_dict(), 'sha256': artifact.sha256, 'block_count': artifact.block_count, 'statistics': dict(artifact.statistics), 'rank_block_counts': counts, 'address_path': 'actual native PLE, verified against complete source forward; no replacement hash'}
@@ -380,13 +498,15 @@ def calibrate(config, out, prepared=None, *, runtime=None, expert_dev=None):
     """Publish calibration after actual native observations; never select weights."""
     from .pressure import load_training_data
     settings = calibration_settings(config)
+    reuse = _reuse_prior_settings(config.get('reuse_prior'), config.get('reuse_prior_sha256'))
     needs_expert = expert_dev is not None or config.get('expert_dev') is not None
     policy_settings = online_settings(config) if needs_expert else None
     prepared = Path(prepared or config['prepared'])
     out = Path(out)
     context = build_runtime(config, prepared=prepared) if runtime is None else nullcontext(runtime)
     with context as active:
-        agreements = _peers({'settings': settings, 'runtime': active.identity, 'expert_online_policy': policy_settings})
+        agreements = _peers({'settings': settings, 'runtime': active.identity, 'expert_online_policy': policy_settings,
+            'reuse_prior': None if reuse is None else {'path': str(reuse[0]), 'sha256': reuse[1]}})
         if any(value != agreements[0] for value in agreements):
             raise ValueError('native calibration ranks disagree on runtime or settings')
         def create():
@@ -396,7 +516,8 @@ def calibrate(config, out, prepared=None, *, runtime=None, expert_dev=None):
         _leader(create)
         original_identity = json.loads(json.dumps(active.identity))
         address_cache = {}
-        prior = build_corpus_prior(active, prepared, out, settings, address_cache=address_cache)
+        prior = build_corpus_prior(active, prepared, out, settings, address_cache=address_cache,
+            **({'reuse_prior': reuse[0], 'reuse_prior_sha256': reuse[1]} if reuse is not None else {}))
         # All expert owners use the same fixed TRAIN sample for both passes.
         blocks = _checked_local(lambda: select_calibration_blocks(load_training_data(prepared, 0), settings['calibration_samples']))
         if len(set(_peers(identity_sha(blocks)))) != 1:
