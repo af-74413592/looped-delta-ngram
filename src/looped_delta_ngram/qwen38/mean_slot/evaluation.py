@@ -181,10 +181,17 @@ def write_records(runtime, records, *, expert_fallback=False):
     steps = {len(blocks) for blocks in all_blocks}
     if len(steps) != 1:
         raise ValueError('batched evaluation source writes require equal source block counts')
-    states, seen = [], set()
+    reserved = {record['id'] for record in records}
+    states, used = [], set()
     for lane, record in enumerate(records):
-        name = record['id'] if record['id'] not in seen else f"{record['id']}#dup{lane}"
-        seen.add(name)
+        name = record['id']
+        if name in used:
+            suffix = lane
+            name = f"{record['id']}#dup{suffix}"
+            while name in reserved or name in used:
+                suffix += 1
+                name = f"{record['id']}#dup{suffix}"
+        used.add(name)
         states.append(backend.create_state(name))
     states = tuple(states)
     for step in range(next(iter(steps))):

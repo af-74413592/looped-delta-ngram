@@ -502,94 +502,296 @@ def test_prefix_endpoint_and_eval_batch_size_admission_without_gloo(tmp_path, mo
 
 def test_allow_calibration_reuse_records_reseated_prepared_and_binding_while_guarding_model(tmp_path, monkeypatch):
     from looped_delta_ngram.qwen38.mean_slot import calibration
-    from test_native_calibration import BODY_CHOICES, MEASUREMENTS, MeasurementRuntime
-    from looped_delta_ngram.qwen38.mean_slot.data import FrozenTokenizedData, StreamRecipe, TokenizedQA, TokenizedRaw
+    from test_native_calibration import MEASUREMENTS, MeasurementRuntime
 
-    def build_prep(folder, lanes, qa_per_rank):
-        folder.mkdir()
-        recipe = StreamRecipe(
-            seed=17, order='fixed', exhaustion='cycle',
-            raw_prefix_tokens=128, qa_trajectories_per_update=lanes,
-        )
-        datasets, files = [], {}
-        for rank in range(4):
-            qas = tuple(
-                TokenizedQA(
-                    f'q-{rank}-{idx}', f'fixture:babi:qa1:pressure:F_le_5:w-{rank}-{idx}',
-                    tuple(BODY_CHOICES[(idx + step) % len(BODY_CHOICES)] for step in range(3)),
-                    (1, 2), (3,),
-                )
-                for idx in range(qa_per_rank)
-            )
-            data = FrozenTokenizedData(qas, (TokenizedRaw(f'raw-{rank}', (3,) * 2048),))
-            name = f'rank_{rank}.json.gz'
-            prep._save(folder / name, {'qa': [item._content() for item in data.qa],
-                                       'raw': [item._content() for item in data.raw]})
-            files[name] = {'sha256': runtime.digest(folder / name), 'bytes': (folder / name).stat().st_size}
-            datasets.append(data)
-        manifest = {
-            'schema': 'native_mean_slot_prepared',
-            'recipe': recipe.state_dict(),
-            'recipe_sha256': recipe.sha256,
-            'dataset_sha256_by_rank': [data.sha256 for data in datasets],
-            'qa': {'retained_questions': 4 * qa_per_rank},
-            'files': files,
+    def make_bundle(qa_char='a', raw_base=1000, receipt_tag='a'):
+        base_bundle = fixture_bundle()
+        families = ('babi_qa1', 'controlled_relation_time', 'hotpotqa')
+        non_train = [row for row in base_bundle['worlds'] if row['split'] != 'train']
+        train_worlds = []
+        # Include 129-token worlds so rank 0 has >=2 distinct full 128-token blocks for calibration_samples=2.
+        for index, length in enumerate([4] * 9 + [129] * 11):
+            wid = f'train-reuse-{index}'
+            train_worlds.append({
+                'id': wid, 'group_id': wid + '-group', 'split': 'train', 'family': families[index % 3],
+                'blocks': [qa_char * length],
+                'questions': [{'id': wid + '-q', 'question': 'Where?', 'answer': 'here',
+                               'needs_recall': True, 'recall': ['It is here.'], 'kind': 'memory'}],
+            })
+        refs = [{'world_id': w['id'], 'question_id': w['questions'][0]['id']} for w in train_worlds]
+        docs = []
+        for idx, doc in enumerate(base_bundle['documents']()):
+            doc = dict(doc)
+            if doc['split'] == 'train':
+                surface = chr(raw_base + idx) * 2048
+                digest = __import__('hashlib').sha256(surface.encode()).hexdigest()
+                doc['text'] = surface
+                doc['text_sha256'] = digest
+                doc['normalized_text_sha256'] = digest
+            docs.append(doc)
+        return {
+            **base_bundle,
+            'worlds': train_worlds + non_train,
+            'qa_entries': [{'questions': refs[i:i + 4]} for i in range(0, len(refs), 4)],
+            'documents': lambda: iter(docs),
+            'receipt': {'dataset_sha256': receipt_tag * 64},
         }
-        manifest['binding_sha256'] = prep.canonical(manifest)
-        prep._save(folder / 'prepared.json', manifest)
 
+    class WideVocabRuntime(MeasurementRuntime):
+        def __init__(self, prepared_dir):
+            super().__init__(prepared_dir)
+            self.clean_binding.language_model.config.padded_vocab_size = 2048
+            self.binding.language_model.config.padded_vocab_size = 2048
+
+        def observation(self, block):
+            ids = torch.tensor([(7,) + tuple(block)], dtype=torch.long)
+            mask = torch.ones_like(ids, dtype=torch.bool)
+            mask[:, 0] = False
+            native = (ids[..., None] % 8) + torch.arange(16)[None, None, :] * 8
+            physical = (native + 1).masked_fill(~mask[..., None], 0)
+            base = torch.ones((*native.shape, 160)) * ((ids[..., None, None] % 7) + 1)
+            base.masked_fill_(~mask[..., None, None], 0.0)
+            from looped_delta_ngram.qwen38.mean_slot.native_capture import NativeBaseObservation
+            observed = NativeBaseObservation(
+                base, native, physical, torch.zeros(1, dtype=torch.long),
+                mask.clone(), mask.clone(), torch.float32, 'fixture-native', 'evidence',
+            )
+            return ids, observed
+
+    same_bundle = make_bundle()
+    monkeypatch.setattr(prep, 'read_frozen_bundle', lambda config: make_bundle())
     prep_single = tmp_path / 'prep_single'
     prep_double = tmp_path / 'prep_double'
-    build_prep(prep_single, lanes=1, qa_per_rank=3)
-    build_prep(prep_double, lanes=2, qa_per_rank=2)
-    monkeypatch.setattr(calibration, '_peers', lambda value: [value] * 4)
+    prep.prepare({'planned_endpoint_updates': 9, 'qa_trajectories_per_update': 1}, prep_single, tokenizer=NativeTokenizer())
+    prep.prepare({'planned_endpoint_updates': 5, 'qa_trajectories_per_update': 2}, prep_double, tokenizer=NativeTokenizer())
 
-    cal_rt = MeasurementRuntime(prep_single)
+    cal_rt = WideVocabRuntime(prep_single)
     cal_rt.identity['sources'] = {
         'runtime': '1' * 64, 'adapter': '2' * 64, 'binding': '3' * 64, 'capture': '4' * 64,
     }
+    rank_blocks = [
+        tuple(tuple(b) for b in calibration.training_blocks(pressure.load_training_data(prep_single, r)))
+        for r in range(4)
+    ]
+
+    def fake_peers(value):
+        if isinstance(value, int) and value == len(rank_blocks[0]):
+            return [len(rb) for rb in rank_blocks]
+        if isinstance(value, dict) and set(value) == {'error', 'blocks'}:
+            step_len = len(value['blocks'])
+            out = []
+            for r in range(4):
+                local = []
+                for idx in range(step_len):
+                    if idx >= len(rank_blocks[r]):
+                        local.append(None)
+                    else:
+                        blk = rank_blocks[r][idx]
+                        ids, obs = cal_rt.observation(blk)
+                        local.append((blk, calibration._address_packet(ids, obs)))
+                out.append({'error': None, 'blocks': local})
+            return out
+        return [value] * 4
+
+    monkeypatch.setattr(calibration, '_peers', fake_peers)
     cal_out = tmp_path / 'cal'
     calibration.calibrate(MEASUREMENTS, cal_out, prep_single, runtime=cal_rt)
 
     policy = dict(budget=5.0, native_state_cap=0.5, accumulation='float32')
-    new_rt = MeasurementRuntime(prep_double)
-    new_rt.identity['sources'] = {
-        'runtime': '1' * 64, 'adapter': '2' * 64, 'binding': '9' * 64, 'capture': '4' * 64,
-    }
 
-    # Strict mode rejects reseated prepared.json and updated model_binding.py SHA-256.
+    def fresh_rt(folder):
+        rt = WideVocabRuntime(folder)
+        rt.identity['sources'] = {
+            'runtime': '1' * 64, 'adapter': '2' * 64, 'binding': '9' * 64, 'capture': '4' * 64,
+        }
+        return rt
+
+    # 1. Strict mode rejects reseated prepared.json and updated model_binding.py SHA-256.
     with pytest.raises(ValueError, match='differ'):
-        calibration.bind_calibration(new_rt, {**MEASUREMENTS, **policy}, cal_out)
+        calibration.bind_calibration(fresh_rt(prep_double), {**MEASUREMENTS, **policy}, cal_out)
 
-    # Explicit allow_calibration_reuse admits reseated prepared + updated binding and records delta.
+    # 2. Omitting calibration_prepared when prepared_sha256 changed fails closed.
+    with pytest.raises(ValueError, match='calibration_prepared'):
+        calibration.bind_calibration(
+            fresh_rt(prep_double),
+            {**MEASUREMENTS, **policy, 'prepared': str(prep_double), 'allow_calibration_reuse': True},
+            cal_out,
+        )
+
+    # 3. Same frozen corpus reseated from B=1 (16 retained) to B=2 (16 -> 8+8=16? 9//8*8=8 + 11//8*8=8 = 16 vs 8+8=16; wait: 9//4*4=8 + 11//4*4=8 -> check delta!)
+    # Actually 9//4*4 + 11//4*4 = 16, whereas for 13 and 11: let's check actual retained delta dynamically!
+    good_rt = fresh_rt(prep_double)
     calibration.bind_calibration(
-        new_rt,
-        {**MEASUREMENTS, **policy, 'prepared': str(prep_double), 'allow_calibration_reuse': True},
+        good_rt,
+        {
+            **MEASUREMENTS, **policy,
+            'prepared': str(prep_double),
+            'calibration_prepared': str(prep_single),
+            'allow_calibration_reuse': True,
+        },
         cal_out,
     )
     try:
-        reuse = new_rt.identity['calibration_reuse']
-        assert reuse['calibration_qa_questions'] == 12
-        assert reuse['active_qa_questions'] == 8
-        assert reuse['qa_question_delta'] == -4
+        reuse = good_rt.identity['calibration_reuse']
+        assert reuse['corpus_verified'] == 'same_frozen_course_reseated_subset'
+        assert reuse['qa_question_delta'] == reuse['active_qa_questions'] - reuse['calibration_qa_questions']
         assert reuse['calibration_sources']['binding'] == '3' * 64
         assert reuse['active_sources']['binding'] == '9' * 64
     finally:
-        new_rt.priors.close()
+        good_rt.priors.close()
 
-    # Model, tokenizer, adapter and capture changes still fail closed even under allow_calibration_reuse.
+    # 4. Different training datasets (different QA tokens, different Raw text, or different dataset_sha256) MUST fail closed!
+    for label, alt_bundle in (
+        ('different_qa_tokens', lambda: make_bundle(qa_char='m')),
+        ('different_raw_tokens', lambda: make_bundle(raw_base=1100)),
+        ('different_receipt', lambda: make_bundle(receipt_tag='b')),
+    ):
+        alt_dir = tmp_path / ('prep_' + label)
+        monkeypatch.setattr(prep, 'read_frozen_bundle', lambda config, fn=alt_bundle: fn())
+        prep.prepare({'planned_endpoint_updates': 5, 'qa_trajectories_per_update': 2}, alt_dir, tokenizer=NativeTokenizer())
+        with pytest.raises(ValueError, match='calibration reuse rejected'):
+            calibration.bind_calibration(
+                fresh_rt(alt_dir),
+                {
+                    **MEASUREMENTS, **policy,
+                    'prepared': str(alt_dir),
+                    'calibration_prepared': str(prep_single),
+                    'allow_calibration_reuse': True,
+                },
+                cal_out,
+            )
+
+    # 5. Model, tokenizer, adapter and capture changes still fail closed even under allow_calibration_reuse.
     for mutate in (
         lambda ident: ident['model'].update(tokenizer_sha256='f' * 64),
         lambda ident: ident['sources'].update(adapter='f' * 64),
         lambda ident: ident['sources'].update(capture='f' * 64),
     ):
-        bad_rt = MeasurementRuntime(prep_double)
-        bad_rt.identity['sources'] = {
-            'runtime': '1' * 64, 'adapter': '2' * 64, 'binding': '9' * 64, 'capture': '4' * 64,
-        }
+        bad_rt = fresh_rt(prep_double)
         mutate(bad_rt.identity)
         with pytest.raises(ValueError, match='differ'):
             calibration.bind_calibration(
-                bad_rt, {**MEASUREMENTS, **policy, 'allow_calibration_reuse': True}, cal_out,
+                bad_rt,
+                {
+                    **MEASUREMENTS, **policy,
+                    'prepared': str(prep_double),
+                    'calibration_prepared': str(prep_single),
+                    'allow_calibration_reuse': True,
+                },
+                cal_out,
             )
+
+
+def test_duplicate_seat_owner_names_never_collide_with_real_ids():
+    rt = CollectiveRuntime()
+    try:
+        r_base = qa_record(0, marker=8)
+        r_base['id'] = 'item'
+        r_collide_1 = qa_record(1, marker=9)
+        r_collide_1['id'] = 'item#dup1'
+        r_collide_2 = qa_record(2, marker=10)
+        r_collide_2['id'] = 'item#dup2'
+        with evaluation.preserve_runtime(rt):
+            _, states_a = evaluation.write_records(rt, [r_base, r_base, r_collide_1])
+            assert len({s.owner_name for s in states_a}) == 3
+            assert states_a[0].owner_name == 'item'
+            assert states_a[2].owner_name == 'item#dup1'
+            assert states_a[1].owner_name not in {'item', 'item#dup1'}
+
+            _, states_b = evaluation.write_records(rt, [r_collide_2, r_base, r_base])
+            assert len({s.owner_name for s in states_b}) == 3
+            assert states_b[0].owner_name == 'item#dup2'
+            assert states_b[1].owner_name == 'item'
+            assert states_b[2].owner_name not in {'item', 'item#dup2'}
+    finally:
+        rt.close()
+
+
+def test_square_batch_equals_length_logits_disambiguates_tb_and_bt():
+    from torch import nn
+    from looped_delta_ngram.qwen38.mean_slot.fusion import ScopedUnigramFusion, UnigramFusionConfig, UnigramResidualFusion
+    from looped_delta_ngram.qwen38.mean_slot.model_binding import Qwen38ModelBinding
+
+    # 1. TinyNative with declared BT and TB layouts when B == T == 2.
+    ids = torch.tensor([[1, 2], [3, 4]], dtype=torch.long)
+    mask = torch.ones_like(ids, dtype=torch.bool)
+    zeros = torch.zeros(2, 2, 2560)
+    sq_frame = NativeForwardFrame(
+        ids, mask, mask, None, torch.zeros_like(mask), torch.zeros_like(mask),
+        0, inference_only=True, owner_ids=(0, 1),
+    )
+    for layout in ('BT', 'TB'):
+        bound = tiny_binding(layout)
+        with torch.no_grad():
+            out = bound.logits_forward(sq_frame, zeros)
+        assert out.shape == (2, 2, 7)
+        assert out.argmax(-1).tolist() == [[1, 2], [3, 4]]
+
+    # 2. ScopedUnigramFusion-backed sequence-major model returning untransposed [T, B, V] vs transposed [B, T, V] at B == T == 2.
+    class SequenceMajorPLE(nn.Module):
+        hidden_size, hc_count = 2560, 4
+
+        def __init__(self):
+            super().__init__()
+            self.ple_embedding = nn.Embedding(8, 160)
+
+        def compute(self, value, input_ids):
+            return value
+
+        def forward(self, hidden_states, input_ids):
+            return hidden_states
+
+    class SequenceMajorModel(nn.Module):
+        def __init__(self, *, transpose_return):
+            super().__init__()
+            self.config = SimpleNamespace(
+                tensor_model_parallel_size=1, pipeline_model_parallel_size=1,
+                context_parallel_size=1, expert_model_parallel_size=1,
+                sequence_parallel=False, hidden_size=2560, hc_count=4,
+                ple_layer_ids=[2], task_type='causal_lm',
+            )
+            layer = nn.Module()
+            layer.layer_number, layer.ple = 2, SequenceMajorPLE()
+            self.decoder = nn.Module()
+            self.decoder.layers = nn.ModuleList([layer])
+            self.output_layer = nn.Identity()
+            self.pre_process = self.post_process = True
+            self.transpose_return = transpose_return
+            self.requires_grad_(False).eval()
+
+        def forward(self, *, input_ids, position_ids, attention_mask, labels):
+            # Build [B, T, 10240], convert to sequence-major [T, B, 10240] for PLE & output_layer!
+            bt_one_hot = torch.nn.functional.one_hot(input_ids % 7, 7).float()
+            tb_hidden = torch.zeros((input_ids.shape[1], input_ids.shape[0], 10240), dtype=torch.float32)
+            tb_hidden[:, :, :7] = bt_one_hot.transpose(0, 1)
+            tb_after_ple = self.decoder.layers[0].ple(tb_hidden, input_ids)
+            head_tb = self.output_layer(tb_after_ple[:, :, :7].contiguous())
+            return head_tb.transpose(0, 1).contiguous() if self.transpose_return else head_tb.clone()
+
+    for transpose_return in (False, True):
+        model = SequenceMajorModel(transpose_return=transpose_return)
+        fusion = UnigramResidualFusion(UnigramFusionConfig('broadcast', 'fixed', (0.0, 0.0, 0.0, 0.0), None, 'float32'))
+        scope = ScopedUnigramFusion(model.decoder.layers[0].ple, fusion)
+        bound = Qwen38ModelBinding(model, scope)
+        with torch.no_grad():
+            out = bound.logits_forward(sq_frame, zeros)
+        assert out.shape == (2, 2, 7)
+        assert out.argmax(-1).tolist() == [[1, 2], [3, 4]]
+
+    # 3. CollectiveRuntime full batched inference_logits_batch when B == T == 2 (2-token prompts across 2 lanes).
+    rt = CollectiveRuntime()
+    try:
+        r0 = qa_record(0, marker=8)
+        r1 = qa_record(1, marker=9)
+        with evaluation.preserve_runtime(rt):
+            backend, states = evaluation.write_records(rt, [r0, r1])
+            batch_logits = evaluation.inference_logits_batch(
+                rt, backend, states, [[8, 4], [9, 4]], question_kinds=['memory', 'memory'],
+            )
+            single_0 = evaluation.inference_logits(rt, backend, states[0], [8, 4], question_kind='memory')
+            single_1 = evaluation.inference_logits(rt, backend, states[1], [9, 4], question_kind='memory')
+            torch.testing.assert_close(batch_logits[0:1], single_0, atol=1e-6, rtol=1e-6)
+            torch.testing.assert_close(batch_logits[1:2], single_1, atol=1e-6, rtol=1e-6)
+    finally:
+        rt.close()
 

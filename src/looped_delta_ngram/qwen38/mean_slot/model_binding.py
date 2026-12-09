@@ -190,12 +190,52 @@ class Qwen38ModelBinding:
         if torch.is_grad_enabled():
             raise RuntimeError('logits_forward requires disabled autograd')
         inputs = self._inputs(frame, query=False)
-        output = self.fusion_scope.run(lambda: self.model(**inputs), unigram=unigram, valid_mask=frame.address_mask)
+        batch, length = frame.input_ids.shape
+        captured_head: list[Tensor] = []
+        hook = None
+        if batch == length and batch > 1:
+            def _capture_head(module, args, head_output):
+                value = head_output[0] if isinstance(head_output, tuple) else head_output
+                if isinstance(value, Tensor):
+                    captured_head.append(value.detach())
+            hook = self.output_layer.register_forward_hook(_capture_head)
+        try:
+            output = self.fusion_scope.run(lambda: self.model(**inputs), unigram=unigram, valid_mask=frame.address_mask)
+        finally:
+            if hook is not None:
+                hook.remove()
         if not isinstance(output, Tensor) or output.layout != torch.strided or output.ndim != 3 or not output.is_floating_point() or output.device != frame.input_ids.device:
             raise ValueError('native inference must return dense floating logits')
-        batch, length = frame.input_ids.shape
-        if output.shape[:2] == (length, batch) and length != batch:
-            output = output.transpose(0, 1)
+        if batch != length:
+            if output.shape[:2] == (length, batch):
+                output = output.transpose(0, 1)
+        elif batch > 1 and output.shape[:2] == (batch, length):
+            from .fusion import ScopedUnigramFusion
+            declared_layout = getattr(self.language_model, 'layout', None)
+            if declared_layout in ('BT', 'TB'):
+                is_tb = declared_layout == 'TB'
+            elif len(captured_head) == 1 and captured_head[0].shape == output.shape:
+                head = captured_head[0]
+                head_is_tb = isinstance(self.fusion_scope, ScopedUnigramFusion)
+                same = torch.equal(output, head)
+                swapped = torch.equal(output, head.transpose(0, 1))
+                if same and swapped:
+                    is_tb = False
+                elif same and not swapped:
+                    is_tb = head_is_tb
+                elif swapped and not same:
+                    is_tb = not head_is_tb
+                else:
+                    same_matches = int((output == head).sum().item())
+                    swapped_matches = int((output == head.transpose(0, 1)).sum().item())
+                    if same_matches == swapped_matches:
+                        raise ValueError('ambiguous square [B,T,V] vs [T,B,V] logits layout')
+                    post_head_transposed = swapped_matches > same_matches
+                    is_tb = (not head_is_tb) if post_head_transposed else head_is_tb
+            else:
+                raise ValueError('cannot disambiguate square [B,T,V] vs [T,B,V] logits without output_layer observation')
+            if is_tb:
+                output = output.transpose(0, 1)
         if output.shape[:2] != (batch, length) or output.shape[2] < 1 or not bool(torch.isfinite(output).all()):
             raise ValueError('native inference logits must be finite [B,T,V]')
         return output

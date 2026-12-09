@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 
-_PATHS = ('prepared', 'calibration', 'model_path', 'verification', 'runtime_output',
+_PATHS = ('prepared', 'calibration_prepared', 'calibration', 'model_path', 'verification', 'runtime_output',
           'reference_config', 'raw_sources', 'raw_admission', 'entity_exclusions',
           'test_worlds', 'test_plan', 'test_sample', 'drift_plan', 'drift_worlds', 'drift_fixture', 'tokenizer_path',
           'source_tokenizer_path', 'archived_tokenizer', 'expert_dev')
@@ -43,6 +43,7 @@ def parser():
             item.add_argument('--max-length', type=int)
         if name in ('train', 'evaluate', 'evaluate-drift'):
             item.add_argument('--allow-calibration-reuse', action='store_true')
+            item.add_argument('--calibration-prepared')
         if name == 'train':
             item.add_argument('--resume')
             item.add_argument('--stop-after-step', type=int)
@@ -72,7 +73,7 @@ def main(argv=None):
         else:
             raise ValueError('--config is required for a new operation')
     config = load_config(config_path)
-    for key in ('prepared', 'calibration', 'expert_dev'):
+    for key in ('prepared', 'calibration_prepared', 'calibration', 'expert_dev'):
         value = getattr(args, key, None)
         if value is not None:
             config[key] = str(Path(value).resolve())

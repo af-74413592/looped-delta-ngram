@@ -479,26 +479,86 @@ def _compatible_runtime_identity(active, recorded, *, allow_reuse):
     return True
 
 
-def _calibration_reuse_receipt(runtime, config, manifest, root):
-    receipt = {
+def _verify_reused_prepared_corpus(runtime, config, manifest):
+    cal_sha = manifest['runtime'].get('prepared_sha256')
+    act_sha = runtime.identity.get('prepared_sha256')
+    if cal_sha == act_sha:
+        return {'corpus_verified': 'exact_prepared_sha256'}
+    if not isinstance(cal_sha, str) or len(cal_sha) != 64 or not isinstance(act_sha, str) or len(act_sha) != 64:
+        raise ValueError('calibration reuse requires explicit 64-hex prepared SHA256 identities')
+    active_dir = config.get('prepared')
+    cal_dir = config.get('calibration_prepared')
+    if not active_dir or not cal_dir:
+        raise ValueError('reusing calibration across reseated prepared data requires prepared and calibration_prepared')
+    from .prepare import _read, read_prepared
+    cal_root, act_root = Path(cal_dir).resolve(), Path(active_dir).resolve()
+    cal_manifest = read_prepared(cal_root)
+    act_manifest = read_prepared(act_root)
+    if digest(cal_root / 'prepared.json') != cal_sha or digest(act_root / 'prepared.json') != act_sha:
+        raise ValueError('supplied prepared or calibration_prepared directory differs from the bound SHA256')
+    for field in ('arm', 'seed', 'eos_token_id', 'tokenizer', 'frozen_inputs', 'raw', 'protected_groups', 'isolation'):
+        if cal_manifest.get(field) != act_manifest.get(field):
+            raise ValueError(f'calibration reuse rejected: prepared {field} differs from the calibrated corpus')
+    rank_files = {f'rank_{rank}.json.gz' for rank in range(4)}
+    cal_holdouts = {k: v for k, v in cal_manifest['files'].items() if k not in rank_files}
+    act_holdouts = {k: v for k, v in act_manifest['files'].items() if k not in rank_files}
+    if cal_holdouts != act_holdouts:
+        raise ValueError('calibration reuse rejected: validation, test or drift holdout artifacts differ')
+    cal_qa_meta, act_qa_meta = cal_manifest.get('qa'), act_manifest.get('qa')
+    if not isinstance(cal_qa_meta, dict) or not isinstance(act_qa_meta, dict):
+        raise ValueError('calibration reuse requires complete QA seating metadata in both prepared manifests')
+    for field in ('seed', 'window_steps', 'original_questions', 'original_family_counts'):
+        if cal_qa_meta.get(field) != act_qa_meta.get(field):
+            raise ValueError(f'calibration reuse rejected: QA course {field} differs')
+    cal_buckets, act_buckets = cal_qa_meta.get('buckets'), act_qa_meta.get('buckets')
+    if not isinstance(cal_buckets, dict) or not isinstance(act_buckets, dict) or cal_buckets.keys() != act_buckets.keys():
+        raise ValueError('calibration reuse rejected: QA source-length bucket definitions differ')
+    for key in cal_buckets:
+        if cal_buckets[key].get('input_questions') != act_buckets[key].get('input_questions'):
+            raise ValueError('calibration reuse rejected: QA bucket input question counts differ')
+    cal_qa, act_qa = {}, {}
+    for rank in range(4):
+        name = f'rank_{rank}.json.gz'
+        cal_rank = _read(cal_root / name)
+        act_rank = _read(act_root / name)
+        if cal_rank.get('raw') != act_rank.get('raw'):
+            raise ValueError('calibration reuse rejected: prepared Raw training fragments differ')
+        for target, rows in ((cal_qa, cal_rank.get('qa', [])), (act_qa, act_rank.get('qa', []))):
+            for row in rows:
+                qid = row.get('id')
+                if not isinstance(qid, str) or qid in target:
+                    raise ValueError('invalid or duplicate QA identifier in prepared rank data')
+                target[qid] = row
+    cal_dropped = {qid for bucket in cal_buckets.values() for qid in bucket.get('dropped_ids', [])}
+    act_dropped = {qid for bucket in act_buckets.values() for qid in bucket.get('dropped_ids', [])}
+    if (set(cal_qa) & cal_dropped) or (set(act_qa) & act_dropped):
+        raise ValueError('prepared QA manifest lists a retained question as dropped')
+    if (set(cal_qa) | cal_dropped) != (set(act_qa) | act_dropped):
+        raise ValueError('calibration reuse rejected: underlying QA question universe differs')
+    if len(cal_qa) + len(cal_dropped) != cal_qa_meta.get('original_questions'):
+        raise ValueError('calibration reuse rejected: QA retained plus dropped count differs from original_questions')
+    if not (set(act_qa) <= set(cal_qa)):
+        raise ValueError('calibration reuse rejected: active prepared data retains questions absent from calibration')
+    for qid, row in act_qa.items():
+        if cal_qa[qid] != row:
+            raise ValueError('calibration reuse rejected: tokenized QA record content differs')
+    return {
+        'corpus_verified': 'same_frozen_course_reseated_subset',
+        'calibration_qa_questions': len(cal_qa),
+        'active_qa_questions': len(act_qa),
+        'qa_question_delta': len(act_qa) - len(cal_qa),
+    }
+
+
+def _calibration_reuse_receipt(runtime, manifest, corpus_check):
+    return {
         'calibration_prepared_sha256': manifest['runtime'].get('prepared_sha256'),
         'active_prepared_sha256': runtime.identity.get('prepared_sha256'),
         'calibration_sources': manifest['runtime'].get('sources'),
         'active_sources': runtime.identity.get('sources'),
         'prior_block_count': manifest['prior'].get('block_count'),
+        **corpus_check,
     }
-    prepared_dir = config.get('prepared')
-    pressure_path = Path(root) / 'budget_pressure_report.json'
-    if prepared_dir and Path(prepared_dir, 'prepared.json').is_file() and pressure_path.is_file():
-        active_prepared = json.loads(Path(prepared_dir, 'prepared.json').read_bytes())
-        pressure_report = json.loads(pressure_path.read_bytes())
-        cal_qa = pressure_report.get('totals', {}).get('qa_trajectories')
-        act_qa = active_prepared.get('qa', {}).get('retained_questions')
-        if type(cal_qa) is int and type(act_qa) is int:
-            receipt['calibration_qa_questions'] = cal_qa
-            receipt['active_qa_questions'] = act_qa
-            receipt['qa_question_delta'] = act_qa - cal_qa
-    return receipt
 
 
 def bind_calibration(runtime, config, directory):
@@ -514,6 +574,7 @@ def bind_calibration(runtime, config, directory):
     policy_settings = online_settings(config)
     if settings != manifest['settings'] or not _compatible_runtime_identity(runtime.identity, manifest['runtime'], allow_reuse=allow_reuse):
         raise ValueError('native calibration runtime, prepared input or settings differ')
+    corpus_check = _verify_reused_prepared_corpus(runtime, config, manifest) if allow_reuse else None
     if manifest.get('expert') and manifest.get('expert_online_policy') != policy_settings:
         raise ValueError('native expert calibration online policy differs')
     required = {'pool.pt', 'budget_pressure_report.json'} | ({'expert.pt'} if manifest.get('expert') else set())
@@ -539,7 +600,7 @@ def bind_calibration(runtime, config, directory):
             raise ValueError('native expert evidence online policy differs')
         FrozenRouterCodeProvider(ExpertCodeConfig(**spec['config']), [RouterLogitSite(**site) for site in spec['sites']], spec['means'], threshold_evidence=ExpertThresholdEvidence.from_state_dict(spec['threshold']))
         runtime.expert_spec = spec
-    extra = {'calibration_reuse': _calibration_reuse_receipt(runtime, config, manifest, root)} if (allow_reuse and runtime.identity != manifest['runtime']) else {}
+    extra = {'calibration_reuse': _calibration_reuse_receipt(runtime, manifest, corpus_check)} if (allow_reuse and runtime.identity != manifest['runtime']) else {}
     runtime.identity = {**runtime.identity, 'calibration_sha256': manifest['identity_sha256'], 'calibration_manifest_sha256': digest(root / 'calibration.json'), 'settings': settings, 'method': runtime.module.contract(), **extra}
     # Expose the actual memory binding to callers, while capture_source keeps a
     # separate clean binding for calibration only.

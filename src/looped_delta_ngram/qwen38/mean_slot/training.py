@@ -455,7 +455,8 @@ def run_training(config, out, *, prepared=None, calibration=None, resume=None, s
     config = training_config(config)
     prepared = prepared or config['prepared']
     calibration = calibration or config['calibration']
-    with build_runtime(config, prepared=prepared, calibration=calibration) as runtime:
+    runtime_cfg = {**config, 'prepared': str(prepared)}
+    with build_runtime(runtime_cfg, prepared=prepared, calibration=calibration) as runtime:
         rank = dist.get_rank()
         data = load_prepared(prepared, rank)
         if data.prepared['planned_endpoint_updates'] < config['planned_endpoint_updates']:
