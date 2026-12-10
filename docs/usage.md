@@ -162,8 +162,9 @@ Start with [the native configuration](../configs/native_mean_slot.example.json)
 and fill every path and required numerical value. `planned_endpoint_updates`
 is explicit and configurable; sparse `--val-steps` and optional `--val-every`
 observe the complete QA/raw validation sets without selecting weights. Only the
-fixed endpoint is a formal evaluation checkpoint. `--expert-fallback` requires
-native DEV evidence from `calibrate --expert-dev`. Generation and drift use
+fixed endpoint is a formal evaluation checkpoint. `--expert-fallback` requires native DEV evidence either from `calibrate --expert-dev`
+or from a post-training sidecar produced by `prepare-expert-dev` and
+`calibrate-expert` and attached via `--expert-spec`. Generation and drift use
 source-count buckets, rank-zero copies for tail seats, exact output-ID accounting
 and synchronous EOS handling. See the native interface document for artifact,
 runtime, continuation and validation contracts.

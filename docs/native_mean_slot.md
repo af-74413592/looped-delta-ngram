@@ -112,10 +112,11 @@ memory or numerical acceptance is claimed.
 ## Native command workflow
 
 The public entry point is `python -m looped_delta_ngram.qwen38.mean_slot`.
-It exposes `prepare`, `calibrate`, `train`, `evaluate` and `evaluate-drift`.
+It exposes `prepare`, `prepare-expert-dev`, `calibrate`, `calibrate-expert`,
+`train`, `evaluate` and `evaluate-drift`.
 Importing these commands on CPU or Windows does not import the native training
-framework. `prepare` only needs the local native tokenizer and frozen inputs;
-the remaining commands use Linux `torchrun --nproc_per_node=4`.
+framework. `prepare` and `prepare-expert-dev` only need the local native tokenizer
+and frozen inputs; the remaining commands use Linux `torchrun --nproc_per_node=4`.
 
 Copy [the native example configuration](../configs/native_mean_slot.example.json).
 Replace every path before running. The planned endpoint is an explicit positive
@@ -252,9 +253,18 @@ never creates `best.pt` or `selection.json`.
 ```bash
 torchrun --standalone --nproc_per_node=4 -m looped_delta_ngram.qwen38.mean_slot evaluate --run run --split val --out answers
 torchrun --standalone --nproc_per_node=4 -m looped_delta_ngram.qwen38.mean_slot evaluate --run run --checkpoint run/step_000003.pt --split val --out intermediate_answers
-torchrun --standalone --nproc_per_node=4 -m looped_delta_ngram.qwen38.mean_slot evaluate --run run --split test --expert-fallback --out test_answers
-torchrun --standalone --nproc_per_node=4 -m looped_delta_ngram.qwen38.mean_slot evaluate-drift --run run --out drift
+python -m looped_delta_ngram.qwen38.mean_slot prepare-expert-dev --config native.json --prepared prepared --out expert_dev.json
+torchrun --standalone --nproc_per_node=4 -m looped_delta_ngram.qwen38.mean_slot calibrate-expert --run run --expert-dev expert_dev.json --expert-top-k 16 --out expert_sidecar
+torchrun --standalone --nproc_per_node=4 -m looped_delta_ngram.qwen38.mean_slot evaluate --run run --split val --expert-fallback --expert-spec expert_sidecar --out expert_val_answers
+torchrun --standalone --nproc_per_node=4 -m looped_delta_ngram.qwen38.mean_slot evaluate-drift --run run --expert-fallback --expert-spec expert_sidecar --out expert_drift
 ```
+
+When initial measurement calibration ran without `--expert-dev`, `calibrate-expert`
+publishes a standalone sidecar `expert.pt` and `expert_calibration.json` in a new
+directory without modifying `calibration.json` or invalidating existing checkpoints.
+Passing `--run` or `--checkpoint` evaluates DEV post-prune candidate rows under the
+committed trained writer; `--expert-spec` binds that sidecar artifact during
+`evaluate` or `evaluate-drift` while leaving `runtime.identity` unchanged.
 
 Independent `evaluate --split val` may read a committed `initial.pt` or
 `step_XXXXXX.pt` from the same training directory after checking its payload,

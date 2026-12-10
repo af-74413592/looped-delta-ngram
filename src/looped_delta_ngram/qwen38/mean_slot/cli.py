@@ -7,7 +7,7 @@ from pathlib import Path
 _PATHS = ('prepared', 'calibration_prepared', 'calibration', 'model_path', 'verification', 'runtime_output',
           'reference_config', 'raw_sources', 'raw_admission', 'entity_exclusions',
           'test_worlds', 'test_plan', 'test_sample', 'drift_plan', 'drift_worlds', 'drift_fixture', 'tokenizer_path',
-          'source_tokenizer_path', 'archived_tokenizer', 'expert_dev')
+          'source_tokenizer_path', 'archived_tokenizer', 'expert_dev', 'expert_spec', 'dev_worlds')
 
 
 def load_config(path):
@@ -31,17 +31,20 @@ def load_config(path):
 def parser():
     root = argparse.ArgumentParser(description=__doc__)
     commands = root.add_subparsers(dest='command', required=True)
-    for name in ('prepare', 'calibrate', 'train', 'evaluate', 'evaluate-drift'):
+    for name in ('prepare', 'prepare-expert-dev', 'calibrate', 'calibrate-expert', 'train', 'evaluate', 'evaluate-drift'):
         item = commands.add_parser(name)
         item.add_argument('--config')
         item.add_argument('--out', required=True)
         item.add_argument('--prepared')
+        if name == 'prepare-expert-dev':
+            item.add_argument('--dev-worlds')
+            item.add_argument('--max-records', type=int)
         if name in ('prepare', 'train'):
             item.add_argument('--qa-trajectories-per-update', type=int)
-        if name != 'prepare':
+        if name not in ('prepare', 'prepare-expert-dev'):
             item.add_argument('--calibration')
             item.add_argument('--max-length', type=int)
-        if name in ('train', 'evaluate', 'evaluate-drift'):
+        if name in ('calibrate-expert', 'train', 'evaluate', 'evaluate-drift'):
             item.add_argument('--allow-calibration-reuse', action='store_true')
             item.add_argument('--calibration-prepared')
         if name == 'train':
@@ -50,12 +53,17 @@ def parser():
             item.add_argument('--val-steps')
             item.add_argument('--val-every', type=int)
             item.add_argument('--eval-batch-size', type=int)
-        if name == 'calibrate':
+        if name in ('calibrate', 'calibrate-expert'):
             item.add_argument('--expert-dev')
+            item.add_argument('--expert-top-k', type=int)
+        if name == 'calibrate-expert':
+            item.add_argument('--run')
+            item.add_argument('--checkpoint')
         if name in ('evaluate', 'evaluate-drift'):
             item.add_argument('--run')
             item.add_argument('--checkpoint')
             item.add_argument('--expert-fallback', action='store_true')
+            item.add_argument('--expert-spec')
         if name == 'evaluate':
             item.add_argument('--split', choices=('val', 'test'), default='val')
             item.add_argument('--eval-batch-size', type=int)
@@ -64,6 +72,8 @@ def parser():
 
 def main(argv=None):
     args = parser().parse_args(argv)
+    if getattr(args, 'expert_spec', None) is not None and not getattr(args, 'expert_fallback', False):
+        raise ValueError('--expert-spec requires --expert-fallback')
     config_path = args.config
     if config_path is None:
         if args.command == 'train' and args.resume:
@@ -73,11 +83,12 @@ def main(argv=None):
         else:
             raise ValueError('--config is required for a new operation')
     config = load_config(config_path)
-    for key in ('prepared', 'calibration_prepared', 'calibration', 'expert_dev'):
+    for key in ('prepared', 'calibration_prepared', 'calibration', 'expert_dev', 'expert_spec', 'dev_worlds'):
         value = getattr(args, key, None)
         if value is not None:
             config[key] = str(Path(value).resolve())
-    for key in ('max_length', 'val_steps', 'val_every', 'qa_trajectories_per_update', 'eval_batch_size'):
+    for key in ('max_length', 'val_steps', 'val_every', 'qa_trajectories_per_update',
+                'eval_batch_size', 'expert_top_k'):
         value = getattr(args, key, None)
         if value is not None:
             config[key] = value
@@ -86,9 +97,26 @@ def main(argv=None):
     if args.command == 'prepare':
         from .prepare import prepare
         return prepare(config, args.out)
+    if args.command == 'prepare-expert-dev':
+        from .expert_dev import prepare_expert_dev
+        return prepare_expert_dev(
+            config, args.out,
+            prepared=config.get('prepared'),
+            dev_worlds=config.get('dev_worlds'),
+            max_records=args.max_records,
+        )
     if args.command == 'calibrate':
         from .calibration import calibrate
         return calibrate(config, args.out, prepared=config['prepared'])
+    if args.command == 'calibrate-expert':
+        from .calibration import calibrate_expert_sidecar
+        return calibrate_expert_sidecar(
+            config, args.out,
+            prepared=config['prepared'],
+            calibration=config['calibration'],
+            checkpoint=args.checkpoint,
+            run=args.run,
+        )
     if args.command == 'train':
         from .training import run_training
         return run_training(config, args.out, resume=args.resume, stop_after_step=args.stop_after_step)
@@ -99,6 +127,9 @@ def main(argv=None):
     if checkpoint is None:
         raise ValueError('evaluation requires a committed training checkpoint')
     with build_runtime(config, prepared=config['prepared'], calibration=config['calibration']) as runtime:
+        if args.expert_fallback and config.get('expert_spec') is not None:
+            from .calibration import bind_expert_spec
+            bind_expert_spec(runtime, config['expert_spec'], calibration=config['calibration'])
         receipt = load_evaluation_checkpoint(runtime, checkpoint, config['prepared'], run=args.run,
                                              split=args.split if args.command == 'evaluate' else 'test')
         if args.command == 'evaluate':

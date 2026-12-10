@@ -561,6 +561,108 @@ def _calibration_reuse_receipt(runtime, manifest, corpus_check):
     }
 
 
+def _validate_expert_spec(runtime, spec, *, training_blocks_sha256=None, policy_settings=None):
+    from .expert_code import ExpertCodeConfig, FrozenRouterCodeProvider, RouterLogitSite
+    from .expert_calibration import ExpertThresholdEvidence
+    required = {'config', 'sites', 'means', 'threshold', 'train_blocks_sha256', 'online_policy', 'online_policy_sha256'}
+    if not isinstance(spec, dict) or not required <= spec.keys() or not isinstance(spec['config'], dict):
+        raise ValueError('native expert evidence omits required configuration or threshold fields')
+    if (spec['config'].get('model_identity_sha256') != identity_sha(runtime.identity['model'])
+            or (training_blocks_sha256 is not None and spec['train_blocks_sha256'] != training_blocks_sha256)):
+        raise ValueError('native expert evidence model or TRAIN mean sample differs')
+    expected_policy = online_settings(runtime.identity.get('online_policy', {})) if policy_settings is None else policy_settings
+    if spec.get('online_policy') != expected_policy or spec.get('online_policy_sha256') != identity_sha(expected_policy):
+        raise ValueError('native expert evidence online policy differs')
+    evidence = ExpertThresholdEvidence.from_state_dict(spec['threshold'])
+    if evidence.origin != 'native_dev_zero_observed_unsupported':
+        raise ValueError('Mean-Slot expert validation requires a threshold calibrated on native DEV observations')
+    return FrozenRouterCodeProvider(
+        ExpertCodeConfig(**spec['config']),
+        [RouterLogitSite(**site) for site in spec['sites']],
+        spec['means'],
+        threshold_evidence=evidence,
+    )
+
+
+def _resolve_sidecar_expert(spec_path):
+    target = Path(spec_path)
+    if target.is_symlink():
+        raise ValueError('sidecar expert path must not be a symlink')
+    resolved = target.resolve()
+    if resolved.is_dir():
+        manifest_path = resolved / 'expert_calibration.json'
+        pt_path = resolved / 'expert.pt'
+        if (not manifest_path.is_file() or manifest_path.is_symlink()
+                or not pt_path.is_file() or pt_path.is_symlink()):
+            raise ValueError('sidecar expert directory requires expert_calibration.json and expert.pt')
+        return pt_path, manifest_path
+    if not resolved.is_file():
+        raise ValueError('sidecar expert artifact does not exist: ' + str(spec_path))
+    sibling = resolved.parent / 'expert_calibration.json'
+    if resolved.name == 'expert.pt' and sibling.is_file():
+        if sibling.is_symlink():
+            raise ValueError('sidecar expert manifest must not be a symlink')
+        return resolved, sibling
+    return resolved, None
+
+
+def bind_expert_spec(runtime, spec_path, *, calibration=None):
+    """Attach a validated sidecar expert.pt without changing runtime.identity."""
+    if runtime.module is None:
+        raise ValueError('sidecar expert binding requires an already calibrated runtime')
+    runtime.assert_online_policy()
+    before_identity = json.loads(json.dumps(runtime.identity))
+
+    def load_local():
+        pt_path, manifest_path = _resolve_sidecar_expert(spec_path)
+        pt_sha = digest(pt_path)
+        sidecar_manifest = None
+        if manifest_path is not None:
+            sidecar_manifest = json.loads(manifest_path.read_bytes())
+            body = {k: v for k, v in sidecar_manifest.items() if k != 'identity_sha256'}
+            if (sidecar_manifest.get('schema') != 'qwen38_native_sidecar_expert_calibration'
+                    or sidecar_manifest.get('status') != 'complete'
+                    or identity_sha(body) != sidecar_manifest.get('identity_sha256')
+                    or sidecar_manifest.get('files') != {'expert.pt': pt_sha}):
+                raise ValueError('sidecar expert calibration manifest is incomplete or changed')
+            bound_cal_sha = runtime.identity.get('calibration_sha256')
+            if bound_cal_sha is not None and sidecar_manifest.get('base_calibration_sha256') != bound_cal_sha:
+                raise ValueError('sidecar expert calibration binds a different base calibration')
+        training_blocks_sha = None
+        if calibration is not None:
+            cal_root = Path(calibration).resolve()
+            cal_manifest = json.loads((cal_root / 'calibration.json').read_bytes())
+            bound_cal_sha = runtime.identity.get('calibration_sha256')
+            if bound_cal_sha is not None and cal_manifest.get('identity_sha256') != bound_cal_sha:
+                raise ValueError('supplied calibration directory differs from bound runtime calibration')
+            pool_payload = torch.load(cal_root / 'pool.pt', map_location='cpu', weights_only=True)
+            if pool_payload.get('contract_sha256') != cal_manifest.get('pool_contract_sha256'):
+                raise ValueError('native pool contract differs from the calibration manifest')
+            training_blocks_sha = pool_payload['contract']['training_blocks_sha256']
+            if sidecar_manifest is not None and sidecar_manifest.get('pool_contract_sha256') != pool_payload['contract_sha256']:
+                raise ValueError('sidecar expert pool contract differs from base calibration')
+        elif sidecar_manifest is not None:
+            training_blocks_sha = sidecar_manifest.get('train_blocks_sha256')
+        spec = torch.load(pt_path, map_location='cpu', weights_only=True)
+        provider = _validate_expert_spec(runtime, spec, training_blocks_sha256=training_blocks_sha)
+        if sidecar_manifest is not None and sidecar_manifest.get('provider_identity_sha256') != provider.identity_sha256:
+            raise ValueError('sidecar expert provider identity differs from its manifest')
+        return spec, pt_sha, provider.identity_sha256
+
+    spec, pt_sha, provider_sha = _checked_local(load_local)
+    if len(set(_peers((pt_sha, provider_sha)))) != 1:
+        raise ValueError('native ranks disagree on sidecar expert artifact identity')
+    runtime.expert_spec = spec
+    if runtime.identity != before_identity:
+        raise RuntimeError('sidecar expert binding mutated runtime.identity')
+    return {
+        'expert_pt_sha256': pt_sha,
+        'provider_identity_sha256': provider_sha,
+        'min_overlap': spec['config']['min_overlap'],
+        'maximum_overlap': spec['config']['layers'] * spec['config']['top_k'],
+    }
+
+
 def bind_calibration(runtime, config, directory):
     root = Path(directory)
     manifest = json.loads((root / 'calibration.json').read_bytes())
@@ -591,14 +693,12 @@ def bind_calibration(runtime, config, directory):
     _bind_payload(runtime, settings, policy_settings, manifest['prior'], payload, root,
                   expected_corpus_sha256=expected_corpus)
     if manifest.get('expert'):
-        from .expert_code import ExpertCodeConfig, FrozenRouterCodeProvider, RouterLogitSite
-        from .expert_calibration import ExpertThresholdEvidence
         spec = torch.load(root / 'expert.pt', map_location='cpu', weights_only=True)
-        if spec['config']['model_identity_sha256'] != identity_sha(runtime.identity['model']) or spec['train_blocks_sha256'] != payload['contract']['training_blocks_sha256']:
-            raise ValueError('native expert evidence model or TRAIN mean sample differs')
-        if spec.get('online_policy') != policy_settings or spec.get('online_policy_sha256') != identity_sha(policy_settings):
-            raise ValueError('native expert evidence online policy differs')
-        FrozenRouterCodeProvider(ExpertCodeConfig(**spec['config']), [RouterLogitSite(**site) for site in spec['sites']], spec['means'], threshold_evidence=ExpertThresholdEvidence.from_state_dict(spec['threshold']))
+        _validate_expert_spec(
+            runtime, spec,
+            training_blocks_sha256=payload['contract']['training_blocks_sha256'],
+            policy_settings=policy_settings,
+        )
         runtime.expert_spec = spec
     extra = {'calibration_reuse': _calibration_reuse_receipt(runtime, manifest, corpus_check)} if (allow_reuse and runtime.identity != manifest['runtime']) else {}
     runtime.identity = {**runtime.identity, 'calibration_sha256': manifest['identity_sha256'], 'calibration_manifest_sha256': digest(root / 'calibration.json'), 'settings': settings, 'method': runtime.module.contract(), **extra}
@@ -853,3 +953,106 @@ def calibrate_expert(runtime, blocks, path, config, *, prepared):
     if len(set(_peers(evidence.identity_sha256))) != 1:
         raise ValueError('native ranks disagree on DEV threshold observations')
     return spec
+
+
+def calibrate_expert_sidecar(config, out, *, prepared=None, calibration=None, runtime=None,
+                             expert_dev=None, checkpoint=None, run=None):
+    """Publish a standalone sidecar expert.pt without mutating base calibration."""
+    from .pressure import load_training_data
+    settings = calibration_settings(config)
+    policy_settings = online_settings(config)
+    top_k = config.get('expert_top_k')
+    if type(top_k) is not int or top_k < 1:
+        raise ValueError('sidecar expert calibration requires a positive integer expert_top_k')
+    dev_path = expert_dev if expert_dev is not None else config.get('expert_dev')
+    if not isinstance(dev_path, (str, os.PathLike)) or not str(dev_path):
+        raise ValueError('sidecar expert calibration requires an explicit expert_dev path')
+    prepared_dir = Path(prepared or config['prepared']).resolve()
+    calibration_dir = Path(calibration or config['calibration']).resolve()
+    out = Path(out).resolve()
+    if out == calibration_dir or out.is_relative_to(calibration_dir) or calibration_dir.is_relative_to(out):
+        raise ValueError('sidecar expert output must be disjoint from the immutable base calibration directory')
+    resolved_checkpoint = checkpoint or (str(Path(run) / 'final.pt') if run else None)
+    runtime_cfg = {**config, 'prepared': str(prepared_dir)}
+    context = build_runtime(runtime_cfg, prepared=prepared_dir, calibration=calibration_dir) if runtime is None else nullcontext(runtime)
+    with context as active:
+        if active.module is None:
+            bind_calibration(active, runtime_cfg, calibration_dir)
+        base_manifest = _checked_local(lambda: json.loads((calibration_dir / 'calibration.json').read_bytes()))
+        pool_payload = _checked_local(lambda: torch.load(calibration_dir / 'pool.pt', map_location='cpu', weights_only=True))
+        if (active.identity.get('calibration_sha256') != base_manifest.get('identity_sha256')
+                or pool_payload.get('contract_sha256') != base_manifest.get('pool_contract_sha256')):
+            raise ValueError('bound runtime calibration differs from the base calibration directory')
+        allow_reuse = bool(runtime_cfg.get('allow_calibration_reuse', False))
+        blocks_prepared = (
+            Path(runtime_cfg['calibration_prepared']).resolve()
+            if allow_reuse and runtime_cfg.get('calibration_prepared')
+            and base_manifest['runtime'].get('prepared_sha256') != active.identity.get('prepared_sha256')
+            else prepared_dir
+        )
+        blocks = _checked_local(lambda: select_calibration_blocks(load_training_data(blocks_prepared, 0), settings['calibration_samples']))
+        blocks_sha = identity_sha(blocks)
+        if blocks_sha != pool_payload['contract']['training_blocks_sha256']:
+            raise ValueError('sidecar expert TRAIN block sample differs from bound pool.pt')
+        agreements = _peers({
+            'settings': settings,
+            'online_policy': policy_settings,
+            'runtime': active.identity,
+            'blocks_sha256': blocks_sha,
+            'expert_top_k': top_k,
+            'expert_dev': str(Path(dev_path).resolve()),
+            'checkpoint': None if resolved_checkpoint is None else str(Path(resolved_checkpoint).resolve()),
+        })
+        if any(value != agreements[0] for value in agreements):
+            raise ValueError('native sidecar expert calibration ranks disagree on runtime or settings')
+
+        def create():
+            if out.exists() and any(out.iterdir()):
+                raise FileExistsError('sidecar expert calibration output must be new or empty')
+            out.mkdir(parents=True, exist_ok=True)
+        _leader(create)
+
+        checkpoint_receipt = None
+        if resolved_checkpoint is not None:
+            from .training import load_evaluation_checkpoint
+            checkpoint_receipt = load_evaluation_checkpoint(
+                active, resolved_checkpoint, prepared_dir, run=run, split='val',
+            )
+        else:
+            active.module.eval()
+
+        spec = calibrate_expert(active, blocks, dev_path, runtime_cfg, prepared=prepared_dir)
+        provider = _validate_expert_spec(
+            active, spec,
+            training_blocks_sha256=pool_payload['contract']['training_blocks_sha256'],
+            policy_settings=policy_settings,
+        )
+
+        def save_expert():
+            with (out / 'expert.pt').open('xb') as handle:
+                torch.save(spec, handle)
+            return digest(out / 'expert.pt')
+        expert_sha = _leader(save_expert)
+        active.assert_frozen()
+        sidecar = {
+            'schema': 'qwen38_native_sidecar_expert_calibration',
+            'status': 'complete',
+            'base_calibration_sha256': base_manifest['identity_sha256'],
+            'base_calibration_manifest_sha256': digest(calibration_dir / 'calibration.json'),
+            'pool_contract_sha256': pool_payload['contract_sha256'],
+            'train_blocks_sha256': spec['train_blocks_sha256'],
+            'blocks_prepared_sha256': digest(blocks_prepared / 'prepared.json'),
+            'active_prepared_sha256': digest(prepared_dir / 'prepared.json'),
+            'settings': settings,
+            'online_policy': policy_settings,
+            'online_policy_sha256': spec['online_policy_sha256'],
+            'provider_identity_sha256': provider.identity_sha256,
+            'threshold_origin': spec['threshold']['origin'],
+            'min_overlap': spec['config']['min_overlap'],
+            'maximum_overlap': spec['config']['layers'] * spec['config']['top_k'],
+            'checkpoint': checkpoint_receipt,
+            'files': {'expert.pt': expert_sha},
+        }
+        sidecar['identity_sha256'] = identity_sha(sidecar)
+        _leader(lambda: _write_json(out / 'expert_calibration.json', sidecar))
+        return sidecar

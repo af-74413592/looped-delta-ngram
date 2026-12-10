@@ -169,8 +169,8 @@ def bucket_seats(records, seats=4):
     return groups
 
 
-def write_records(runtime, records, *, expert_fallback=False):
-    """Rebuild distinct per-lane owners across one equal-K batch of records."""
+def _write_records_with_provenance(runtime, records, *, expert_fallback=False):
+    """Rebuild distinct per-lane owners and optional active-row write provenance."""
     records = tuple(records)
     if not records:
         raise ValueError('write_records requires at least one evaluation record')
@@ -194,13 +194,55 @@ def write_records(runtime, records, *, expert_fallback=False):
         used.add(name)
         states.append(backend.create_state(name))
     states = tuple(states)
+    provenance = (
+        [{'latest': {'native': {}, 'unigram': {}}, 'contributors': {'native': {}, 'unigram': {}}}
+         for _ in records]
+        if expert_fallback else None
+    )
     for step in range(next(iter(steps))):
         inputs = tuple(SourceInput(state.owner_name, state, WriteBlock(blocks[step]))
                        for state, blocks in zip(states, all_blocks))
         encoded = backend.source_batch(inputs)
+        prev_alive = (
+            [{bank: set(getattr(state.memory, bank).rows.row_ids.tolist()) for bank in ('native', 'unigram')}
+             for state in states]
+            if provenance is not None else None
+        )
+        written_rows = None
+        if provenance is not None:
+            written_rows = []
+            for source in encoded:
+                mask = source.frame.write_mask
+                native_written = set(
+                    int(row) for row in source.observation.base.physical_rows[mask].flatten().tolist() if row > 0
+                )
+                unigram_written = set(int(token) for token in source.block_tokens)
+                written_rows.append({'native': native_written, 'unigram': unigram_written})
         states = backend.write_batch(inputs, encoded)
         if len(states) != len(records):
             raise ValueError('source writes must preserve every real evaluation lane')
+        if provenance is not None:
+            for lane, state in enumerate(states):
+                for bank in ('native', 'unigram'):
+                    now_alive = set(getattr(state.memory, bank).rows.row_ids.tolist())
+                    latest = provenance[lane]['latest'][bank]
+                    contributors = provenance[lane]['contributors'][bank]
+                    for dead in list(latest):
+                        if dead not in now_alive:
+                            latest.pop(dead, None)
+                            contributors.pop(dead, None)
+                    for row_id in written_rows[lane][bank] & now_alive:
+                        latest[row_id] = step
+                        if row_id in prev_alive[lane][bank] and row_id in contributors:
+                            contributors[row_id].add(step)
+                        else:
+                            contributors[row_id] = {step}
+    return backend, states, provenance
+
+
+def write_records(runtime, records, *, expert_fallback=False):
+    """Rebuild distinct per-lane owners across one equal-K batch of records."""
+    backend, states, _ = _write_records_with_provenance(runtime, records, expert_fallback=expert_fallback)
     return backend, states
 
 
@@ -449,6 +491,140 @@ def _ordered_rows(runtime, local, records):
     return [indexed[identifier] for identifier in expected]
 
 
+def _resolve_supported_write_blocks(runtime, record):
+    kind = record.get('kind')
+    if kind in ('absent', 'common'):
+        return True, frozenset()
+    if kind != 'memory':
+        return False, frozenset()
+    blocks = [list(block) for block in source_blocks(record)]
+    explicit = record.get('support_write_block_indices')
+    if isinstance(explicit, (list, tuple)):
+        if explicit and all(type(idx) is int and 0 <= idx < len(blocks) for idx in explicit):
+            return True, frozenset(explicit)
+        return False, frozenset()
+    recall = record.get('reference', {}).get('recall')
+    encode_fn = getattr(getattr(runtime, 'tokenizer', None), 'encode', None)
+    if not isinstance(recall, list) or not recall or not callable(encode_fn):
+        return False, frozenset()
+    from ...common import text
+    matched = set()
+    for line in recall:
+        if not isinstance(line, str) or not line.strip():
+            return False, frozenset()
+        chunks = text.tokenize_source_blocks(runtime.tokenizer, [line], max_block_tokens=128)
+        if not chunks:
+            return False, frozenset()
+        hits = [
+            start for start in range(len(blocks) - len(chunks) + 1)
+            if blocks[start:start + len(chunks)] == chunks
+        ]
+        if len(hits) != 1:
+            return False, frozenset()
+        matched.update(range(hits[0], hits[0] + len(chunks)))
+    return True, frozenset(matched)
+
+
+def _summarize_question_expert_reads(events, lane_provenance, *, label_known, supported_blocks, trajectory_tokens):
+    by_bank = {bank: {'query_reads': 0, 'exact': 0, 'borrowed': 0, 'miss': 0} for bank in ('native', 'unigram')}
+    code_supported = code_unsupported = value_supported = value_unsupported = indeterminate = 0
+    for event in events:
+        if not 0 <= event.token_position < trajectory_tokens:
+            continue
+        bucket = by_bank[event.bank]
+        bucket['query_reads'] += 1
+        bucket[event.outcome] += 1
+        if event.outcome == 'borrowed':
+            row_id = event.selected_row
+            latest_block = lane_provenance['latest'][event.bank].get(row_id)
+            contributor_blocks = lane_provenance['contributors'][event.bank].get(row_id)
+            if not label_known or latest_block is None or contributor_blocks is None:
+                indeterminate += 1
+            else:
+                if latest_block in supported_blocks:
+                    code_supported += 1
+                else:
+                    code_unsupported += 1
+                if contributor_blocks & supported_blocks:
+                    value_supported += 1
+                else:
+                    value_unsupported += 1
+    query_reads = sum(item['query_reads'] for item in by_bank.values())
+    exact = sum(item['exact'] for item in by_bank.values())
+    borrowed = sum(item['borrowed'] for item in by_bank.values())
+    rejected = sum(item['miss'] for item in by_bank.values())
+    exact_misses = borrowed + rejected
+    determinate = code_supported + code_unsupported
+    return {
+        'trajectory_tokens': trajectory_tokens,
+        'query_reads': query_reads,
+        'exact_hits': exact,
+        'exact_misses': exact_misses,
+        'borrowed': borrowed,
+        'rejected_misses': rejected,
+        'borrow_rate_given_miss': borrowed / exact_misses if exact_misses else None,
+        'support_label_known': label_known,
+        'supported_write_blocks': sorted(supported_blocks) if label_known else None,
+        'determinate_borrows': determinate,
+        'indeterminate_borrows': indeterminate,
+        'code_source_supported_borrows': code_supported,
+        'code_source_unsupported_borrows': code_unsupported,
+        'value_contributor_supported_borrows': value_supported,
+        'value_contributor_unsupported_borrows': value_unsupported,
+        'by_bank': by_bank,
+    }
+
+
+def _aggregate_expert_reads(rows):
+    by_bank = {bank: {'query_reads': 0, 'exact': 0, 'borrowed': 0, 'miss': 0} for bank in ('native', 'unigram')}
+    for row in rows:
+        info = row['expert_reads']
+        for bank in ('native', 'unigram'):
+            for field in ('query_reads', 'exact', 'borrowed', 'miss'):
+                by_bank[bank][field] += info['by_bank'][bank][field]
+    query_reads = sum(row['expert_reads']['query_reads'] for row in rows)
+    exact_hits = sum(row['expert_reads']['exact_hits'] for row in rows)
+    exact_misses = sum(row['expert_reads']['exact_misses'] for row in rows)
+    borrowed = sum(row['expert_reads']['borrowed'] for row in rows)
+    rejected = sum(row['expert_reads']['rejected_misses'] for row in rows)
+
+    def support_block(subset):
+        determinate = sum(r['expert_reads']['determinate_borrows'] for r in subset)
+        indeterminate = sum(r['expert_reads']['indeterminate_borrows'] for r in subset)
+        code_sup = sum(r['expert_reads']['code_source_supported_borrows'] for r in subset)
+        code_unsup = sum(r['expert_reads']['code_source_unsupported_borrows'] for r in subset)
+        val_sup = sum(r['expert_reads']['value_contributor_supported_borrows'] for r in subset)
+        val_unsup = sum(r['expert_reads']['value_contributor_unsupported_borrows'] for r in subset)
+        sub_borrows = sum(r['expert_reads']['borrowed'] for r in subset)
+        return {
+            'questions': len(subset),
+            'label_known_questions': sum(bool(r['expert_reads']['support_label_known']) for r in subset),
+            'borrowed': sub_borrows,
+            'determinate_borrows': determinate,
+            'indeterminate_borrows': indeterminate,
+            'label_coverage': determinate / sub_borrows if sub_borrows else None,
+            'code_source_supported': code_sup,
+            'code_source_unsupported': code_unsup,
+            'code_source_unsupported_rate': code_unsup / determinate if determinate else None,
+            'value_contributor_supported': val_sup,
+            'value_contributor_unsupported': val_unsup,
+            'value_contributor_unsupported_rate': val_unsup / determinate if determinate else None,
+        }
+
+    return {
+        'deduplication': 'first causal read per trajectory token before first EOS; duplicate tail seats excluded',
+        'query_reads': query_reads,
+        'exact_hits': exact_hits,
+        'exact_misses': exact_misses,
+        'borrowed': borrowed,
+        'rejected_misses': rejected,
+        'borrow_rate_given_miss': borrowed / exact_misses if exact_misses else None,
+        'by_bank': by_bank,
+        'all_questions_support_proxy': support_block(rows),
+        'memory_questions_support_proxy': support_block([row for row in rows if row['kind'] == 'memory']),
+    }
+
+
 def evaluate_records(runtime, records, *, split='val', expert_fallback=False, max_new_tokens=256,
                      plan=None, formal=False, batch_size=1):
     """Evaluate an explicitly registered record list; also supports small CPU fixtures."""
@@ -463,12 +639,41 @@ def evaluate_records(runtime, records, *, split='val', expert_fallback=False, ma
         for group in seats:
             seat_positions = [rank * batch_size + lane for lane in range(batch_size)]
             lane_records = [records[group['indices'][pos]] for pos in seat_positions]
-            backend, states = write_records(runtime, lane_records, expert_fallback=expert_fallback)
-            generations = greedy_generate_batch(runtime, backend, states,
-                [record['prompt_ids'] for record in lane_records],
-                question_kinds=[record['kind'] for record in lane_records],
-                max_new_tokens=max_new_tokens)
-            for pos, record, generation in zip(seat_positions, lane_records, generations):
+            backend, states, provenance = _write_records_with_provenance(
+                runtime, lane_records, expert_fallback=expert_fallback,
+            )
+            observe_fn = getattr(getattr(backend, 'read_scope', None), 'observe_expert_reads', None)
+            lane_events = None
+            if expert_fallback and callable(observe_fn):
+                owner_to_lane = {state.owner_id: lane for lane, state in enumerate(states)}
+                seen_positions = [set() for _ in states]
+                lane_events = [[] for _ in states]
+
+                def record_event(event):
+                    if event.phase != 'query':
+                        return
+                    lane = owner_to_lane.get(event.owner_id)
+                    if lane is None:
+                        return
+                    key = (event.token_position, event.bank, event.native_head)
+                    if key in seen_positions[lane]:
+                        return
+                    seen_positions[lane].add(key)
+                    lane_events[lane].append(event)
+
+                with observe_fn(record_event):
+                    generations = greedy_generate_batch(
+                        runtime, backend, states,
+                        [record['prompt_ids'] for record in lane_records],
+                        question_kinds=[record['kind'] for record in lane_records],
+                        max_new_tokens=max_new_tokens,
+                    )
+            else:
+                generations = greedy_generate_batch(runtime, backend, states,
+                    [record['prompt_ids'] for record in lane_records],
+                    question_kinds=[record['kind'] for record in lane_records],
+                    max_new_tokens=max_new_tokens)
+            for lane, (pos, record, generation) in enumerate(zip(seat_positions, lane_records, generations)):
                 if pos < group['real_seats']:
                     row = {key: record[key] for key in ('id', 'world_id', 'question_id', 'family', 'kind', 'stratum', 'group_id', 'split')}
                     if plan is not None:
@@ -476,6 +681,14 @@ def evaluate_records(runtime, records, *, split='val', expert_fallback=False, ma
                     row.update(readout_arm='R', reference=record['reference'], generation=generation)
                     scores = score_row(row, arm='R')
                     row['score'] = {key: scores[key] for key in ('strict_answer_correct', 'lenient_answer_correct', 'normalized_em')}
+                    if lane_events is not None:
+                        known, sup_blocks = _resolve_supported_write_blocks(runtime, record)
+                        traj_tokens = generation['prompt_tokens'] + generation['generated_tokens']
+                        row['expert_reads'] = _summarize_question_expert_reads(
+                            lane_events[lane], provenance[lane],
+                            label_known=known, supported_blocks=sup_blocks,
+                            trajectory_tokens=traj_tokens,
+                        )
                     local.append(row)
     rows = _ordered_rows(runtime, local, records)
     strata = VALIDATION_STRATA if formal else sorted({record['stratum'] for record in records})
@@ -488,7 +701,8 @@ def evaluate_records(runtime, records, *, split='val', expert_fallback=False, ma
         optimizer_steps=0, records_sha256=admission['records_sha256'],
         duplicate_seats_discarded=sum(total_seats-group['real_seats'] for group in seats),
         synchronized_groups=len(seats), expert_parallel_size=size,
-        **({'eval_batch_size': batch_size} if batch_size != 1 else {}))
+        **({'eval_batch_size': batch_size} if batch_size != 1 else {}),
+        **({'expert_reads': _aggregate_expert_reads(rows)} if rows and all('expert_reads' in row for row in rows) else {}))
     return rows, summary
 
 
