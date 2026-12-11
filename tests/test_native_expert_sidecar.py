@@ -505,6 +505,34 @@ def test_prepare_expert_dev_excludes_eval_items_maps_multichunk_spans_and_subsam
             tokenizer=tokenizer, dev_worlds=leaked_file,
         )
 
+    # Changed chat_template with identical vocabulary and EOS must fail closed.
+    bad_template_tok = NativeTokenizer()
+    bad_template_tok.chat_template = 'changed-chat-template'
+    with pytest.raises(ValueError, match='chat_template'):
+        expert_dev.prepare_expert_dev(
+            {'prepared': str(prepared_dir)}, tmp_path / 'bad_template_dev.json',
+            tokenizer=bad_template_tok,
+        )
+
+    # Changed tokenizer_config.json SHA256 with identical in-memory chat_template must also fail closed.
+    tok_dir_a = tmp_path / 'tok_a'
+    tok_dir_b = tmp_path / 'tok_b'
+    tok_dir_a.mkdir()
+    tok_dir_b.mkdir()
+    for folder, cfg_bytes in ((tok_dir_a, b'{"chat_template":"a"}'), (tok_dir_b, b'{"chat_template":"b"}')):
+        (folder / 'tokenizer.json').write_bytes(b'{"vocab":{}}')
+        (folder / 'tokenizer_config.json').write_bytes(cfg_bytes)
+    prepared_with_files = tmp_path / 'prepared_tok_files'
+    prep.prepare(
+        {'planned_endpoint_updates': 9, 'qa_trajectories_per_update': 1, 'tokenizer_path': str(tok_dir_a)},
+        prepared_with_files, tokenizer=tokenizer,
+    )
+    with pytest.raises(ValueError, match='tokenizer_config.json'):
+        expert_dev.prepare_expert_dev(
+            {'prepared': str(prepared_with_files), 'tokenizer_path': str(tok_dir_b)},
+            tmp_path / 'bad_tok_cfg_dev.json', tokenizer=tokenizer,
+        )
+
 
 def test_sidecar_expert_calibration_reuse_preserves_base_calibration_and_checkpoint_identity(tmp_path, monkeypatch):
     bundle = _bundle_with_heldout_dev_questions()
@@ -614,28 +642,48 @@ def test_sidecar_expert_calibration_reuse_preserves_base_calibration_and_checkpo
     }
     assert after_snapshot == cal_snapshot
 
+    # Bare expert.pt without sibling expert_calibration.json must be rejected.
+    bare_renamed = tmp_path / 'bare_copy.pt'
+    bare_renamed.write_bytes((sidecar_dir / 'expert.pt').read_bytes())
+    bare_dir = tmp_path / 'bare_dir'
+    bare_dir.mkdir()
+    (bare_dir / 'expert.pt').write_bytes((sidecar_dir / 'expert.pt').read_bytes())
+
     # 6. Bind sidecar expert.pt on a fresh B=2 evaluation runtime: runtime.identity MUST match
     #    expected_checkpoint_runtime_identity bit-for-bit, and VAL + drift + borrow telemetry must run!
     rt_eval = SidecarRuntime(prepared_b2, tokenizer)
     try:
         calibration.bind_calibration(rt_eval, run_cfg, cal_dir)
         assert rt_eval.identity == expected_checkpoint_runtime_identity
-        receipt = calibration.bind_expert_spec(rt_eval, sidecar_dir, calibration=cal_dir)
+        for invalid_spec in (bare_renamed, bare_dir, bare_dir / 'expert.pt'):
+            with pytest.raises(ValueError, match='expert_calibration.json'):
+                calibration.bind_expert_spec(rt_eval, invalid_spec, calibration=cal_dir)
+        assert rt_eval.expert_spec is None
+
+        receipt = calibration.bind_expert_spec(rt_eval, sidecar_dir / 'expert.pt', calibration=cal_dir)
+        assert receipt == calibration.bind_expert_spec(rt_eval, sidecar_dir, calibration=cal_dir)
         assert receipt['expert_pt_sha256'] == sidecar_manifest['files']['expert.pt']
+        assert receipt['sidecar_calibration_sha256'] == sidecar_manifest['identity_sha256']
+        assert receipt['base_calibration_sha256'] == cal_manifest['identity_sha256']
         assert rt_eval.identity == expected_checkpoint_runtime_identity
         assert rt_eval.expert_spec is not None
 
-        # Set threshold to 0 on a copy of expert_spec to force deterministic accepted borrows on exact misses,
-        # and verify causal trajectory deduplication + donor write-block support accounting!
         val_records = prep.load_evaluation_records(prepared_b2, 'val')[:3]
+        with pytest.raises(ValueError, match='expert_fallback=True'):
+            evaluation.evaluate_records(
+                rt_eval, val_records, split='val', expert_fallback=False,
+                batch_size=2, expert_receipt=receipt,
+            )
         rows_off, summary_off = evaluation.evaluate_records(
             rt_eval, val_records, split='val', expert_fallback=False, batch_size=2,
         )
         assert 'expert_reads' not in summary_off and all('expert_reads' not in r for r in rows_off)
+        assert 'expert_calibration' not in summary_off
 
         rows_on, summary_on = evaluation.evaluate_records(
             rt_eval, val_records, split='val', expert_fallback=True, batch_size=2,
         )
+        assert summary_on['expert_calibration'] == receipt
         assert 'expert_reads' in summary_on
         agg = summary_on['expert_reads']
         for row in rows_on:
@@ -659,6 +707,7 @@ def test_sidecar_expert_calibration_reuse_preserves_base_calibration_and_checkpo
         drift_rows = prep.load_drift_records(prepared_b2)[:1]
         d_rows, d_summary = drift.evaluate_drift_records(rt_eval, drift_rows, expert_fallback=True)
         assert len(d_rows) == 16 and d_summary['expert_fallback'] is True
+        assert d_summary['expert_calibration'] == receipt
 
         # Reject mismatched online policy on bind_expert_spec!
         rt_wrong_policy = SidecarRuntime(prepared_b2, tokenizer)
@@ -737,9 +786,26 @@ def test_cli_wires_prepare_expert_dev_calibrate_expert_and_sidecar_evaluation(tm
         events.append(('build_runtime', dict(rt.identity)))
         yield rt
 
+    fake_receipt = {
+        'source': 'sidecar',
+        'sidecar_calibration_sha256': '1' * 64,
+        'sidecar_manifest_sha256': '2' * 64,
+        'base_calibration_sha256': '3' * 64,
+        'pool_contract_sha256': '4' * 64,
+        'train_blocks_sha256': '5' * 64,
+        'expert_pt_sha256': '6' * 64,
+        'provider_identity_sha256': '7' * 64,
+        'threshold_identity_sha256': '8' * 64,
+        'threshold_origin': 'native_dev_zero_observed_unsupported',
+        'min_overlap': 3,
+        'maximum_overlap': 4,
+        'checkpoint': None,
+    }
+
     def fake_bind_expert_spec(runtime, spec_path, *, calibration=None):
         events.append(('bind_expert_spec', spec_path, calibration, dict(runtime.identity)))
         runtime.expert_spec = {'bound': True}
+        return dict(fake_receipt)
 
     def fake_load_ckpt(runtime, checkpoint, prepared, *, run=None, split='test'):
         # Verify runtime.identity is still untouched when load_evaluation_checkpoint runs!
@@ -755,11 +821,15 @@ def test_cli_wires_prepare_expert_dev_calibrate_expert_and_sidecar_evaluation(tm
     monkeypatch.setattr(prep, 'load_drift_records', lambda p: ['drift-rows'])
     monkeypatch.setattr(
         evaluation, 'evaluate',
-        lambda rt, recs, out, **kw: events.append(('evaluate', kw['expert_fallback'], kw['batch_size'])) or {'eval': True},
+        lambda rt, recs, out, **kw: events.append((
+            'evaluate', kw['expert_fallback'], kw['batch_size'], kw['expert_receipt'],
+        )) or {'eval': True},
     )
     monkeypatch.setattr(
         drift, 'evaluate_drift',
-        lambda rt, recs, out, **kw: events.append(('drift', kw['expert_fallback'])) or {'drift': True},
+        lambda rt, recs, out, **kw: events.append((
+            'drift', kw['expert_fallback'], kw['expert_receipt'],
+        )) or {'drift': True},
     )
 
     assert cli.main([
@@ -776,3 +846,72 @@ def test_cli_wires_prepare_expert_dev_calibrate_expert_and_sidecar_evaluation(tm
         'build_runtime', 'bind_expert_spec', 'load_ckpt', 'evaluate',
         'build_runtime', 'bind_expert_spec', 'load_ckpt', 'drift',
     ]
+    assert events[3][3] == fake_receipt
+    assert events[7][2] == fake_receipt
+
+
+def test_formal_evaluate_and_drift_publish_sidecar_provenance_to_summary_and_protocol(tmp_path, monkeypatch):
+    from native_collective_fixture import CollectiveRuntime, drift_records, validation_records
+
+    receipt = {
+        'source': 'sidecar',
+        'sidecar_calibration_sha256': '1' * 64,
+        'sidecar_manifest_sha256': '2' * 64,
+        'base_calibration_sha256': '3' * 64,
+        'pool_contract_sha256': '4' * 64,
+        'train_blocks_sha256': '5' * 64,
+        'expert_pt_sha256': '6' * 64,
+        'provider_identity_sha256': '7' * 64,
+        'threshold_identity_sha256': '8' * 64,
+        'threshold_origin': 'native_dev_zero_observed_unsupported',
+        'min_overlap': 2,
+        'maximum_overlap': 4,
+        'checkpoint': None,
+    }
+    rt = CollectiveRuntime()
+    monkeypatch.setattr('torch.distributed.all_reduce', lambda *a, **k: None)
+    monkeypatch.setattr(evaluation, 'collective_info', lambda runtime: (0, 4, None))
+    monkeypatch.setattr(drift, 'collective_info', lambda runtime: (0, 4, None))
+    monkeypatch.setattr(
+        evaluation, '_ordered_rows',
+        lambda runtime, local, records: [
+            next(row for row in local if row['id'] == rec['id']) for rec in records
+        ],
+    )
+    monkeypatch.setattr(evaluation, 'gather_objects', lambda runtime, value: [value] * 4)
+    monkeypatch.setattr(drift, 'gather_objects', lambda runtime, value: [value, [], [], []])
+    try:
+        # Simulate single-rank execution covering all seats so formal 320 / 16-world checks pass fast.
+        monkeypatch.setattr(
+            evaluation, 'bucket_seats',
+            lambda records, seats=4: [
+                {'source_blocks': 1, 'indices': [i] * seats, 'real_seats': 1}
+                for i in range(len(records))
+            ],
+        )
+        monkeypatch.setattr(
+            drift, 'bucket_seats',
+            lambda records, seats=4: [
+                {'source_blocks': len(rec['source_blocks']), 'indices': [i] * seats, 'real_seats': 1}
+                for i, rec in enumerate(records)
+            ],
+        )
+        qa_out = tmp_path / 'formal_qa'
+        qa_summary = evaluation.evaluate(
+            rt, validation_records(), qa_out,
+            split='val', expert_fallback=True, expert_receipt=receipt,
+        )
+        assert qa_summary['expert_calibration'] == receipt
+        assert json.loads((qa_out / 'summary.json').read_text(encoding='utf8'))['expert_calibration'] == receipt
+        assert json.loads((qa_out / 'protocol.json').read_text(encoding='utf8'))['expert_calibration'] == receipt
+
+        drift_out = tmp_path / 'formal_drift'
+        drift_summary = drift.evaluate_drift(
+            rt, drift_records(), drift_out,
+            expert_fallback=True, expert_receipt=receipt,
+        )
+        assert drift_summary['expert_calibration'] == receipt
+        assert json.loads((drift_out / 'summary.json').read_text(encoding='utf8'))['expert_calibration'] == receipt
+        assert json.loads((drift_out / 'protocol.json').read_text(encoding='utf8'))['expert_calibration'] == receipt
+    finally:
+        rt.close()

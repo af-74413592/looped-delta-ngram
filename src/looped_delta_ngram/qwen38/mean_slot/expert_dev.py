@@ -41,10 +41,13 @@ def _load_external_worlds(path):
 
 def _resolve_tokenizer_sha256(config, prepared_manifest, tokenizer_binding):
     prepared_tok = prepared_manifest.get('tokenizer', {})
+    for filename in ('tokenizer.json', 'tokenizer_config.json'):
+        expected_file = prepared_tok.get('files', {}).get(filename)
+        actual_file = tokenizer_binding.get('files', {}).get(filename)
+        if expected_file is not None and actual_file is not None and expected_file != actual_file:
+            raise ValueError(f'expert DEV {filename} differs from the prepared manifest')
     expected = prepared_tok.get('files', {}).get('tokenizer.json')
     actual = tokenizer_binding.get('files', {}).get('tokenizer.json')
-    if expected is not None and actual is not None and expected != actual:
-        raise ValueError('expert DEV tokenizer.json differs from the prepared manifest')
     if expected is not None:
         return expected
     if actual is not None:
@@ -162,8 +165,9 @@ def prepare_expert_dev(config, out, *, prepared=None, tokenizer=None, dev_worlds
     tokenizer_binding = native_tokenizer_contract(tokenizer, tok_cfg)
     prepared_tok = prepared_manifest.get('tokenizer', {})
     if (prepared_tok.get('eos_token_id') != tokenizer_binding['eos_token_id']
-            or prepared_tok.get('vocabulary_sha256') != tokenizer_binding['vocabulary_sha256']):
-        raise ValueError('expert DEV tokenizer vocabulary or EOS differs from prepared data')
+            or prepared_tok.get('vocabulary_sha256') != tokenizer_binding['vocabulary_sha256']
+            or prepared_tok.get('chat_template') != tokenizer_binding['chat_template']):
+        raise ValueError('expert DEV tokenizer vocabulary, chat_template or EOS differs from prepared data')
     tokenizer_sha256 = _resolve_tokenizer_sha256(tok_cfg, prepared_manifest, tokenizer_binding)
     eos = tokenizer_binding['eos_token_id']
 

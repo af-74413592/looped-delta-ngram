@@ -127,9 +127,10 @@ def main(argv=None):
     if checkpoint is None:
         raise ValueError('evaluation requires a committed training checkpoint')
     with build_runtime(config, prepared=config['prepared'], calibration=config['calibration']) as runtime:
+        expert_receipt = None
         if args.expert_fallback and config.get('expert_spec') is not None:
             from .calibration import bind_expert_spec
-            bind_expert_spec(runtime, config['expert_spec'], calibration=config['calibration'])
+            expert_receipt = bind_expert_spec(runtime, config['expert_spec'], calibration=config['calibration'])
         receipt = load_evaluation_checkpoint(runtime, checkpoint, config['prepared'], run=args.run,
                                              split=args.split if args.command == 'evaluate' else 'test')
         if args.command == 'evaluate':
@@ -137,10 +138,10 @@ def main(argv=None):
             eval_batch = config.get('eval_batch_size', config.get('qa_trajectories_per_update', 1))
             return evaluate(runtime, load_evaluation_records(config['prepared'], args.split), args.out,
                             split=args.split, expert_fallback=args.expert_fallback, checkpoint_receipt=receipt,
-                            batch_size=eval_batch)
+                            batch_size=eval_batch, expert_receipt=expert_receipt)
         from .drift import evaluate_drift
         return evaluate_drift(runtime, load_drift_records(config['prepared']), args.out,
-                              expert_fallback=args.expert_fallback)
+                              expert_fallback=args.expert_fallback, expert_receipt=expert_receipt)
 
 
 if __name__ == '__main__':

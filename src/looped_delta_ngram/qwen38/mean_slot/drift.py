@@ -10,12 +10,15 @@ import torch
 from ...common.drift import THRESHOLDS, distribution_metrics
 from .evaluation import (bucket_seats, canonical_sha256, collective_info, collective_preflight,
     gather_objects, inference_logits, memory_sha256, preserve_runtime, publish_results,
-    source_blocks, token_ids, write_record)
+    resolve_expert_receipt, source_blocks, token_ids, write_record)
 
 
-def _preflight(runtime, records, expert_fallback):
+def _preflight(runtime, records, expert_fallback, expert_receipt=None):
     if not records or type(expert_fallback) is not bool:
         raise ValueError('native drift requires records and an explicit expert mode')
+    resolved_expert = resolve_expert_receipt(
+        runtime, expert_fallback=expert_fallback, expert_receipt=expert_receipt,
+    )
     seen = set()
     for record in records:
         identifier = record.get('id')
@@ -38,7 +41,7 @@ def _preflight(runtime, records, expert_fallback):
     if runtime.max_length < 128:
         raise ValueError('native drift requires room for a complete natural segment')
     return dict(records_sha256=canonical_sha256(records), expert_fallback=expert_fallback,
-                max_length=runtime.max_length)
+                max_length=runtime.max_length, expert_calibration=resolved_expert)
 
 
 def measure_world(runtime, backend, state, record):
@@ -83,9 +86,9 @@ def aggregate(rows):
         top1_flip_rate=flips/count, empty_logits_exact=all(row['empty_logits_exact'] for row in rows))
 
 
-def evaluate_drift_records(runtime, records, *, expert_fallback=False):
+def evaluate_drift_records(runtime, records, *, expert_fallback=False, expert_receipt=None):
     records = list(records)
-    admitted = collective_preflight(runtime, lambda: _preflight(runtime, records, expert_fallback))
+    admitted = collective_preflight(runtime, lambda: _preflight(runtime, records, expert_fallback, expert_receipt))
     rank, size, _ = collective_info(runtime)
     seats, local = bucket_seats(records, size), []
     with preserve_runtime(runtime):
@@ -118,18 +121,21 @@ def evaluate_drift_records(runtime, records, *, expert_fallback=False):
         parameters_unchanged=True, gradients_unchanged=True, rng_preserved=True, memory_readonly=True,
         natural_text_written=False, optimizer_steps=0, selects_checkpoint=False, selection_candidate=False,
         records_sha256=admitted['records_sha256'], expert_fallback=expert_fallback, expert_parallel_size=size,
-        synchronized_groups=len(seats), duplicate_seats_discarded=sum(size-group['real_seats'] for group in seats))
+        synchronized_groups=len(seats), duplicate_seats_discarded=sum(size-group['real_seats'] for group in seats),
+        **({'expert_calibration': dict(admitted['expert_calibration'])} if admitted['expert_calibration'] is not None else {}))
     return rows, summary
 
 
-def evaluate_drift(runtime, records, out, *, expert_fallback=False):
+def evaluate_drift(runtime, records, out, *, expert_fallback=False, expert_receipt=None):
     records = list(records)
     def admission():
         if len(records) != 16 or collective_info(runtime)[1] != 4:
             raise ValueError('formal native drift requires all sixteen worlds on four expert ranks')
         return dict(worlds=16)
     collective_preflight(runtime, admission)
-    rows, summary = evaluate_drift_records(runtime, records, expert_fallback=expert_fallback)
+    rows, summary = evaluate_drift_records(
+        runtime, records, expert_fallback=expert_fallback, expert_receipt=expert_receipt,
+    )
     if len(rows) != 256 or summary['global_token_weighted']['tokens'] != 32768:
         raise RuntimeError('native drift did not retain the complete frozen token budget')
     protocol = dict(schema='qwen38_native_drift_protocol', records_sha256=canonical_sha256(records),
@@ -137,5 +143,6 @@ def evaluate_drift(runtime, records, out, *, expert_fallback=False):
         source_tokenization='prepared native tokenizer IDs', natural_text_written=False,
         baseline='independent empty owner memory in the same native expert stack',
         duplicate_policy='copy group rank zero, execute all segments and discard copied worlds',
-        expert_fallback=expert_fallback, checkpoint_policy='fixed_endpoint', selects_checkpoint=False)
+        expert_fallback=expert_fallback, checkpoint_policy='fixed_endpoint', selects_checkpoint=False,
+        **({'expert_calibration': dict(summary['expert_calibration'])} if 'expert_calibration' in summary else {}))
     return publish_results(runtime, out, rows=rows, summary=summary, protocol=protocol, rows_name='segments.jsonl')

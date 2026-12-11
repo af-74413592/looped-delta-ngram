@@ -430,11 +430,43 @@ def greedy_generate_batch(runtime, backend, states, prompt_sequences, *, questio
     return results
 
 
-def _qa_preflight(runtime, records, *, split, expert_fallback, max_new_tokens, plan, formal, batch_size=1):
+def resolve_expert_receipt(runtime, *, expert_fallback, expert_receipt=None):
+    if not expert_fallback:
+        if expert_receipt is not None:
+            raise ValueError('expert_receipt requires expert_fallback=True')
+        return None
+    bound = getattr(runtime, 'sidecar_expert_receipt', None)
+    if expert_receipt is None:
+        expert_receipt = bound
+    elif bound is not None and dict(expert_receipt) != dict(bound):
+        raise ValueError('supplied expert_receipt differs from the bound sidecar expert spec')
+    if expert_receipt is None:
+        return None
+    required = {
+        'source', 'sidecar_calibration_sha256', 'sidecar_manifest_sha256',
+        'base_calibration_sha256', 'pool_contract_sha256', 'train_blocks_sha256',
+        'expert_pt_sha256', 'provider_identity_sha256', 'threshold_identity_sha256',
+        'threshold_origin', 'min_overlap', 'maximum_overlap',
+    }
+    if not isinstance(expert_receipt, dict) or not required <= expert_receipt.keys():
+        raise ValueError('expert_receipt omits required sidecar provenance fields')
+    spec = getattr(runtime, 'expert_spec', None)
+    if isinstance(spec, dict) and isinstance(spec.get('config'), dict):
+        if (spec['config'].get('min_overlap') != expert_receipt['min_overlap']
+                or spec['config'].get('calibration_sha256') != expert_receipt['threshold_identity_sha256']):
+            raise ValueError('expert_receipt threshold differs from runtime.expert_spec')
+    return dict(expert_receipt)
+
+
+def _qa_preflight(runtime, records, *, split, expert_fallback, max_new_tokens, plan, formal,
+                  batch_size=1, expert_receipt=None):
     if (split not in ('val', 'test') or type(expert_fallback) is not bool or type(formal) is not bool
             or type(max_new_tokens) is not int or max_new_tokens != 256
             or type(batch_size) is not int or batch_size < 1):
         raise ValueError('native QA requires an explicit split, boolean expert mode, positive batch_size and 256-token ceiling')
+    resolved_expert = resolve_expert_receipt(
+        runtime, expert_fallback=expert_fallback, expert_receipt=expert_receipt,
+    )
     if not records:
         raise ValueError('native QA records are empty')
     identifiers = set()
@@ -478,7 +510,8 @@ def _qa_preflight(runtime, records, *, split, expert_fallback, max_new_tokens, p
             raise ValueError('native QA strata differ from the complete registered plan')
     return dict(records_sha256=canonical_sha256(records), split=split, expert_fallback=expert_fallback,
         max_new_tokens=max_new_tokens, max_length=runtime.max_length, eos_token_id=eos, formal=formal,
-        batch_size=batch_size, plan_sha256=None if plan is None else canonical_sha256(plan))
+        batch_size=batch_size, plan_sha256=None if plan is None else canonical_sha256(plan),
+        expert_calibration=resolved_expert)
 
 
 def _ordered_rows(runtime, local, records):
@@ -626,12 +659,12 @@ def _aggregate_expert_reads(rows):
 
 
 def evaluate_records(runtime, records, *, split='val', expert_fallback=False, max_new_tokens=256,
-                     plan=None, formal=False, batch_size=1):
+                     plan=None, formal=False, batch_size=1, expert_receipt=None):
     """Evaluate an explicitly registered record list; also supports small CPU fixtures."""
     records = list(records)
     admission = collective_preflight(runtime, lambda: _qa_preflight(runtime, records, split=split,
         expert_fallback=expert_fallback, max_new_tokens=max_new_tokens, plan=plan, formal=formal,
-        batch_size=batch_size))
+        batch_size=batch_size, expert_receipt=expert_receipt))
     rank, size, _ = collective_info(runtime)
     total_seats = size * batch_size
     seats, local = bucket_seats(records, total_seats), []
@@ -702,6 +735,7 @@ def evaluate_records(runtime, records, *, split='val', expert_fallback=False, ma
         duplicate_seats_discarded=sum(total_seats-group['real_seats'] for group in seats),
         synchronized_groups=len(seats), expert_parallel_size=size,
         **({'eval_batch_size': batch_size} if batch_size != 1 else {}),
+        **({'expert_calibration': dict(admission['expert_calibration'])} if admission['expert_calibration'] is not None else {}),
         **({'expert_reads': _aggregate_expert_reads(rows)} if rows and all('expert_reads' in row for row in rows) else {}))
     return rows, summary
 
@@ -724,7 +758,7 @@ def publish_results(runtime, out, *, rows, summary, protocol, rows_name):
 
 
 def evaluate(runtime, records, out, *, split='val', expert_fallback=False, max_new_tokens=256, plan=None,
-             checkpoint_receipt=None, batch_size=1):
+             checkpoint_receipt=None, batch_size=1, expert_receipt=None):
     """Formal VAL320/TEST3095 entry point, shared by CLI and training monitors."""
     records = list(records)
     def formal_admission():
@@ -749,7 +783,8 @@ def evaluate(runtime, records, out, *, split='val', expert_fallback=False, max_n
         return dict(count=len(records), split=split, checkpoint=checkpoint_receipt, batch_size=batch_size)
     collective_preflight(runtime, formal_admission)
     rows, summary = evaluate_records(runtime, records, split=split, expert_fallback=expert_fallback,
-        max_new_tokens=max_new_tokens, plan=plan, formal=True, batch_size=batch_size)
+        max_new_tokens=max_new_tokens, plan=plan, formal=True, batch_size=batch_size,
+        expert_receipt=expert_receipt)
     protocol = dict(schema='qwen38_native_evaluation_protocol', records_sha256=canonical_sha256(records),
         expected_ids=[record['id'] for record in records], expert_parallel_size=4,
         seats=bucket_seats(records, 4 * batch_size), decoding='greedy full-vocabulary argmax; no KV cache',
@@ -758,7 +793,8 @@ def evaluate(runtime, records, out, *, split='val', expert_fallback=False, max_n
         token_reporting='tokens excludes first EOS; tokens_including_eos includes first EOS',
         duplicate_policy='copy group rank zero into empty seats, execute and discard',
         scoring=policy_contract(), expert_fallback=expert_fallback, checkpoint_policy='fixed_endpoint',
-        **({'eval_batch_size': batch_size} if batch_size != 1 else {}))
+        **({'eval_batch_size': batch_size} if batch_size != 1 else {}),
+        **({'expert_calibration': dict(summary['expert_calibration'])} if 'expert_calibration' in summary else {}))
     if checkpoint_receipt is not None:
         metadata = {key: checkpoint_receipt[key] for key in
                     ('completed_updates', 'planned_endpoint_updates', 'is_planned_endpoint')}
