@@ -59,11 +59,50 @@ def parser():
         if name == 'evaluate':
             item.add_argument('--split', choices=('val', 'test'), default='val')
             item.add_argument('--eval-batch-size', type=int)
+    fork = commands.add_parser('prepare-vllm-fork')
+    fork.add_argument('--source-package', required=True)
+    fork.add_argument('--source-manifest')
+    fork.add_argument('--out', required=True)
+    snap = commands.add_parser('export-vllm-snapshot')
+    snap.add_argument('--calibration', required=True)
+    snap.add_argument('--out', required=True)
+    snap.add_argument('--empty', action='store_true')
+    snap.add_argument('--allow-idle-replace', action='store_true')
     return root
 
 
 def main(argv=None):
     args = parser().parse_args(argv)
+    if args.command == 'prepare-vllm-fork':
+        from .vllm_fork import prepare_vllm_fork
+        return prepare_vllm_fork(args.source_package, args.out, source_manifest=args.source_manifest)
+    if args.command == 'export-vllm-snapshot':
+        if not args.empty:
+            raise ValueError('CLI export-vllm-snapshot currently exports --empty baseline snapshots; live/script workflows use save_vllm_snapshot')
+        from .layout import PLELayout
+        from .vllm_ple import write_vllm_binding
+        from .vllm_snapshot import FrozenMeanSlotVLLMSnapshot, save_vllm_snapshot
+        cal_manifest = json.loads((Path(args.calibration).resolve() / 'calibration.json').read_bytes())
+        prior_contract = cal_manifest['prior']['contract']
+        layout = PLELayout(tuple(prior_contract['head_offsets']), tuple(prior_contract['head_vocab_sizes']))
+        vocab_size = int(prior_contract['vocab_size'])
+        out_dir = Path(args.out).resolve()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        empty_snap = FrozenMeanSlotVLLMSnapshot.empty(
+            layout=layout, vocab_size=vocab_size, identity={'kind': 'empty_baseline'},
+        )
+        snap_receipt = save_vllm_snapshot(out_dir / 'snapshot.pt', snapshot=empty_snap)
+        bind_receipt = write_vllm_binding(
+            out_dir / 'vllm_binding.json',
+            layout=layout,
+            mode='fixed_snapshot',
+            snapshot_path=snap_receipt['path'],
+            snapshot_sha256=snap_receipt['sha256'],
+            identity=empty_snap.identity,
+            allow_idle_replace=bool(args.allow_idle_replace),
+            vocab_size=vocab_size,
+        )
+        return {**snap_receipt, **bind_receipt}
     config_path = args.config
     if config_path is None:
         if args.command == 'train' and args.resume:
