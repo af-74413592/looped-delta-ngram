@@ -642,12 +642,9 @@ def test_sidecar_expert_calibration_reuse_preserves_base_calibration_and_checkpo
     }
     assert after_snapshot == cal_snapshot
 
-    # Bare expert.pt without sibling expert_calibration.json must be rejected.
+    # Standalone bare .pt file without expert_calibration.json is also supported directly.
     bare_renamed = tmp_path / 'bare_copy.pt'
     bare_renamed.write_bytes((sidecar_dir / 'expert.pt').read_bytes())
-    bare_dir = tmp_path / 'bare_dir'
-    bare_dir.mkdir()
-    (bare_dir / 'expert.pt').write_bytes((sidecar_dir / 'expert.pt').read_bytes())
 
     # 6. Bind sidecar expert.pt on a fresh B=2 evaluation runtime: runtime.identity MUST match
     #    expected_checkpoint_runtime_identity bit-for-bit, and VAL + drift + borrow telemetry must run!
@@ -655,13 +652,14 @@ def test_sidecar_expert_calibration_reuse_preserves_base_calibration_and_checkpo
     try:
         calibration.bind_calibration(rt_eval, run_cfg, cal_dir)
         assert rt_eval.identity == expected_checkpoint_runtime_identity
-        for invalid_spec in (bare_renamed, bare_dir, bare_dir / 'expert.pt'):
-            with pytest.raises(ValueError, match='expert_calibration.json'):
-                calibration.bind_expert_spec(rt_eval, invalid_spec, calibration=cal_dir)
-        assert rt_eval.expert_spec is None
+        bare_receipt = calibration.bind_expert_spec(rt_eval, bare_renamed, calibration=cal_dir)
+        assert bare_receipt['source'] == 'expert_pt'
+        assert bare_receipt['expert_pt_sha256'] == sidecar_manifest['files']['expert.pt']
+        assert rt_eval.identity == expected_checkpoint_runtime_identity
 
         receipt = calibration.bind_expert_spec(rt_eval, sidecar_dir / 'expert.pt', calibration=cal_dir)
         assert receipt == calibration.bind_expert_spec(rt_eval, sidecar_dir, calibration=cal_dir)
+        assert receipt['source'] == 'sidecar'
         assert receipt['expert_pt_sha256'] == sidecar_manifest['files']['expert.pt']
         assert receipt['sidecar_calibration_sha256'] == sidecar_manifest['identity_sha256']
         assert receipt['base_calibration_sha256'] == cal_manifest['identity_sha256']

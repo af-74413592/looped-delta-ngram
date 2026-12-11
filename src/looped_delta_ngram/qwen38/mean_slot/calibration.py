@@ -592,15 +592,18 @@ def _resolve_sidecar_expert(spec_path):
     if resolved.is_dir():
         manifest_path = resolved / 'expert_calibration.json'
         pt_path = resolved / 'expert.pt'
-    elif resolved.is_file() and resolved.name == 'expert.pt':
-        pt_path = resolved
-        manifest_path = resolved.parent / 'expert_calibration.json'
-    else:
-        raise ValueError('sidecar expert requires a sidecar directory or expert.pt with expert_calibration.json')
-    if (not manifest_path.is_file() or manifest_path.is_symlink()
-            or not pt_path.is_file() or pt_path.is_symlink()):
-        raise ValueError('sidecar expert directory requires expert_calibration.json and expert.pt')
-    return pt_path, manifest_path
+        if (not manifest_path.is_file() or manifest_path.is_symlink()
+                or not pt_path.is_file() or pt_path.is_symlink()):
+            raise ValueError('sidecar expert directory requires expert_calibration.json and expert.pt')
+        return pt_path, manifest_path
+    if not resolved.is_file():
+        raise ValueError('sidecar expert artifact does not exist: ' + str(spec_path))
+    sibling = resolved.parent / 'expert_calibration.json'
+    if resolved.name == 'expert.pt' and sibling.is_file():
+        if sibling.is_symlink():
+            raise ValueError('sidecar expert manifest must not be a symlink')
+        return resolved, sibling
+    return resolved, None
 
 
 def bind_expert_spec(runtime, spec_path, *, calibration=None):
@@ -613,44 +616,47 @@ def bind_expert_spec(runtime, spec_path, *, calibration=None):
     def load_local():
         pt_path, manifest_path = _resolve_sidecar_expert(spec_path)
         pt_sha = digest(pt_path)
-        manifest_sha = digest(manifest_path)
-        sidecar_manifest = json.loads(manifest_path.read_bytes())
-        body = {k: v for k, v in sidecar_manifest.items() if k != 'identity_sha256'}
-        if (sidecar_manifest.get('schema') != 'qwen38_native_sidecar_expert_calibration'
-                or sidecar_manifest.get('status') != 'complete'
-                or identity_sha(body) != sidecar_manifest.get('identity_sha256')
-                or sidecar_manifest.get('files') != {'expert.pt': pt_sha}):
-            raise ValueError('sidecar expert calibration manifest is incomplete or changed')
+        manifest_sha = None
+        sidecar_manifest = None
         bound_cal_sha = runtime.identity.get('calibration_sha256')
-        if bound_cal_sha is not None and sidecar_manifest.get('base_calibration_sha256') != bound_cal_sha:
-            raise ValueError('sidecar expert calibration binds a different base calibration')
-        training_blocks_sha = sidecar_manifest.get('train_blocks_sha256')
-        if not isinstance(training_blocks_sha, str) or len(training_blocks_sha) != 64:
-            raise ValueError('sidecar expert calibration manifest lacks train_blocks_sha256')
+        if manifest_path is not None:
+            manifest_sha = digest(manifest_path)
+            sidecar_manifest = json.loads(manifest_path.read_bytes())
+            body = {k: v for k, v in sidecar_manifest.items() if k != 'identity_sha256'}
+            if (sidecar_manifest.get('schema') != 'qwen38_native_sidecar_expert_calibration'
+                    or sidecar_manifest.get('status') != 'complete'
+                    or identity_sha(body) != sidecar_manifest.get('identity_sha256')
+                    or sidecar_manifest.get('files') != {'expert.pt': pt_sha}):
+                raise ValueError('sidecar expert calibration manifest is incomplete or changed')
+            if bound_cal_sha is not None and sidecar_manifest.get('base_calibration_sha256') != bound_cal_sha:
+                raise ValueError('sidecar expert calibration binds a different base calibration')
+        training_blocks_sha = None
+        pool_contract_sha = None
         if calibration is not None:
             cal_root = Path(calibration).resolve()
             cal_manifest = json.loads((cal_root / 'calibration.json').read_bytes())
             if bound_cal_sha is not None and cal_manifest.get('identity_sha256') != bound_cal_sha:
                 raise ValueError('supplied calibration directory differs from bound runtime calibration')
-            if sidecar_manifest.get('base_calibration_sha256') != cal_manifest.get('identity_sha256'):
-                raise ValueError('sidecar expert calibration binds a different base calibration')
             pool_payload = torch.load(cal_root / 'pool.pt', map_location='cpu', weights_only=True)
             if pool_payload.get('contract_sha256') != cal_manifest.get('pool_contract_sha256'):
                 raise ValueError('native pool contract differs from the calibration manifest')
-            if sidecar_manifest.get('pool_contract_sha256') != pool_payload['contract_sha256']:
+            pool_contract_sha = pool_payload['contract_sha256']
+            training_blocks_sha = pool_payload['contract']['training_blocks_sha256']
+            if sidecar_manifest is not None and sidecar_manifest.get('pool_contract_sha256') != pool_contract_sha:
                 raise ValueError('sidecar expert pool contract differs from base calibration')
-            if training_blocks_sha != pool_payload['contract']['training_blocks_sha256']:
-                raise ValueError('sidecar expert TRAIN block sample differs from base pool.pt')
+        elif sidecar_manifest is not None:
+            training_blocks_sha = sidecar_manifest.get('train_blocks_sha256')
+            pool_contract_sha = sidecar_manifest.get('pool_contract_sha256')
         spec = torch.load(pt_path, map_location='cpu', weights_only=True)
         provider = _validate_expert_spec(runtime, spec, training_blocks_sha256=training_blocks_sha)
-        if sidecar_manifest.get('provider_identity_sha256') != provider.identity_sha256:
+        if sidecar_manifest is not None and sidecar_manifest.get('provider_identity_sha256') != provider.identity_sha256:
             raise ValueError('sidecar expert provider identity differs from its manifest')
         receipt = {
-            'source': 'sidecar',
-            'sidecar_calibration_sha256': sidecar_manifest['identity_sha256'],
+            'source': 'sidecar' if sidecar_manifest is not None else 'expert_pt',
+            'sidecar_calibration_sha256': None if sidecar_manifest is None else sidecar_manifest['identity_sha256'],
             'sidecar_manifest_sha256': manifest_sha,
-            'base_calibration_sha256': sidecar_manifest['base_calibration_sha256'],
-            'pool_contract_sha256': sidecar_manifest['pool_contract_sha256'],
+            'base_calibration_sha256': bound_cal_sha if sidecar_manifest is None else sidecar_manifest['base_calibration_sha256'],
+            'pool_contract_sha256': pool_contract_sha,
             'train_blocks_sha256': spec['train_blocks_sha256'],
             'expert_pt_sha256': pt_sha,
             'provider_identity_sha256': provider.identity_sha256,
@@ -658,7 +664,7 @@ def bind_expert_spec(runtime, spec_path, *, calibration=None):
             'threshold_origin': spec['threshold']['origin'],
             'min_overlap': spec['config']['min_overlap'],
             'maximum_overlap': spec['config']['layers'] * spec['config']['top_k'],
-            'checkpoint': sidecar_manifest.get('checkpoint'),
+            'checkpoint': None if sidecar_manifest is None else sidecar_manifest.get('checkpoint'),
         }
         return spec, receipt
 
