@@ -23,6 +23,11 @@ variables, so experimental source trees are not bundled into this library.
 See [loading and validation](docs/usage.md) for the public entry points and
 [native execution](docs/native_mean_slot.md) for expert and owner process groups.
 
+For frozen Qwen3-8B experiments, install `.[eval]` and run `qwen8b-eval --help`.
+The [8B evaluation guide](docs/qwen8b_evaluation.md) covers the seven-task chain,
+stage-wise drift, MATH, HumanEval and native R LoCoMo. [CPU grading](docs/qwen8b_grading.md)
+describes paired endpoint scores and the isolated HumanEval runtime.
+
 The 8B training schedule contains four QA updates followed by one raw-text
 update. All query target tokens, including EOS, are supervised. Query prompts
 contain the public question and a fixed arm-specific instruction. Source text

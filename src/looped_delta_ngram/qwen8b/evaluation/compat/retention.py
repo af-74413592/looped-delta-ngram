@@ -1,0 +1,8 @@
+"""Original directory names, sampling salts and protocol identifiers."""
+PROBE_FOLDER = "retention_nll_v2_128_64"
+GRADING_FOLDER = "retention_v3"
+PROTOCOL = "retention_reference_nll_v2_128_64"
+MATH_SALT = "math-probe-v1/17/"
+CODE_SALT = "humaneval-probe-v2/17/"
+EXTRACTION = "terminal_balanced_box_or_last_terminal_explicit_answer_line_v1"
+WASI_PROTOCOL = "humaneval-wasi-v1"
