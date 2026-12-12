@@ -830,3 +830,246 @@ def test_cli_export_empty_vllm_snapshot(tmp_path):
     assert Path(res["path"]).is_file()
     assert Path(res["binding_path"]).is_file()
     assert res["native_rows"] == 0 and res["unigram_rows"] == 0
+
+
+def test_snapshot_owner_inference_masked_sentinels_and_integer_rows(tmp_path):
+    from looped_delta_ngram.qwen38.mean_slot.writer import BankWriteEvents, TwoBankWriteEvents
+
+    layout = _test_layout()
+    contract = "a" * 64
+    policy = OnlinePolicy(contract, (BudgetPopulation("shared", ("native", "unigram"), 34.0),))
+
+    # Build a single-owner memory belonging to owner_id=1 (non-zero owner).
+    owner1 = torch.tensor([1], dtype=torch.long)
+    events1 = TwoBankWriteEvents(
+        owner1,
+        BankWriteEvents("native", owner1, torch.tensor([1]), torch.ones(1, 160), torch.ones(1), torch.full((1, 160), 0.5)),
+        BankWriteEvents("unigram", owner1, torch.tensor([7]), torch.ones(1, 2560), torch.ones(1), torch.zeros(1, 2560)),
+    )
+    mem1 = OnlineMemory.empty(policy).apply_block(
+        events1,
+        block_indices={1: 0},
+        prior_probabilities={("native", 1): 0.1, ("unigram", 7): 0.1},
+        prior_contract_sha256=contract,
+    ).state
+
+    # Default export infers the unique non-zero owner instead of silently writing an empty snapshot.
+    auto_receipt = save_vllm_snapshot(tmp_path / "auto_owner.pt", memory=mem1, layout=layout, vocab_size=512)
+    assert auto_receipt["native_rows"] == 1 and auto_receipt["unigram_rows"] == 1
+
+    # Explicitly requesting an absent owner fails loudly.
+    with pytest.raises(ValueError, match="absent from non-empty memory owners"):
+        save_vllm_snapshot(tmp_path / "wrong_owner.pt", memory=mem1, layout=layout, vocab_size=512, source_owner_id=0)
+
+    # Multi-owner memory requires explicit source_owner_id.
+    owner2 = torch.tensor([2], dtype=torch.long)
+    events2 = TwoBankWriteEvents(
+        owner2,
+        BankWriteEvents("native", owner2, torch.tensor([1]), torch.ones(1, 160), torch.ones(1), torch.full((1, 160), 0.5)),
+        BankWriteEvents("unigram", owner2, torch.tensor([7]), torch.ones(1, 2560), torch.ones(1), torch.zeros(1, 2560)),
+    )
+    mem12 = mem1.apply_block(
+        events2,
+        block_indices={2: 0},
+        prior_probabilities={("native", 1): 0.1, ("unigram", 7): 0.1},
+        prior_contract_sha256=contract,
+    ).state
+    with pytest.raises(ValueError, match="explicit source_owner_id"):
+        save_vllm_snapshot(tmp_path / "ambig_owner.pt", memory=mem12, layout=layout, vocab_size=512)
+
+    # Non-integer float row IDs are rejected rather than truncated.
+    with pytest.raises(ValueError, match="integer tensors"):
+        FrozenMeanSlotVLLMSnapshot.from_tensors(
+            native_rows=torch.tensor([1.75]),
+            native_values=torch.zeros((1, 160), dtype=torch.float32),
+            unigram_rows=torch.empty(0, dtype=torch.long),
+            unigram_values=torch.empty((0, 2560), dtype=torch.float32),
+            layout=layout,
+            vocab_size=512,
+        )
+
+    # Masked-out sentinel IDs (e.g. 0 on head>0 or -1 token ID) are ignored on valid_mask=False positions.
+    loaded = load_vllm_snapshot(tmp_path / "auto_owner.pt", expected_sha256=auto_receipt["sha256"])
+    nids = torch.tensor([layout.head_offsets, layout.head_offsets], dtype=torch.long)
+    nids[0] = 0  # invalid for heads 1..15, but masked out
+    valid = torch.tensor([False, True], dtype=torch.bool)
+    nat_out = loaded.lookup_native(nids, valid_mask=valid)
+    assert torch.all(nat_out[0] == 0.0) and float(nat_out[1, 0]) != 0.0
+    uni_out = loaded.lookup_unigram(torch.tensor([-1, 7], dtype=torch.long), valid_mask=valid)
+    assert torch.all(uni_out[0] == 0.0) and float(uni_out[1, 0]) == 1.0
+
+
+def test_prefix_caching_guard_and_live_runner_edge_cases(tmp_path, monkeypatch):
+    layout = _test_layout()
+    vocab_size = 128
+    eos_id = 127
+    prefix_ids = (120, 121, 122)
+
+    # 1. Tier-A swap rejects enable_prefix_caching=True.
+    empty_snap = FrozenMeanSlotVLLMSnapshot.empty(layout=layout, vocab_size=vocab_size)
+    s1 = save_vllm_snapshot(tmp_path / "s1.pt", snapshot=empty_snap)
+    s2 = save_vllm_snapshot(tmp_path / "s2.pt", snapshot=empty_snap)
+    bind_a = write_vllm_binding(
+        tmp_path / "bind_a.json",
+        layout=layout,
+        mode="fixed_snapshot",
+        snapshot_path=s1["path"],
+        snapshot_sha256=s1["sha256"],
+        allow_idle_replace=True,
+        vocab_size=vocab_size,
+    )
+    monkeypatch.setenv(BINDING_ENV, bind_a["binding_path"])
+    monkeypatch.setenv(BINDING_SHA_ENV, bind_a["binding_sha256"])
+
+    class Qwen4ExpPLELayer(_DualPLEFixture):
+        pass
+
+    ple_a = Qwen4ExpPLELayer(layout, vocab_size=vocab_size, eos_token_id=eos_id)
+    ext_a = MeanSlotVLLMWorkerExtension()
+    ext_a.rank = 0
+    ext_a.get_model = lambda: ple_a
+    ext_a.model_runner = SimpleNamespace(
+        req_states=SimpleNamespace(num_reqs=0),
+        execute_model_state=None,
+        cache_config=SimpleNamespace(enable_prefix_caching=True),
+    )
+    with pytest.raises(ValueError, match="enable_prefix_caching=False"):
+        ext_a.mean_slot_vllm_replace_snapshot(s2["path"], s2["sha256"])
+    ext_a.model_runner.cache_config.enable_prefix_caching = False
+    assert ext_a.mean_slot_vllm_replace_snapshot(s2["path"], s2["sha256"])["replacement_count"] == 1
+
+    # 2. Tier-B live worker: padded query_start_loc, 3D M-RoPE positions, multi-step decode,
+    #    corrupted sparse QSA rejection, and retryable commit after broadcast transport failure.
+    reset_binding_state_for_tests()
+    bind_b = write_vllm_binding(
+        tmp_path / "bind_b.json",
+        layout=layout,
+        mode="live",
+        vocab_size=vocab_size,
+        prefix_ids=prefix_ids,
+        slots=("default", "empty"),
+    )
+    monkeypatch.setenv(BINDING_ENV, bind_b["binding_path"])
+    monkeypatch.setenv(BINDING_SHA_ENV, bind_b["binding_sha256"])
+
+    gen = torch.Generator().manual_seed(321)
+    full_embed = torch.randn((vocab_size, 2560), generator=gen, dtype=torch.bfloat16) * 0.1
+    baseline = torch.tril(torch.full((131, 131), 0.25, dtype=torch.float32))
+    src_feat = SourceFeatures(baseline, 0.5, 0.5, calibration_identity_sha256="1" * 64, capture_identity_sha256="2" * 64)
+    addons = MeanSlotAddons(src_feat, vocab_size=vocab_size, accumulation="float32", seed=17).requires_grad_(False).eval()
+    prior_sha = "3" * 64
+    priors = {
+        **{("native", r): 0.01 for r in range(1, layout.row_capacity + 1)},
+        **{("unigram", u): 0.01 for u in range(vocab_size)},
+    }
+    policy = OnlinePolicy(
+        prior_sha,
+        (BudgetPopulation("shared", ("native", "unigram"), 34.0),),
+        state_caps=StateCapPolicy(native=StateCapConfig("native_relative", 0.5)),
+        readout="mean_slot",
+    )
+    writer = MeanSlotLiveWriter(
+        addons=addons,
+        policy=policy,
+        prior_probabilities=priors,
+        prior_contract_sha256=prior_sha,
+        caps_provider=TokenUnigramCaps(priors, c_max=0.25, epsilon=0.0025),
+        prefix_ids=prefix_ids,
+        layout=layout,
+        vocab_size=vocab_size,
+    )
+
+    class Qwen4ExpQSAAttention(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.num_heads = 4
+            self.total_num_heads = 4
+            self.num_kv_heads = 2
+            self.head_dim = 16
+            self.scaling = 0.25
+            self.q_proj = nn.Linear(2560, 64, bias=False, dtype=torch.bfloat16)
+            self.k_proj = nn.Linear(2560, 32, bias=False, dtype=torch.bfloat16)
+            self.topk_indices_buffer = torch.tensor([])
+
+        def _run_qsa(self, projected_qk, positions, query, key, value, output, output_gate):
+            output.copy_(query)
+
+        def forward(self, positions, hidden_states):
+            t = hidden_states.shape[0]
+            q = self.q_proj(hidden_states).view(t, 4, 16)
+            k = self.k_proj(hidden_states).view(t, 2, 16)
+            out = torch.empty_like(q)
+            self._run_qsa(None, positions, q, k, k, out, None)
+            return out.reshape(t, -1)
+
+    class Qwen4ExpModel(nn.Module):
+        def __init__(self, ple_mod):
+            super().__init__()
+            self.embed_tokens = nn.Embedding.from_pretrained(full_embed, freeze=True)
+            self.qsa = Qwen4ExpQSAAttention()
+            self.down = nn.Linear(10240, 2560, bias=False, dtype=torch.bfloat16)
+            self.ple_ref = ple_mod
+
+        def forward(self, input_ids, positions, query_start_loc, ngram_context):
+            h10240 = full_embed[input_ids.reshape(-1)].repeat(1, 4)
+            h10240 = split_ple_forward(self.ple_ref, h10240, input_ids, query_start_loc, ngram_context)
+            cur = self.down(h10240)
+            _ = self.qsa(positions, cur)
+            return cur
+
+    ple_b = Qwen4ExpPLELayer(layout, vocab_size=vocab_size, eos_token_id=eos_id)
+    mod_b = Qwen4ExpModel(ple_b).requires_grad_(False).eval()
+    w = MeanSlotVLLMWorkerExtension()
+    w.rank = 0
+    w.device = torch.device("cpu")
+    w.get_model = lambda: mod_b
+    w.model_runner = SimpleNamespace(req_states=SimpleNamespace(num_reqs=0), execute_model_state=None, batch_sharder=None)
+    w._injected_tp_world_size = 1
+    w._injected_live_writer = writer
+    w.mean_slot_live_initialize()
+
+    # Padded fixed-capacity query_start_loc [0, n, n, n, n] + 3D M-RoPE positions [3, n] succeeds on support.
+    framed = w.mean_slot_live_frame_support([5, 6, 7, 8])["input_ids"]
+    n = len(framed)
+    w.mean_slot_live_begin("default", "support", "sup-0", 0, framed)
+    ids_t = torch.tensor(framed, dtype=torch.long)
+    mrope_pos = torch.arange(n, dtype=torch.long).unsqueeze(0).expand(3, -1).contiguous()
+    padded_qsl = torch.tensor([0, n, n, n, n], dtype=torch.int32)
+    padded_ctx = torch.full((4, 2), eos_id, dtype=torch.int32)
+    _ = mod_b(ids_t, mrope_pos, padded_qsl, padded_ctx)
+    w.mean_slot_live_finish()
+
+    # Simulate broadcast failure during commit -> internal block clock stays 0 -> immediate retry succeeds!
+    orig_bcast = w._tp_broadcast_object
+    w._tp_broadcast_object = lambda val: (_ for _ in ()).throw(RuntimeError("injected transport failure"))
+    with pytest.raises(RuntimeError, match="injected transport failure"):
+        w.mean_slot_live_commit()
+    assert w._live_rt.store.slots["default"].epoch == 0
+    assert not w._live_memories["default"].controllers
+    w._tp_broadcast_object = orig_bcast
+    committed = w.mean_slot_live_commit()
+    assert committed["epoch"] == 1
+
+    # Query: chunked prefill (2 + 2) + 1-token contiguous decode succeeds, while an extra prefill from pos 0 fails.
+    w.mean_slot_live_begin("default", "query", "q-good", 1, [10, 11, 12, 13])
+    _ = mod_b(torch.tensor([10, 11]), torch.arange(0, 2), torch.tensor([0, 2, 2]), torch.full((2, 2), eos_id))
+    _ = mod_b(torch.tensor([12, 13]), torch.arange(2, 4), torch.tensor([0, 2, 2]), torch.tensor([[10, 11], [eos_id, eos_id]]))
+    _ = mod_b(torch.tensor([14]), torch.tensor([4]), torch.tensor([0, 1, 1]), torch.tensor([[12, 13], [eos_id, eos_id]]))
+    assert w.mean_slot_live_finish()["forward_calls"] == 3
+
+    w.mean_slot_live_begin("default", "query", "q-extra", 1, [10, 11, 12, 13])
+    _ = mod_b(torch.tensor([10, 11, 12, 13]), torch.arange(4), torch.tensor([0, 4]), torch.tensor([[eos_id, eos_id]]))
+    _ = mod_b(torch.tensor([20, 21, 22]), torch.arange(3), torch.tensor([0, 3]), torch.tensor([[eos_id, eos_id]]))
+    with pytest.raises(ValueError, match="contiguous step"):
+        w.mean_slot_live_finish()
+    # Clean up aborted active request via store for next check.
+    w._live_rt.store.active = None
+    w._live_calls.clear()
+
+    # Corrupted sparse QSA topk_indices_buffer with row count 0 raises ValueError instead of dense fallback.
+    bad_topk = torch.zeros((16, 3), dtype=torch.int32)
+    bad_topk[1:, -1] = 1
+    mod_b.qsa.topk_indices_buffer = bad_topk
+    w.mean_slot_live_begin("default", "support", "sup-bad-qsa", 1, framed)
+    with pytest.raises(ValueError, match="row counts"):
+        _ = mod_b(ids_t, torch.arange(n), torch.tensor([0, n]), torch.tensor([[eos_id, eos_id]]))

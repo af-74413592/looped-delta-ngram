@@ -39,7 +39,12 @@ from .vllm_live import (
     qsa_local_head_probabilities,
     require,
 )
-from .vllm_ple import BINDING_SHA_ENV, replace_fixed_snapshot, runtime_identity
+from .vllm_ple import (
+    BINDING_SHA_ENV,
+    assert_prefix_caching_disabled,
+    replace_fixed_snapshot,
+    runtime_identity,
+)
 from .vllm_snapshot import (
     FrozenMeanSlotVLLMSnapshot,
     _canonical_sha256,
@@ -76,6 +81,27 @@ def _try_forward_metadata(prefix: str) -> dict[str, Any] | None:
     }
 
 
+def _is_single_request_qsl(qsl_tensor: Any, expected_tokens: int) -> bool:
+    """Accept [0, m] as well as fixed-capacity zero-length trailing padding [0, m, m, ...]."""
+    if not isinstance(qsl_tensor, Tensor) or qsl_tensor.ndim != 1 or qsl_tensor.numel() < 2:
+        return False
+    qsl = qsl_tensor.detach().cpu().tolist()
+    return qsl[0] == 0 and all(val == expected_tokens for val in qsl[1:])
+
+
+def _matches_contiguous_positions(pos_tensor: Any, start: int, length: int) -> bool:
+    """Accept 1D [length] positions as well as 3D M-RoPE [3, length] text positions."""
+    if not isinstance(pos_tensor, Tensor):
+        return False
+    expected = list(range(start, start + length))
+    if pos_tensor.ndim == 1:
+        return pos_tensor.detach().cpu().tolist() == expected
+    if pos_tensor.ndim == 2 and pos_tensor.shape[0] == 3:
+        rows = pos_tensor.detach().cpu().tolist()
+        return all(row == expected for row in rows)
+    return False
+
+
 class MeanSlotVLLMWorkerExtension:
     """Named worker RPC extension for vLLM 0.30.0 TP=1..8 workers."""
 
@@ -103,6 +129,7 @@ class MeanSlotVLLMWorkerExtension:
 
     def mean_slot_vllm_identity(self) -> dict[str, Any]:
         ple = self._find_single_ple()
+        assert_prefix_caching_disabled(self, getattr(self, "model_runner", None), ple)
         info = dict(runtime_identity(ple))
         src = Path(__file__).resolve()
         info["rank"] = getattr(self, "rank", 0)
@@ -120,6 +147,7 @@ class MeanSlotVLLMWorkerExtension:
     ) -> dict[str, Any]:
         require(self._vllm_idle(), "cannot replace fixed snapshot while vLLM scheduler has active requests")
         ple = self._find_single_ple()
+        assert_prefix_caching_disabled(self, getattr(self, "model_runner", None), ple)
         replace_fixed_snapshot(
             ple,
             snapshot_path,
@@ -182,6 +210,7 @@ class MeanSlotVLLMWorkerExtension:
         return shards
 
     def _live_check(self) -> None:
+        assert_prefix_caching_disabled(self, getattr(self, "model_runner", None), self._live_ple)
         model = self.get_model()
         current = tuple(model.parameters())
         require(
@@ -393,14 +422,22 @@ class MeanSlotVLLMWorkerExtension:
                             "QSA Q/K token length is shorter than active support block")
                     selected = None
                     topk_buf = getattr(module, "topk_indices_buffer", None)
-                    if (isinstance(topk_buf, torch.Tensor)
+                    has_sparse_indexer = getattr(module, "indexer", None) is not None
+                    has_packed_topk = (
+                        isinstance(topk_buf, torch.Tensor)
+                        and topk_buf.ndim == 2
+                        and topk_buf.numel() > 0
+                        and getattr(module, "_topk_populated", True)
+                    )
+                    if has_sparse_indexer or has_packed_topk:
+                        require(
+                            isinstance(topk_buf, torch.Tensor)
                             and topk_buf.ndim == 2
                             and topk_buf.shape[0] >= num_tokens
-                            and topk_buf.shape[1] >= 2
-                            and getattr(module, "_topk_populated", True)):
-                        cand = topk_buf[:num_tokens]
-                        if bool((cand[:, -1] >= 1).all()):
-                            selected = cand
+                            and topk_buf.shape[1] >= 2,
+                            "sparse QSA layer lacks a valid 2D topk_indices_buffer",
+                        )
+                        selected = topk_buf[:num_tokens]
                     probs = qsa_local_head_probabilities(
                         query[:num_tokens],
                         key[:num_tokens],
@@ -473,29 +510,33 @@ class MeanSlotVLLMWorkerExtension:
         require(active is not None and bool(rows), "active live request produced no model forward")
         first = rows[0]
         n = len(active["input_ids"])
-        ids = first["input_ids"].reshape(-1)
-        require(
-            ids.detach().cpu().tolist() == active["input_ids"]
-            and first["positions"].reshape(-1).detach().cpu().tolist() == list(range(n))
-            and first["query_start_loc"].reshape(-1).detach().cpu().tolist() == [0, n],
-            "request did not begin with one complete fresh prefill from position 0",
-        )
         eos_id = int(self._live_ple.ple_embedding.eos_token_id)
         require(bool(first["ngram_context"].eq(eos_id).all()),
                 "fresh request inherited non-EOS PLE n-gram context")
         meta = first.get("metadata")
         if meta is not None:
             require(
-                meta["num_prefills"] == 1
-                and meta["num_prefill_tokens"] == n
-                and meta["num_decodes"] == 0
-                and meta["num_decode_tokens"] == 0
-                and isinstance(meta["has_initial_states_p"], torch.Tensor)
+                isinstance(meta["has_initial_states_p"], torch.Tensor)
                 and not bool(meta["has_initial_states_p"].any()),
                 "fresh request reused stale PLE short-conv prefill state",
             )
         if active["kind"] == "support":
             require(len(rows) == 1, "support request must execute exactly one prefill forward and zero decodes")
+            ids = first["input_ids"].reshape(-1).detach().cpu().tolist()
+            require(
+                ids == active["input_ids"]
+                and _matches_contiguous_positions(first["positions"], 0, n)
+                and _is_single_request_qsl(first["query_start_loc"], n),
+                "request did not begin with one complete fresh prefill from position 0",
+            )
+            if meta is not None:
+                require(
+                    meta["num_prefills"] == 1
+                    and meta["num_prefill_tokens"] == n
+                    and meta["num_decodes"] == 0
+                    and meta["num_decode_tokens"] == 0,
+                    "fresh support request metadata disagrees with single prefill",
+                )
             require("hidden" in first and first["hidden"].shape == (n, 2560),
                     "support prefill did not capture [T, 2560] pre-head hidden states")
             seen_qsa = [idx for idx, _ in first["qsa_layers"]]
@@ -508,6 +549,47 @@ class MeanSlotVLLMWorkerExtension:
                 "base_embeddings": first["base_embeddings"][None, :, :] if self.rank == 0 else None,
                 "qsa_probs": [probs for _, probs in first["qsa_layers"]],
             }
+        else:
+            cursor = 0
+            observed_prompt: list[int] = []
+            for call_idx, call in enumerate(rows):
+                call_ids = call["input_ids"].reshape(-1).detach().cpu().tolist()
+                m = len(call_ids)
+                require(
+                    m >= 1
+                    and _matches_contiguous_positions(call["positions"], cursor, m)
+                    and _is_single_request_qsl(call["query_start_loc"], m),
+                    "request did not begin with one complete fresh prefill from position 0"
+                    if call_idx == 0
+                    else "subsequent query forward is not a contiguous step of the active request",
+                )
+                call_meta = call.get("metadata")
+                if cursor < n:
+                    require(cursor + m <= n, "query prefill step crossed prompt boundary into decode")
+                    observed_prompt.extend(call_ids)
+                    if call_meta is not None:
+                        require(
+                            call_meta["num_prefills"] == 1
+                            and call_meta["num_prefill_tokens"] == m
+                            and call_meta["num_decodes"] == 0
+                            and call_meta["num_decode_tokens"] == 0,
+                            "query prefill metadata disagrees with token count",
+                        )
+                else:
+                    require(m == 1, "query decode forward must advance one token per step")
+                    if call_meta is not None:
+                        require(
+                            call_meta["num_prefills"] == 0
+                            and call_meta["num_prefill_tokens"] == 0
+                            and call_meta["num_decodes"] == 1
+                            and call_meta["num_decode_tokens"] == 1,
+                            "query decode metadata disagrees with single-token decode step",
+                        )
+                cursor += m
+            require(
+                observed_prompt == active["input_ids"],
+                "request did not begin with one complete fresh prefill from position 0",
+            )
         finished = store.finish()
         self._live_calls = []
         result = {
@@ -553,6 +635,7 @@ class MeanSlotVLLMWorkerExtension:
 
             header: dict[str, Any] | None = None
             tensors: dict[str, Tensor] | None = None
+            next_mem: Any = None
             if self.rank == 0:
                 per_rank_layers = [
                     [per_layer_gathered[layer_i][r] for layer_i in range(len(self._qsa_layers))]
@@ -577,7 +660,6 @@ class MeanSlotVLLMWorkerExtension:
                     slot_name=slot,
                     epoch=pending_req["epoch"],
                 )
-                self._live_memories[slot] = next_mem
                 tensors = snapshot.export_tensors()
                 header = {
                     "slot": slot,
@@ -622,6 +704,26 @@ class MeanSlotVLLMWorkerExtension:
             )
             require(rebuilt.content_sha256 == header["content_sha256"],
                     "TP worker broadcast corrupted two-bank snapshot tensors")
+            rec = store.slots[slot]
+            require(
+                header["slot"] == slot
+                and header["epoch"] == rec.epoch + 1
+                and header["request_id"] == pending_req["request_id"]
+                and header["previous_identity"] == rec.identity_sha256,
+                "broadcast commit header disagrees with local pending support request",
+            )
+            pre_commit = {
+                "slot": header["slot"],
+                "epoch": header["epoch"],
+                "request_id": header["request_id"],
+                "previous_identity": header["previous_identity"],
+                "content_sha256": rebuilt.content_sha256,
+            }
+            pre_reports = self._tp_all_gather_objects(pre_commit)
+            require(all(rep == pre_reports[0] for rep in pre_reports),
+                    "TP workers diverged before Mean-Slot commit")
+
+            # 4. Publish new slot snapshot and Rank-0 OnlineMemory together after TP verification.
             committed = store.adopt_committed_snapshot(
                 slot=header["slot"],
                 epoch=header["epoch"],
@@ -629,23 +731,28 @@ class MeanSlotVLLMWorkerExtension:
                 previous_identity=header["previous_identity"],
                 snapshot=rebuilt,
             )
+            if self.rank == 0:
+                assert next_mem is not None
+                self._live_memories[slot] = next_mem
+            self._pending_support = None
 
-        # 4. Verify all TP ranks hold identical slot epoch and snapshot hashes.
-        reports = self._tp_all_gather_objects(committed)
-        require(all(rep == reports[0] for rep in reports),
-                "TP workers diverged after Mean-Slot commit")
-        self._pending_support = None
         self._live_check()
         return {"rank": self.rank, "diagnostics": header["diagnostics"], **committed}
 
-    def mean_slot_live_reset_slot(self, slot: str) -> dict[str, Any]:
+    def mean_slot_live_reset_slot(self, slot: str, discard_pending: bool = False) -> dict[str, Any]:
         self._live_check()
-        require(self._vllm_idle() and self._pending_support is None,
-                "cannot reset slot while scheduler or pending commit is active")
+        require(self._vllm_idle(), "cannot reset slot while scheduler is active")
         store = self._live_rt.store
+        if self._pending_support is not None:
+            require(
+                discard_pending and store.pending is not None and store.pending.get("slot") == slot,
+                "cannot reset slot while pending commit is active",
+            )
         if slot == "empty":
             raise ValueError("reserved 'empty' baseline slot cannot be reset or modified")
-        status = store.reset_slot(slot)
+        status = store.reset_slot(slot, discard_pending=discard_pending)
+        if discard_pending:
+            self._pending_support = None
         self._readonly_slots.discard(slot)
         if self.rank == 0 and self._live_writer is not None:
             self._live_memories[slot] = self._live_writer.empty_memory(self.device)

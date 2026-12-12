@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -80,6 +81,23 @@ def _check_sha256(value: str, label: str = "expected_sha256") -> str:
 def _check_owner(owner_id: int) -> None:
     _require(type(owner_id) is int and owner_id == 0,
              "vLLM snapshot serving requires canonical integer owner_id=0")
+
+
+def _resolve_source_owner_id(source_owner_id: int | None, present_owners: set[int]) -> int:
+    if source_owner_id is None:
+        if not present_owners:
+            return 0
+        _require(len(present_owners) == 1,
+                 "multi-owner memory requires an explicit source_owner_id")
+        return next(iter(present_owners))
+    _require(type(source_owner_id) is int and source_owner_id >= 0,
+             "source_owner_id must be a nonnegative integer")
+    if present_owners:
+        _require(
+            source_owner_id in present_owners,
+            f"source_owner_id={source_owner_id} is absent from non-empty memory owners {sorted(present_owners)}",
+        )
+    return source_owner_id
 
 
 def _check_vocab_size(vocab_size: int) -> int:
@@ -303,6 +321,16 @@ class FrozenMeanSlotVLLMSnapshot:
         _check_vocab_size(vocab_size)
         native_layout = coerce_ple_layout(layout)
         metadata = _normalize_identity(identity)
+        _require(
+            isinstance(native_rows, Tensor) and native_rows.dtype in (torch.int32, torch.int64)
+            and isinstance(unigram_rows, Tensor) and unigram_rows.dtype in (torch.int32, torch.int64),
+            "snapshot row IDs must be integer tensors",
+        )
+        _require(
+            isinstance(native_values, Tensor) and native_values.is_floating_point()
+            and isinstance(unigram_values, Tensor) and unigram_values.is_floating_point(),
+            "snapshot residual values must be floating-point tensors",
+        )
         target = _check_device(native_rows.device if device is None else device)
         with torch.inference_mode(False), torch.no_grad():
             n_rows = native_rows.detach().to(device=target, dtype=torch.int64, copy=True).contiguous()
@@ -360,27 +388,30 @@ class FrozenMeanSlotVLLMSnapshot:
         *,
         layout: PLELayout | Mapping[str, Any],
         vocab_size: int = DEFAULT_VOCAB_SIZE,
-        source_owner_id: int = 0,
+        source_owner_id: int | None = None,
         identity: Mapping[str, Any] | None = None,
         source_kind: str = "read_view",
         device: torch.device | str | None = None,
         drop_zero_rows: bool = True,
     ) -> FrozenMeanSlotVLLMSnapshot:
         _require(isinstance(view, OnlineReadView), "expected an OnlineReadView")
-        _require(type(source_owner_id) is int and source_owner_id >= 0,
-                 "source_owner_id must be a nonnegative integer")
+        present = (
+            set(view.native_rows.owner_ids.detach().cpu().tolist())
+            | set(view.unigram_rows.owner_ids.detach().cpu().tolist())
+        )
+        resolved_owner = _resolve_source_owner_id(source_owner_id, present)
         native_layout = coerce_ple_layout(layout)
         _check_vocab_size(vocab_size)
         target = _check_device(view.native_rows.device if device is None else device)
         n_rows, n_vals = _extract_effective_bank(
             view.native_rows, view.native_masks,
-            source_owner_id=source_owner_id, width=NATIVE_ROW_WIDTH,
+            source_owner_id=resolved_owner, width=NATIVE_ROW_WIDTH,
             min_id=1, max_id_inclusive=native_layout.row_capacity,
             bank_name="native", target_device=target, drop_zero_rows=drop_zero_rows,
         )
         u_rows, u_vals = _extract_effective_bank(
             view.unigram_rows, view.unigram_masks,
-            source_owner_id=source_owner_id, width=UNIGRAM_ROW_WIDTH,
+            source_owner_id=resolved_owner, width=UNIGRAM_ROW_WIDTH,
             min_id=0, max_id_inclusive=vocab_size - 1,
             bank_name="unigram", target_device=target, drop_zero_rows=drop_zero_rows,
         )
@@ -398,13 +429,19 @@ class FrozenMeanSlotVLLMSnapshot:
         *,
         layout: PLELayout | Mapping[str, Any],
         vocab_size: int = DEFAULT_VOCAB_SIZE,
-        source_owner_id: int = 0,
+        source_owner_id: int | None = None,
         identity: Mapping[str, Any] | None = None,
         source_kind: str = "online_memory",
         device: torch.device | str | None = None,
         drop_zero_rows: bool = True,
     ) -> FrozenMeanSlotVLLMSnapshot:
         _require(isinstance(memory, OnlineMemory), "expected an OnlineMemory")
+        present = (
+            {owner for owner, _ in memory.controllers}
+            | set(memory.native.rows.owner_ids.detach().cpu().tolist())
+            | set(memory.unigram.rows.owner_ids.detach().cpu().tolist())
+        )
+        resolved_owner = _resolve_source_owner_id(source_owner_id, present)
         cap = memory.policy.state_caps.native
         if cap.mode == "native_relative" and len(memory.native.rows) > 0:
             delta_norms = torch.linalg.vector_norm(memory.native.rows.delta.double(), dim=-1)
@@ -415,7 +452,7 @@ class FrozenMeanSlotVLLMSnapshot:
         return cls.from_read_view(
             memory.reader_view(),
             layout=layout, vocab_size=vocab_size,
-            source_owner_id=source_owner_id, identity=identity,
+            source_owner_id=resolved_owner, identity=identity,
             source_kind=source_kind, device=device, drop_zero_rows=drop_zero_rows,
         )
 
@@ -476,7 +513,10 @@ class FrozenMeanSlotVLLMSnapshot:
             )
         if tokens == 0:
             return self._native_values.new_zeros((0, 16 * NATIVE_ROW_WIDTH))
-        in_range = ((native_ids >= self._offsets) & (native_ids < self._ends)).all()
+        valid_entries = (native_ids >= self._offsets) & (native_ids < self._ends)
+        if valid_mask is not None:
+            valid_entries = (~valid_mask[:, None]) | valid_entries
+        in_range = valid_entries.all()
         msg = "native ID lies outside its checkpoint-defined PLE head region"
         if self.device.type == "cuda":
             torch._assert_async(in_range, msg)
@@ -485,7 +525,10 @@ class FrozenMeanSlotVLLMSnapshot:
         with torch.no_grad():
             if not self.native_row_count:
                 return self._native_values.new_zeros((tokens, 16 * NATIVE_ROW_WIDTH))
-            physical = native_ids.reshape(-1).to(dtype=torch.int64) + 1
+            queried_ids = native_ids.to(dtype=torch.int64)
+            if valid_mask is not None:
+                queried_ids = torch.where(valid_mask[:, None], queried_ids, self._offsets)
+            physical = queried_ids.reshape(-1) + 1
             positions = torch.searchsorted(self._native_rows, physical)
             safe = positions.clamp_max(self.native_row_count - 1)
             hit = (positions < self.native_row_count) & (self._native_rows[safe] == physical)
@@ -521,7 +564,10 @@ class FrozenMeanSlotVLLMSnapshot:
             )
         if tokens == 0:
             return self._unigram_values.new_zeros((0, UNIGRAM_ROW_WIDTH))
-        in_range = ((input_ids >= 0) & (input_ids < self.vocab_size)).all()
+        valid_entries = (input_ids >= 0) & (input_ids < self.vocab_size)
+        if valid_mask is not None:
+            valid_entries = (~valid_mask) | valid_entries
+        in_range = valid_entries.all()
         msg = "token ID lies outside the bound vocabulary range"
         if self.device.type == "cuda":
             torch._assert_async(in_range, msg)
@@ -531,6 +577,8 @@ class FrozenMeanSlotVLLMSnapshot:
             if not self.unigram_row_count:
                 return self._unigram_values.new_zeros((tokens, UNIGRAM_ROW_WIDTH))
             queries = input_ids.to(dtype=torch.int64)
+            if valid_mask is not None:
+                queries = torch.where(valid_mask, queries, 0)
             positions = torch.searchsorted(self._unigram_rows, queries)
             safe = positions.clamp_max(self.unigram_row_count - 1)
             hit = (positions < self.unigram_row_count) & (self._unigram_rows[safe] == queries)
@@ -548,7 +596,7 @@ def save_vllm_snapshot(
     view: OnlineReadView | None = None,
     layout: PLELayout | Mapping[str, Any] | None = None,
     vocab_size: int = DEFAULT_VOCAB_SIZE,
-    source_owner_id: int = 0,
+    source_owner_id: int | None = None,
     identity: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Atomically write an immutable two-bank snapshot and return its SHA256 receipt."""
@@ -593,10 +641,10 @@ def save_vllm_snapshot(
             torch.save(payload, stream)
             stream.flush()
             os.fsync(stream.fileno())
+        digest = _file_sha256(tmp_path)
         os.replace(tmp_path, target)
     finally:
         tmp_path.unlink(missing_ok=True)
-    digest = _file_sha256(target)
     return {
         "path": str(target),
         "sha256": digest,
@@ -626,11 +674,13 @@ def load_vllm_snapshot(
     source = Path(path)
     _require(source.is_file() and not source.is_symlink(),
              "snapshot path must be an existing regular file")
-    actual_sha = _file_sha256(source)
+    with source.open("rb") as stream:
+        raw_bytes = stream.read()
+    actual_sha = hashlib.sha256(raw_bytes).hexdigest()
     if expected_sha256 is not None:
         _require(actual_sha == _check_sha256(expected_sha256),
                  "snapshot file SHA256 differs from expected_sha256")
-    payload = torch.load(source, map_location="cpu", weights_only=True)
+    payload = torch.load(io.BytesIO(raw_bytes), map_location="cpu", weights_only=True)
     _require(isinstance(payload, dict) and set(payload) == _PAYLOAD_FIELDS,
              "snapshot payload fields differ from the two-bank schema")
     _require(payload["format"] == SNAPSHOT_FORMAT and type(payload["schema"]) is int

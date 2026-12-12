@@ -124,7 +124,25 @@ def reset_binding_state_for_tests() -> None:
     _binding = None
 
 
+def assert_prefix_caching_disabled(*holders: Any) -> None:
+    """Reject active automatic prefix caching so swapped/live memories never reuse stale KV."""
+    for holder in holders:
+        if holder is None:
+            continue
+        configs = (
+            getattr(holder, "cache_config", None),
+            getattr(getattr(holder, "vllm_config", None), "cache_config", None),
+        )
+        for cfg in configs:
+            if cfg is not None and bool(getattr(cfg, "enable_prefix_caching", False)):
+                raise ValueError(
+                    "Mean-Slot vLLM serving requires enable_prefix_caching=False "
+                    "to prevent cross-memory KV/conv cache reuse"
+                )
+
+
 def validate_vllm_ple_layer(ple, layout: PLELayout) -> None:
+    assert_prefix_caching_disabled(ple)
     embedding = ple.ple_embedding
     _require(int(ple.layer_idx) + 1 == layout.ple_layer_id,
              "binding PLE layer index does not match loaded Qwen4ExpPLELayer")
@@ -177,6 +195,7 @@ class FixedSnapshotRuntime:
     replacement_count: int = 0
 
     def check(self, ple) -> None:
+        assert_prefix_caching_disabled(ple)
         _require(split_enabled() and _binding is not None and _binding["mode"] == "fixed_snapshot",
                  "fixed_snapshot binding is not active")
         _require(self.binding_sha256 == _binding["_binding_sha256"], "binding SHA256 changed")

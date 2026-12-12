@@ -42,6 +42,7 @@ from .state import StateCapConfig, StateCapPolicy
 from .successor import InputSuccessorObservation
 from .vllm_ple import (
     PROTOCOL as SPLIT_PLE_PROTOCOL,
+    assert_prefix_caching_disabled,
     current_binding,
     split_cached_body,
     split_enabled,
@@ -577,9 +578,15 @@ class MeanSlotLiveStore:
         self.slots[slot] = rec
         return rec
 
-    def reset_slot(self, slot: str) -> dict[str, Any]:
-        require(self.initialized and self.active is None and self.pending is None,
-                "cannot reset slot during an active or uncommitted request")
+    def reset_slot(self, slot: str, *, discard_pending: bool = False) -> dict[str, Any]:
+        require(self.initialized and self.active is None,
+                "cannot reset slot during an active request")
+        if self.pending is not None:
+            require(
+                discard_pending and self.pending.get("slot") == slot,
+                "cannot reset slot while an uncommitted support request is pending",
+            )
+            self.pending = None
         rec = self._init_empty_slot(slot)
         return {
             "slot": slot,
@@ -760,6 +767,7 @@ class MeanSlotLiveRuntime:
     observer: Callable[..., None] | None = None
 
     def check(self, ple) -> None:
+        assert_prefix_caching_disabled(ple)
         require(split_enabled() and current_binding()["mode"] == "live",
                 "live Mean-Slot binding is not active")
         require(self.binding_sha256 == current_binding()["_binding_sha256"],
