@@ -283,10 +283,11 @@ class NativeTrainingBackend:
         self.source_observer, self.read_scope = (source_observer, read_scope)
         self.readout_contract = None if read_scope is None else json.loads(json.dumps(read_scope.contract(), sort_keys=True, allow_nan=False))
         self.inference_only, self.expert_provider = (inference_only, expert_provider)
-        self._provider_contract = None if expert_provider is None else expert_provider.contract()
+        self._provider_identity_sha256 = None if expert_provider is None else expert_provider.identity_sha256
+        self._provider_contract = None if (clean or expert_provider is None) else expert_provider.contract()
         self.expert_contract = self._provider_contract
         if clean and expert_provider is not None:
-            self.expert_contract = {'provider_identity_sha256': expert_provider.identity_sha256, 'mode': 'mean_slot_inference', 'readout': self.readout_contract}
+            self.expert_contract = {'provider_identity_sha256': self._provider_identity_sha256, 'mode': 'mean_slot_inference', 'readout': self.readout_contract}
         self.device = next(writer.parameters()).device
         self._owners: dict[str, int] = {}
         self._initial_states: dict[str, NativeTrajectoryState] = {}
@@ -362,7 +363,7 @@ class NativeTrainingBackend:
     def _expert_codes(self, frame):
         if self.expert_provider is None:
             return None
-        if self.expert_provider.contract() != self._provider_contract:
+        if self.expert_provider.identity_sha256 != self._provider_identity_sha256:
             raise ValueError('frozen expert provider or calibration changed during the update')
         codes = self.expert_provider(frame)
         validate_codes(codes, self.expert_provider.config, shape=frame.input_ids.shape, device=frame.input_ids.device)

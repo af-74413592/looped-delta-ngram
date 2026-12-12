@@ -273,7 +273,30 @@ class FrozenRouterCodeProvider:
             if not isinstance(threshold_evidence, ExpertThresholdEvidence):
                 raise TypeError('native threshold evidence must use the validated immutable record')
         self.threshold_evidence = threshold_evidence
-        self.contract()
+        self._identity_cache = None
+        self.identity_sha256
+
+    def _cache_signature(self):
+        if type(self) is not FrozenRouterCodeProvider:
+            return None
+        means = getattr(self, 'means', None)
+        if not isinstance(means, Tensor):
+            return None
+        try:
+            version = means._version
+        except RuntimeError:
+            return None
+        return (
+            id(self.config),
+            id(self.sites),
+            id(self.threshold_evidence),
+            id(means),
+            version,
+            means.data_ptr(),
+            tuple(means.shape),
+            means.dtype,
+            means.device,
+        )
 
     def contract(self):
         means_hash = hashlib.sha256(self.means.cpu().contiguous().numpy().tobytes()).hexdigest()
@@ -285,7 +308,15 @@ class FrozenRouterCodeProvider:
 
     @property
     def identity_sha256(self):
-        return hashlib.sha256(json.dumps(self.contract(), sort_keys=True, separators=(',', ':')).encode('ascii')).hexdigest()
+        signature = self._cache_signature()
+        cached = getattr(self, '_identity_cache', None)
+        if signature is not None and cached is not None and cached[0] == signature:
+            return cached[2]
+        digest = hashlib.sha256(json.dumps(self.contract(), sort_keys=True, separators=(',', ':')).encode('ascii')).hexdigest()
+        if signature is not None:
+            refs = (self.config, self.sites, self.threshold_evidence, self.means)
+            self._identity_cache = (signature, refs, digest)
+        return digest
 
     def bind(self, binding, adapter):
         if getattr(binding, 'ple_module', None) is not getattr(adapter, 'ple_layer', None):

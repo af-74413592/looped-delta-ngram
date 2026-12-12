@@ -666,13 +666,14 @@ def bind_expert_spec(runtime, spec_path, *, calibration=None):
             'maximum_overlap': spec['config']['layers'] * spec['config']['top_k'],
             'checkpoint': None if sidecar_manifest is None else sidecar_manifest.get('checkpoint'),
         }
-        return spec, receipt
+        return spec, receipt, provider.threshold_evidence
 
-    spec, receipt = _checked_local(load_local)
+    spec, receipt, evidence = _checked_local(load_local)
     if len(set(_peers(identity_sha(receipt)))) != 1:
         raise ValueError('native ranks disagree on sidecar expert artifact identity')
     runtime.expert_spec = spec
     runtime.sidecar_expert_receipt = receipt
+    runtime._bound_expert_cache = (spec, spec['threshold'], evidence)
     if runtime.identity != before_identity:
         raise RuntimeError('sidecar expert binding mutated runtime.identity')
     return dict(receipt)

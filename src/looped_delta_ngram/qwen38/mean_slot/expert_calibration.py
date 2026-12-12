@@ -77,10 +77,16 @@ class ExpertThresholdEvidence:
 
     @property
     def min_overlap(self):
+        cached = self.__dict__.get('_cached_min_overlap')
+        if cached is not None:
+            return cached
         if self.origin == 'native_code_fraction_unregistered':
-            return math.ceil(self.maximum_overlap * self.overlap_fraction)
-        unsupported = [x.best_overlap for x in self.observations if x.source_support == 'unsupported']
-        return max(unsupported) + 1 if unsupported else self.maximum_overlap + 1
+            value = math.ceil(self.maximum_overlap * self.overlap_fraction)
+        else:
+            unsupported = [x.best_overlap for x in self.observations if x.source_support == 'unsupported']
+            value = max(unsupported) + 1 if unsupported else self.maximum_overlap + 1
+        object.__setattr__(self, '_cached_min_overlap', value)
+        return value
 
     def state_dict(self):
         cutoff = self.min_overlap
@@ -90,11 +96,48 @@ class ExpertThresholdEvidence:
         accepted = [x for x in candidates if x.best_overlap >= cutoff]
         accepted_determinate = [x for x in accepted if x.source_support != 'unclear']
         wrong = sum((x.source_support == 'unsupported' for x in accepted_determinate))
-        return {'schema': 'qwen38_expert_threshold_evidence', **asdict(self), 'observations': [asdict(x) for x in self.observations], 'min_overlap': cutoff, 'threshold_operator': '>=', 'threshold_rule': 'smallest integer above every determinate unsupported DEV overlap' if self.origin == 'native_dev_zero_observed_unsupported' else 'ceil(native L*k * explicit fraction)', 'registered_acceptance_status': 'unregistered', 'quality_gate_status': 'not_assessed', 'observations_summary': {'eligible_exact_misses': len(self.observations), 'with_candidate': len(candidates), 'determinate': len(determinate), 'label_coverage': len(determinate) / len(candidates) if candidates else None, 'unsupported_trials': len(unsupported), 'accepted': len(accepted), 'accepted_determinate': len(accepted_determinate), 'unsupported_accepted': wrong, 'observed_false_accept_rate': wrong / len(unsupported) if unsupported else None, 'unsupported_fraction_of_determinate_accepts': wrong / len(accepted_determinate) if accepted_determinate else None, 'fallback_can_accept': cutoff <= self.maximum_overlap, 'negative_evidence_status': 'observed' if unsupported else 'not_observed'}, 'limits': 'Source-support proxy only; neither semantic wrong-row truth nor answer error. No registered FPR/drift bound, confidence certificate or H200 cost acceptance is inferred.'}
+        return {
+            'schema': 'qwen38_expert_threshold_evidence',
+            'address_identity_sha256': self.address_identity_sha256,
+            'maximum_overlap': self.maximum_overlap,
+            'origin': self.origin,
+            'execution_direction': self.execution_direction,
+            'dev_manifest_sha256': self.dev_manifest_sha256,
+            'label_definition': self.label_definition,
+            'observations': [
+                {'sample_id': x.sample_id, 'best_overlap': x.best_overlap, 'source_support': x.source_support}
+                for x in self.observations
+            ],
+            'overlap_fraction': self.overlap_fraction,
+            'min_overlap': cutoff,
+            'threshold_operator': '>=',
+            'threshold_rule': 'smallest integer above every determinate unsupported DEV overlap' if self.origin == 'native_dev_zero_observed_unsupported' else 'ceil(native L*k * explicit fraction)',
+            'registered_acceptance_status': 'unregistered',
+            'quality_gate_status': 'not_assessed',
+            'observations_summary': {
+                'eligible_exact_misses': len(self.observations),
+                'with_candidate': len(candidates),
+                'determinate': len(determinate),
+                'label_coverage': len(determinate) / len(candidates) if candidates else None,
+                'unsupported_trials': len(unsupported),
+                'accepted': len(accepted),
+                'accepted_determinate': len(accepted_determinate),
+                'unsupported_accepted': wrong,
+                'observed_false_accept_rate': wrong / len(unsupported) if unsupported else None,
+                'unsupported_fraction_of_determinate_accepts': wrong / len(accepted_determinate) if accepted_determinate else None,
+                'fallback_can_accept': cutoff <= self.maximum_overlap,
+                'negative_evidence_status': 'observed' if unsupported else 'not_observed',
+            },
+            'limits': 'Source-support proxy only; neither semantic wrong-row truth nor answer error. No registered FPR/drift bound, confidence certificate or H200 cost acceptance is inferred.',
+        }
 
     @property
     def identity_sha256(self):
-        return _digest(self.state_dict())
+        cached = self.__dict__.get('_cached_identity_sha256')
+        if cached is None:
+            cached = _digest(self.state_dict())
+            object.__setattr__(self, '_cached_identity_sha256', cached)
+        return cached
 
     @classmethod
     def from_state_dict(cls, value):
