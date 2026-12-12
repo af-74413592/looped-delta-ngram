@@ -29,12 +29,18 @@ def require(ok, message):
 class Journal:
     """Every reusable unit is bound to the run, its key and a digest of all files."""
 
-    def __init__(self, root, identity, chain):
+    def __init__(self, root, identity, chain, *, ignore_keys=()):
         self.root, self.c = root, chain
+        self.ignored_changes = []
         root.mkdir(parents=True, exist_ok=True)
         path = root / "job.json"
         if path.exists():
-            require(read(path) == identity, "cannot resume with different inputs, source, runtime or model")
+            existing = read(path)
+            ignored = set(ignore_keys)
+            same = ({k: v for k, v in existing.items() if k not in ignored}
+                    == {k: v for k, v in identity.items() if k not in ignored})
+            require(same, "cannot resume with different inputs, source, runtime or model")
+            self.ignored_changes = sorted(k for k in ignored if existing.get(k) != identity.get(k))
         else:
             require(not any(root.iterdir()), "refusing to adopt orphaned outputs")
             chain.publish_json(path, identity)

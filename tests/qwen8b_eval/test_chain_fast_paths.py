@@ -139,3 +139,27 @@ def test_guard_detects_changes_in_place_and_rebindings(guarded_state):
     original = fingerprint(state)
     state.row_keys = dict(state.row_keys)
     assert fingerprint(state) != original
+
+
+def test_mean_slot_load_clones_per_row_storage(tmp_path):
+    from looped_delta_ngram.qwen8b.evaluation.chain import MeanSlotChain
+    adapter = MeanSlotChain.__new__(MeanSlotChain)
+    adapter.device = torch.device("cpu")
+    state = MeanSlotState(owner="eval")
+    for i in range(4):
+        row = (0, i)
+        state.delta[row] = torch.full((16,), float(i + 1))
+        state.scores[row] = torch.tensor(float(i))
+        state.masks[row] = torch.tensor(1.0)
+        state.row_keys[row] = (str(i),)
+        state.counts[row] = i + 1
+        state.row_caps[row] = 2.0
+    path = tmp_path / "state.pt"
+    expected_sha = adapter.save(state, path)
+    loaded = adapter.load(path)
+    assert adapter.save(loaded) == expected_sha
+    delta_ptrs = {t.untyped_storage().data_ptr() for t in loaded.delta.values()}
+    score_ptrs = {t.untyped_storage().data_ptr() for t in loaded.scores.values()}
+    mask_ptrs = {t.untyped_storage().data_ptr() for t in loaded.masks.values()}
+    assert len(delta_ptrs) == len(score_ptrs) == len(mask_ptrs) == 4
+    assert all(t.untyped_storage().nbytes() == t.nbytes for t in loaded.delta.values())

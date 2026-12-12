@@ -116,6 +116,27 @@ def test_strict_parser_and_unresolved():
     assert _math.transition_counts(unknown, unknown, ["q"])["lost"] is None
 
 
+def test_code_score_treats_guest_compatibility_error_as_failed_candidate():
+    row = dict(task_id="code/0", completion="    import numpy\n    return 0\n",
+               truncated=False, generated_tokens=6, stop_string=None, stop_token_id=151645)
+    gold = dict(prompt="def f():\n", test="def check(c): assert c() == 0\n", entry_point="f")
+    compat = SimpleNamespace(check=lambda tid, _: dict(
+        task_id=tid, status="runtime_compatibility_error", result="runtime_compatibility_error",
+        passed=None, exception_type="ModuleNotFoundError", module="numpy"))
+    scored = grade._score("code", compat, row, gold)
+    assert scored["passed"] is False and scored["correct"] is False
+    assert scored["status"] == "runtime_compatibility_error"
+    assert scored["exception_type"] == "ModuleNotFoundError" and scored["module"] == "numpy"
+    metrics = grade._metrics("code", [scored], ["code/0"])
+    assert metrics["unresolved_count"] == 0 and metrics["pass_at_1"] == 0.0
+    assert metrics["status_counts"] == {"runtime_compatibility_error": 1}
+
+    infra = SimpleNamespace(check=lambda tid, _: dict(
+        task_id=tid, status="infrastructure_error", passed=None, error="boom"))
+    with pytest.raises(RuntimeError, match="WASI infrastructure failure"):
+        grade._score("code", infra, row, gold)
+
+
 def test_no_unvalidated_host_execution(tmp_path):
     marker = tmp_path / "untrusted.py"
     marker.write_text("raise AssertionError('never execute this worker')", encoding="utf-8")

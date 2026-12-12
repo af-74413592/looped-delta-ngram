@@ -155,10 +155,13 @@ class MeanSlotChain:
         masks = payload["masks"].to(self.device)
         for i, row in enumerate(payload["rows"]):
             row = tuple(row)
-            state.delta[row], state.scores[row], state.masks[row] = delta[i], scores[i], masks[i]
+            state.delta[row] = delta[i].clone()
+            state.scores[row] = scores[i].clone()
+            state.masks[row] = masks[i].clone()
             state.row_keys[row] = tuple(payload["row_keys"][i])
             state.counts[row] = payload["counts"][i]
             state.row_caps[row] = payload["row_caps"][i]
+        del delta, scores, masks
         state.commits, state.events = dict(payload["commits"]), dict(payload["events"])
         state.collision_replacements = payload["collision_replacements"]
         state.collision_dropped_events = payload["collision_dropped_events"]
@@ -412,13 +415,14 @@ def _atomic_torch_save(value, path):
 
 
 def code_sha256():
-    """Pin all installed Python sources in addition to the four driver files."""
+    """Record installed Qwen3-8B and shared Python sources for provenance."""
     files = {name: file_sha256(HERE / name) for name in ("chain.py", "fast_paths.py", "prepare_inputs.py", "chain_storage.py")}
     package = HERE.parents[1]
     digest = hashlib.sha256()
     for path in sorted(package.rglob("*.py"), key=lambda p: p.relative_to(package).as_posix()):
-        if "__pycache__" not in path.parts:
-            digest.update(str(path.relative_to(package).as_posix()).encode() + b"\0")
+        rel = path.relative_to(package)
+        if "__pycache__" not in rel.parts and "qwen38" not in rel.parts:
+            digest.update(rel.as_posix().encode() + b"\0")
             digest.update(path.read_bytes())
     files["looped_delta_ngram"] = digest.hexdigest()
     return files
@@ -495,7 +499,11 @@ def _run_locked(chain, tasks, out, store, stop_after_stage, echo):
     last = store.last
     state = restore(last) if last >= 1 else chain.empty()
     if last >= 0:
-        log(event="resume", completed_stage=last)
+        resume_info = {"event": "resume", "completed_stage": last}
+        if store.code_sha256_changed:
+            resume_info["code_sha256_changed"] = True
+            resume_info["code_sha256"] = store.metadata.get("code_sha256")
+        log(**resume_info)
     for stage in range(last + 1, STAGES):
         reuse = store.prepare(stage)
         stage_dir = out / f"stage_{stage}"
@@ -631,7 +639,7 @@ def check_trial_pair(gate):
     for field in ("empty_tokens", "empty_completed"):
         if first[field] != second[field]:
             raise RuntimeError("empty-memory trial differs: " + field)
-    for field in ("inputs_content_sha256", "code_sha256", "arm", "step"):
+    for field in ("inputs_content_sha256", "arm", "step"):
         if first["identity"][field] != second["identity"][field]:
             raise RuntimeError("worker identity differs: " + field)
 

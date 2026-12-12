@@ -66,6 +66,9 @@ def _sync_dir(path):
             os.close(fd)
 
 
+_NON_BLOCKING_METADATA = frozenset({"code_sha256"})
+
+
 class ChainStore:
     def __init__(self, out, metadata, tasks, *, stage_probes, score, summarize, payload_sha256, publish_json):
         self.out = Path(out)
@@ -79,6 +82,7 @@ class ChainStore:
         self._stream = None
         self._active = None
         self.summaries = []
+        self.code_sha256_changed = False
 
     @property
     def last(self):
@@ -97,9 +101,11 @@ class ChainStore:
                                           chain_run_id=uuid.uuid4().hex))
             run = _object(record)
             _require(run.pop("chain_run_id", None) and run.pop("started", None), "missing run identity")
-            changed = [k for k in sorted(set(run) | set(self.metadata))
+            keys = sorted((set(run) | set(self.metadata)) - _NON_BLOCKING_METADATA)
+            changed = [k for k in keys
                        if k not in run or k not in self.metadata or canonical(run[k]) != canonical(self.metadata[k])]
             _require(not changed, "cannot resume a run with different " + ", ".join(changed))
+            self.code_sha256_changed = canonical(run.get("code_sha256")) != canonical(self.metadata.get("code_sha256"))
             self.run_sha256 = file_sha256(record)
             self.verify()
             return self

@@ -30,6 +30,10 @@ def test_source_identity_covers_installed_package_and_driver_files(tmp_path, mon
     after = chain.code_sha256()
     assert after["looped_delta_ngram"] != before["looped_delta_ngram"]
     assert all(after[name] == before[name] for name in names)
+    unrelated = package / "qwen38" / "unrelated.py"
+    unrelated.parent.mkdir(parents=True)
+    unrelated.write_bytes(b"x = 1\n")
+    assert chain.code_sha256() == after
     (driver / "chain.py").write_bytes(b"changed")
     modified = chain.code_sha256()
     assert modified["chain.py"] != after["chain.py"]
@@ -54,7 +58,9 @@ def test_trial_receipts_must_match(tmp_path):
         path = tmp_path / f"{method}.ready.json"
         chain.publish_json(path, trial)
     chain.check_trial_pair(tmp_path)
-    for key in ("arm", "inputs_content_sha256", "code_sha256", "step"):
+    chain.publish_json(path, {**trial, "identity": {**identity, "code_sha256": "edited"}})
+    chain.check_trial_pair(tmp_path)
+    for key in ("arm", "inputs_content_sha256", "step"):
         chain.publish_json(path, {**trial, "identity": {**identity, key: "wrong"}})
         with pytest.raises(RuntimeError, match="worker identity differs: " + key):
             chain.check_trial_pair(tmp_path)

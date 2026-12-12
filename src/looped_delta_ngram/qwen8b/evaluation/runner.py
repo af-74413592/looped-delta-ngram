@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager, ExitStack
+import json
 from pathlib import Path
 
 import torch
@@ -10,7 +11,6 @@ import transformers
 
 from . import chain as c, probe_data
 from .chain_storage import _lock
-from .compat import chain_receipts
 from .drift import run_drift
 from .forward import FrozenForward, STOP_IDS
 from .journal import Journal, guard, read, require, sha
@@ -28,11 +28,10 @@ def verify_source(c, root, method, inputs):
             and (out / ".chain.lock").exists(), "source chain is not finished")
     run = read(out / "run.json")
     pinned = sha(out / "run.json")
-    archived = pinned == chain_receipts.RUN_SHA256[method]
     expected = {"protocol": c.CHAIN_PROTOCOL, "method": method, "arm": "R", "step": c.ENDPOINT_STEP,
-                "inputs_content_sha256": INPUTS, "code_sha256": chain_receipts.SOURCE if archived else c.code_sha256(),
+                "inputs_content_sha256": INPUTS,
                 "checkpoint_sha256": c.CHECKPOINT_SHA256[method, "R"]}
-    require(all(run[k] == v for k, v in expected.items()), "source chain identity mismatch")
+    require(all(run.get(k) == v for k, v in expected.items()), "source chain identity mismatch")
     meta = {k: v for k, v in run.items() if k not in ("started", "chain_run_id")}
     with ChainStore(out, meta, inputs["content"]["tasks"], stage_probes=c.stage_probes, score=c.score,
                     summarize=c.summarize, payload_sha256=c.payload_sha256, publish_json=c.publish_json) as store:
@@ -164,7 +163,10 @@ def run(args):
             if "locomo" in suites:
                 identity.update(locomo=locomo.DATA_SHA256, donor=locomo.DONOR_SHA256,
                                 locomo_protocol=locomo.PROTOCOL, prompts_sha256=locomo.PIN)
-            journal = Journal(dest, identity, c)
+            journal = Journal(dest, identity, c, ignore_keys=("scripts",))
+            if journal.ignored_changes:
+                print(json.dumps({"event": "resume_metadata_changed", "keys": journal.ignored_changes,
+                                  "scripts": identity["scripts"]}), flush=True)
 
             def at(stage):
                 return load_state(adapter, base / (args.method + "_R"), stage, seals)

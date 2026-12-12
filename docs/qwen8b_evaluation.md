@@ -89,13 +89,14 @@ LoCoMo needs `--locomo` and accepts `--locomo-scores`. The other suites need
 `--data`. With no suite selection, all four run.
 
 The runner verifies the chain inputs, source run, full stage history,
-checkpoint, predictions, scores and state receipts. In addition to chains
-from the installed source, it accepts the [two pinned original R runs](../src/looped_delta_ngram/qwen8b/evaluation/compat/chain_receipts.py).
+checkpoint, predictions, scores and state receipts. Source code digests are
+recorded in `run.json` and `job.json` for provenance without blocking
+evaluation or resume across source edits.
 Keep the complete chain directory, including its lock file. The output root
 must be separate from the chain. A job under `$OUT/$METHOD` binds its suites,
 source digests, prompt hashes, runtime and state identities in `job.json`.
 Repeat the same command to resume. Choose a new output root when changing
-the suite set, runtime or code. The runner checks committed artifacts before
+the suite set or runtime. The runner checks committed artifacts before
 reuse. It rejects mismatches and checks that reads leave memory unchanged.
 
 | Suite | Measurement | Files below the method directory |

@@ -114,3 +114,69 @@ def test_no_publication_after_mutation_and_no_orphan_adoption(tmp_path):
         journal.get("ok")
     with pytest.raises(ValueError, match="orphaned"):
         Journal(tmp_path / "ok", {}, chain)
+
+
+def test_journal_resumes_across_ignored_script_hash_changes(tmp_path):
+    first = Journal(tmp_path, {"suite": "math", "scripts": {"chain.py": "aaa"}}, chain, ignore_keys=("scripts",))
+    first.commit("unit", {"ok": True})
+    resumed = Journal(tmp_path, {"suite": "math", "scripts": {"chain.py": "bbb"}}, chain, ignore_keys=("scripts",))
+    assert resumed.job == first.job
+    assert resumed.ignored_changes == ["scripts"]
+    assert resumed.get("unit") == {"ok": True}
+    with pytest.raises(ValueError, match="cannot resume"):
+        Journal(tmp_path, {"suite": "code", "scripts": {"chain.py": "bbb"}}, chain, ignore_keys=("scripts",))
+
+
+def test_verify_source_accepts_different_code_sha256(tmp_path, monkeypatch):
+    from looped_delta_ngram.qwen8b.evaluation.chain_storage import ChainStore
+    from looped_delta_ngram.qwen8b.evaluation.compat.chain_format import BUCKET_DELTA_SCHEMA
+    from looped_delta_ngram.qwen8b.evaluation.prepare_inputs import file_sha256
+
+    tasks = [{
+        "task": name,
+        "sources": [{"text": name}],
+        "test": [{"id": f"{name}:test", "set": "test", "task": name, "references": [name], "question": name}],
+        "seen": [{"id": f"{name}:seen", "set": "seen", "task": name, "references": [name], "question": name}],
+    } for name in chain.TASKS]
+    out = tmp_path / "bucket_delta_R"
+    meta = dict(protocol=chain.CHAIN_PROTOCOL, method="bucket_delta", arm="R", step=chain.ENDPOINT_STEP,
+                inputs_content_sha256=runner.INPUTS,
+                checkpoint_sha256=chain.CHECKPOINT_SHA256["bucket_delta", "R"],
+                code_sha256={"chain.py": "older_source_digest"}, max_new_tokens=4, fast_paths={})
+    with ChainStore(out, meta, tasks, stage_probes=chain.stage_probes, score=chain.score,
+                    summarize=chain.summarize, payload_sha256=chain.payload_sha256,
+                    publish_json=chain.publish_json) as store:
+        for stage in range(chain.STAGES):
+            assert not store.prepare(stage)
+            if stage:
+                state_path = out / f"stage_{stage}" / "state.pt"
+                payload = {"schema": BUCKET_DELTA_SCHEMA, "rows": [],
+                           "matrix": torch.zeros(1), "counters": {"write_blocks": stage}}
+                torch.save(payload, state_path)
+                digest = chain.payload_sha256(payload)
+                store.save_state(stage, {
+                    "stage": stage, "task": tasks[stage - 1]["task"], "writes": 1, "source_chunks": 1,
+                    "state_file_sha256": file_sha256(state_path), "state_content_sha256": digest,
+                    "statistics": {"write_blocks": stage, "rows": 0, "pruned_rows": 0}})
+            else:
+                digest = "0" * 64
+            rows = []
+            for probe in chain.stage_probes(tasks, stage):
+                row = {**probe, "stage": stage, "token_ids": [1], "generated_tokens": 1, "completed": True,
+                       "text": probe["task"], "prompt_hits": 0, "prompt_tokens": 1, "generated_hits": 0}
+                row.update(chain.score("R", row, row["references"]))
+                rows.append(row)
+            pred_path = out / f"stage_{stage}" / "predictions.jsonl"
+            pred_path.write_bytes(b"".join(chain.canonical(r) + b"\n" for r in rows))
+            store.commit(stage, {
+                "stage": stage, "written_tasks": [t["task"] for t in tasks[:stage]],
+                "state_before_sha256": digest, "state_after_sha256": digest,
+                "scores": chain.summarize(rows), "predictions_sha256": file_sha256(pred_path)})
+        chain.publish_json(out / "final_summary.json", chain.final_summary(out, store.verify()))
+
+    run_record, seals = runner.verify_source(chain, tmp_path, "bucket_delta", {"content": {"tasks": tasks}})
+    assert run_record["code_sha256"] == {"chain.py": "older_source_digest"}
+    assert len(seals) == chain.STAGES
+    monkeypatch.setitem(chain.CHECKPOINT_SHA256, ("bucket_delta", "R"), "wrong_checkpoint")
+    with pytest.raises(ValueError, match="source chain identity mismatch"):
+        runner.verify_source(chain, tmp_path, "bucket_delta", {"content": {"tasks": tasks}})

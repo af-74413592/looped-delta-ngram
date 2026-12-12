@@ -77,12 +77,14 @@ def test_lock_and_exact_runtime_identity(tmp_path):
         with pytest.raises(RuntimeError, match="lock"):
             with _store(tmp_path):
                 pytest.fail("second writer acquired lock")
-    for key in ("checkpoint_sha256", "torch", "code_sha256", "arm", "max_new_tokens"):
+    for key in ("checkpoint_sha256", "torch", "arm", "max_new_tokens"):
         with pytest.raises(ValueError, match=key):
             with _store(tmp_path, **{key: "different"}):
                 pytest.fail("changed metadata accepted")
+    with _store(tmp_path, code_sha256={"chain": "edited"}) as store:
+        assert store.last == -1 and store.code_sha256_changed is True
     with _store(tmp_path) as store:
-        assert store.last == -1
+        assert store.last == -1 and store.code_sha256_changed is False
 
 
 def test_refuse_orphan_data_and_legacy_run(tmp_path):

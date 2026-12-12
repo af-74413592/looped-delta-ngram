@@ -104,6 +104,10 @@ def _score(kind, scorer, row, gold):
         # Truncation is diagnostic only. Preserve the generated text verbatim.
         return dict(row, **scorer.score(gold["answer"], row["completion"]))
     result = scorer.check(row["task_id"], _wasi.build_program(gold, row["completion"]))
+    if (result.get("status") == "runtime_compatibility_error"
+            and result.get("result") == "runtime_compatibility_error"
+            and result.get("passed") is None):
+        return {**row, **result, "passed": False, "correct": False}
     if result.get("status") != "completed" or type(result.get("passed")) is not bool:
         raise RuntimeError("WASI infrastructure failure: " + row["task_id"])
     return dict(row, **result, correct=result["passed"])
