@@ -283,12 +283,7 @@ class RuntimeContext:
             if (spec.get('online_policy') != self.identity['online_policy']
                     or spec.get('online_policy_sha256') != self.identity['online_policy_sha256']):
                 raise ValueError('native expert evidence differs from the bound online policy')
-            cached = getattr(self, '_bound_expert_cache', None)
-            if cached is not None and cached[0] is spec and cached[1] is spec.get('threshold'):
-                evidence = cached[2]
-            else:
-                evidence = ExpertThresholdEvidence.from_state_dict(spec['threshold'])
-            provider = FrozenRouterCodeProvider(ExpertCodeConfig(**spec['config']), [RouterLogitSite(**item) for item in spec['sites']], spec['means'].to(self.device), threshold_evidence=evidence)
+            provider = FrozenRouterCodeProvider(ExpertCodeConfig(**spec['config']), [RouterLogitSite(**item) for item in spec['sites']], spec['means'].to(self.device), threshold_evidence=ExpertThresholdEvidence.from_state_dict(spec['threshold']))
         backend = make_backend(self.module, self.model, self.adapter, attention_capture=self.capture, tokenizer=self.tokenizer, policy=self.policy, prior_probabilities=self.priors.priors, prior_contract_sha256=self.priors.sha256, caps_provider=self.caps_provider, bridge=bridge, inference_only=inference_only, topology=self.topology, expert_provider=provider)
         return backend
 
