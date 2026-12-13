@@ -1073,3 +1073,20 @@ def test_prefix_caching_guard_and_live_runner_edge_cases(tmp_path, monkeypatch):
     w.mean_slot_live_begin("default", "support", "sup-bad-qsa", 1, framed)
     with pytest.raises(ValueError, match="row counts"):
         _ = mod_b(ids_t, torch.arange(n), torch.tensor([0, n]), torch.tensor([[eos_id, eos_id]]))
+
+
+def test_try_forward_metadata_handles_unset_vllm_forward_context(monkeypatch):
+    import sys
+    import types
+    from looped_delta_ngram.qwen38.mean_slot.vllm_worker import _try_forward_metadata
+
+    fake_vllm = types.ModuleType("vllm")
+    fake_fc = types.ModuleType("vllm.forward_context")
+
+    def _raise_unset():
+        raise AssertionError("Forward context is not set")
+
+    fake_fc.get_forward_context = _raise_unset
+    monkeypatch.setitem(sys.modules, "vllm", fake_vllm)
+    monkeypatch.setitem(sys.modules, "vllm.forward_context", fake_fc)
+    assert _try_forward_metadata("model.layers.1.ple") is None

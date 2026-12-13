@@ -58,9 +58,9 @@ from .vllm_snapshot import (
 def _try_forward_metadata(prefix: str) -> dict[str, Any] | None:
     try:
         from vllm.forward_context import get_forward_context
-    except ImportError:
+        ctx = get_forward_context()
+    except (ImportError, AssertionError):
         return None
-    ctx = get_forward_context()
     attn_meta = getattr(ctx, "attn_metadata", None)
     if not isinstance(attn_meta, dict) or prefix not in attn_meta:
         return None
