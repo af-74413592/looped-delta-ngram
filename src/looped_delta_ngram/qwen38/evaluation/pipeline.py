@@ -1,4 +1,4 @@
-"""Bind native exports, generation batches and CPU scores without passing labels to vLLM."""
+"""Bind exports, generation batches and CPU scores without passing labels to decoding."""
 from contextlib import ExitStack
 from itertools import groupby
 import json
@@ -20,15 +20,18 @@ def output_lock(path, *sources):
     return storage.lock(path.parent / ("." + path.name + ".lock"))
 
 
-def _journal(path, plan, phase):
+def _journal(path, plan, phases):
     identity = read(path / "job.json")
-    require(identity["format"] == FORMAT and identity["phase"] == phase and
+    require(identity["format"] == FORMAT and identity["phase"] in phases and
             identity["plan_sha256"] == plan.digest, "wrong job or data plan")
     return Journal(path, identity, storage), identity
 
 
 def _export(plan, path):
-    journal, identity = _journal(path, plan, "native")
+    journal, identity = _journal(path, plan, ("native", "vllm"))
+    if identity["phase"] == "vllm":
+        require(identity["source"]["backend"] == "vllm" and identity["source"]["tp"] in (1, 2, 4, 8),
+                "unexpected live export topology")
     completed = journal.get("complete")
     states = completed["states"]
     require(list(states) == plan.states and not identity["source"]["expert_fallback"], "unexpected state list")
@@ -108,7 +111,7 @@ def _read_group(journal, plan, job, batch_size, snapshot, engine=None):
     return output
 
 
-def generate(plan, export, output, *, model, verification, fork, tp=4, batch_size=32,
+def generate(plan, export, output, *, model, verification, fork, tp=None, batch_size=32,
              max_length=2048, gpu_memory_utilization=.9):
     from .engine import SnapshotEngine
 
@@ -117,6 +120,8 @@ def generate(plan, export, output, *, model, verification, fork, tp=4, batch_siz
     require(type(batch_size) is int and batch_size > 0 and max_length >= plan.meta["max_generate"],
             "invalid batch or insufficient context for the complete plan")
     native, source, states = _export(plan, export)
+    if tp is None:
+        tp = source.get("tp", 4)
     model_info = _check_model(source, plan, model, verification)
     identity = dict(format=FORMAT, phase="generate", plan_sha256=plan.digest, source_job=native.job,
                     export_sha256=hash_value(states), model=model_info, fork_sha256=sha(fork / "fork_manifest.json"),
@@ -174,7 +179,7 @@ def _observations(native, states, suites, jobs):
 
 
 def verified_results(plan, export, generations, suites):
-    """Check the exact native source, state and question bindings again during CPU scoring."""
+    """Check the source, state and question bindings again during CPU scoring."""
     native, source, states = _export(plan, export)
     jobs = [j for j in plan.requests() if j["kind"] in suites]
     observations = _observations(native, states, suites, jobs)
@@ -183,7 +188,7 @@ def verified_results(plan, export, generations, suites):
     answers = {}
     if jobs:
         require(generations is not None, "generation directory required")
-        decoded, identity = _journal(generations, plan, "generate")
+        decoded, identity = _journal(generations, plan, ("generate",))
         require(identity["source_job"] == native.job and identity["export_sha256"] == hash_value(states),
                 "generation and native export differ")
         complete = decoded.get("complete")

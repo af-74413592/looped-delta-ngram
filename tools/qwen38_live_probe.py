@@ -4,13 +4,9 @@ import json
 from pathlib import Path
 import time
 
-import torch
-
 from looped_delta_ngram.common.scoring import score_row
-from looped_delta_ngram.qwen38.evaluation import engine
-from looped_delta_ngram.qwen38.mean_slot.layout import PLELayout
-from looped_delta_ngram.qwen38.mean_slot.vllm_live import LIVE_PROTOCOL, frame_support_block, require
-from looped_delta_ngram.qwen38.mean_slot.vllm_ple import write_vllm_binding
+from looped_delta_ngram.qwen38.evaluation.live_engine import collective, live_engine
+from looped_delta_ngram.qwen38.mean_slot.vllm_live import frame_support_block, require
 from looped_delta_ngram.qwen38.mean_slot.vllm_snapshot import _file_sha256
 
 _SLOTS = ("empty", "world_a", "world_b")
@@ -18,36 +14,10 @@ _CASES = (("babi_qa1/memory", "world_a"), ("hotpotqa/memory", "world_b"), ("babi
 _FIELDS = ("slot", "epoch", "content_sha256", "native_rows", "unigram_rows")
 
 
-def _rpc(llm, tp, method, *args):
-    """All workers must agree, except for the rank-zero support hidden-state digest."""
-    deadline = time.monotonic() + 30
-    while True:
-        rows = llm.collective_rpc("mean_slot_live_" + method, args=args, timeout=30 if method == "status" else 300)
-        rows = sorted(rows, key=lambda row: row["rank"])
-        require([r["rank"] for r in rows] == list(range(tp)), f"{method}: missing or duplicate TP rank")
-        if method != "status" or all(r["quiescent"] for r in rows):
-            break
-        if time.monotonic() >= deadline:
-            raise TimeoutError("live workers failed to release the previous request")
-        time.sleep(.05)
-    first = dict(rows[0])
-    if method == "finish":
-        first.pop("hidden_sha256", None)
-    require(all(row == dict(first, rank=i) for i, row in enumerate(rows[1:], 1)),
-            f"{method}: TP ranks disagree")
-    return rows[0]
-
-
-def _probe(llm, sampling, tp, binding_sha256, writer, cases, output):
+def _probe(llm, sampling, tp, init, cases, output):
     def rpc(method, *args):
-        return _rpc(llm, tp, method, *args)
+        return collective(llm, tp, "live_" + method, *args)
 
-    init = rpc("initialize", writer)
-    require(init["tp_size"] == tp and init["binding_sha256"] == binding_sha256
-            and init["protocol"] == LIVE_PROTOCOL and init["slots"] == list(_SLOTS)
-            and init["cache_dtype"] == "torch.float32" and init["quiescent"]
-            and (init["qsa_layer_count"], init["qsa_total_heads"]) == (12, 24),
-            "unexpected live worker binding, QSA geometry or precision")
     sequence = count()
     greedy = dict(n=1, temperature=0., top_p=1., top_k=-1, seed=17)
     support = sampling(**greedy, max_tokens=1, ignore_eos=True, stop_token_ids=[], detokenize=False)
@@ -142,19 +112,7 @@ def run_live(*, model: Path, calibration: Path, checkpoint: Path, fork: Path, ou
     """Write only the selected source blocks, then verify two exported worlds and a read-only reload."""
     output, fork = output.resolve(), fork.resolve()
     cases = json.loads((output / "selected_cases.json").read_bytes())
-    prior = json.loads((calibration / "calibration.json").read_bytes())["prior"]["contract"]
-    pool = torch.load(calibration / "pool.pt", map_location="cpu", weights_only=True)
-    layout = PLELayout(tuple(prior["head_offsets"]), tuple(prior["head_vocab_sizes"]))
-    binding = write_vllm_binding(output / "live_binding.json", layout=layout, mode="live", slots=_SLOTS,
-                                 prefix_ids=pool["contract"]["prefix_ids"], vocab_size=prior["vocab_size"])
-    writer = dict(calibration_dir=str(calibration.resolve()), checkpoint_path=str(checkpoint.resolve()),
-                  checkpoint_sha256=_file_sha256(checkpoint))
-    checked = engine._verify_fork(fork)
-    with engine._environment(fork, binding):
-        loader, sampling = engine._load_vllm(fork, checked)
-        llm = loader(**engine._engine_options(model.resolve(), tp, max_length, 1, gpu_memory_utilization, live=True))
-        try:
-            engine._check_config(llm.llm_engine.vllm_config, tp, max_length, 1, live=True)
-            return _probe(llm, sampling, tp, binding["binding_sha256"], writer, cases, output)
-        finally:
-            llm.llm_engine.engine_core.shutdown()
+    with live_engine(model=model, fork=fork, calibration=calibration, checkpoint=checkpoint, work=output,
+                     tp=tp, max_length=max_length, gpu_memory_utilization=gpu_memory_utilization,
+                     slots=_SLOTS) as (llm, sampling, init):
+        return _probe(llm, sampling, tp, init, cases, output)

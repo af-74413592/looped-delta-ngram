@@ -10,6 +10,7 @@ writes and snapshot formats depend on the backbone.
 | --- | --- | --- |
 | `qwen38-eval plan` | CPU with the native tokenizer | Public query IDs, native measurement inputs and labels in separate files |
 | `qwen38-eval export` | Native Megatron EP4 | Full continuations, frozen two-bank snapshots, drift and reference losses |
+| `qwen38-eval export-vllm` | vLLM TP8 | Writable continuations, frozen two-bank snapshots, drift and reference losses |
 | `qwen38-eval generate` | One driver using the prepared vLLM fork and TP workers | Greedy answer batches bound to the active snapshot |
 | `qwen38-eval grade` | CPU with grading dependencies | Summary, per-question grades and source digests |
 
@@ -65,7 +66,57 @@ the desired names. LoCoMo alone needs only the tokenizer and LoCoMo input.
 All other suites need the seven-task inputs. MATH, code and drift also need
 the retention data. Drift alone skips the generate phase.
 
-## 2. Write and measure once in the native environment
+## 2. Write and measure with one backend
+
+### vLLM TP8 on eight A100s
+
+Use the isolated vLLM environment for both export and generation. Run a
+single Python driver per phase. Set `CAL` to the complete calibration
+directory used to train the checkpoint. Prepare the fork once for the
+absolute path of this checkout, as shown in section 3.
+
+```bash
+python -m "$BENCH" export-vllm --plan "$WORK/plan" --out "$WORK/live" \
+  --model "$MODEL" --verification "$VERIFY" --fork "$WORK/fork" \
+  --checkpoint "$RUN/final.pt" --calibration "$CAL" --tp 8 \
+  --max-length 2048 --gpu-memory-utilization 0.73 --save-every 500
+
+python -m "$BENCH" generate --plan "$WORK/plan" --export "$WORK/live" \
+  --model "$MODEL" --verification "$VERIFY" --fork "$WORK/fork" \
+  --tp 8 --batch-size 32 --max-length 2048 --gpu-memory-utilization 0.85 \
+  --out "$WORK/decoded"
+```
+
+Use `--export "$WORK/live"` for grading. The training endpoint must include
+its four embedded training payloads, config, latest marker, summary and
+training log. The loader verifies these against the calibration, original
+model identity and local verification receipt. The training rank files are
+redundant for this path. If omitted during generation, TP follows the live
+export or defaults to four for a native export.
+
+The live driver issues one source prefill at a time. All ranks run the
+backbone. Rank zero applies the update and owns both banks and the exposure
+ledger. With the default `--sync rows`, each subsequent PLE lookup broadcasts
+two FP32 tensors of shape [tokens, 2560], including zeros for misses. Every
+lookup uses the current masks, including budget changes to previously written
+rows. For a reference run use `--sync full` in a separate directory to
+rebuild and hash full snapshots after each block.
+
+At checkpoints and stage boundaries the workers verify a complete snapshot
+against the leader's digest. Resume with the same command. The driver
+retains the last complete intra-stage continuation until its replacement
+is published. A completed state contains `writer.pt` for further writes and
+`snapshot.pt` for decoding. F0 and each conversation reset the trajectory.
+The seven tasks share one cumulative block clock. Separate runs may differ
+in floating-point reductions even if their answers match.
+
+For drift, the prompt-only forward records all 48 layers after the delayed
+MLP residual addition, the collapsed head and full vocabulary logits. The
+driver checks the greedy token against those logits. A separate prefill with
+the reference suffix scores the targets without appending EOS. The native
+and live paths use the same drift, KL and LoCoMo loss aggregation.
+
+### Native Megatron EP4
 
 Use a training run with its original config, prepared data, calibration and
 committed final checkpoint. The four ranks share a filesystem. The assignment
