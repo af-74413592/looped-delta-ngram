@@ -28,6 +28,12 @@ The [8B evaluation guide](docs/qwen8b_evaluation.md) covers the seven-task chain
 stage-wise drift, MATH, HumanEval and native R LoCoMo. [CPU grading](docs/qwen8b_grading.md)
 describes paired endpoint scores and the isolated HumanEval runtime.
 
+For the same benchmarks on Qwen3.8 Mean-Slot, see the
+[native export and vLLM evaluation guide](docs/qwen38_evaluation.md).
+Run `qwen38-eval --help` for CPU planning, native EP4 writes and measurements,
+fixed-snapshot decoding, and CPU scoring. The two backbones share the question
+populations and scoring rules and keep separate tokenization and memory states.
+
 The 8B training schedule contains four QA updates followed by one raw-text
 update. All query target tokens, including EOS, are supervised. Query prompts
 contain the public question and a fixed arm-specific instruction. Source text
