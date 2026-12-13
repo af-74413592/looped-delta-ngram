@@ -11,7 +11,7 @@ import pytest
 import torch
 
 from looped_delta_ngram.qwen8b.evaluation import address_and_timing as replay
-from looped_delta_ngram.qwen8b.evaluation import prepare_inputs as prep
+from looped_delta_ngram.evaluation import prepare_inputs as prep
 from test_chain_cpu import external_path
 
 EXPECTED = "77e9cef61dedb9d2b6f2cd8e98fd7df0fdfd338378f8e27c71dbb9d2bb7bbe14"

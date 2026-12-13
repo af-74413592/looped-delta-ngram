@@ -9,15 +9,15 @@ from tempfile import TemporaryDirectory
 
 import torch
 
-from ...common.text import RECALL_INSTRUCTION, question_prompt, encode_target
+from ...common.text import RECALL_INSTRUCTION
+from ...evaluation.readout import CONDITIONS, render_r, source_world as _source, target
 from .compat.locomo import PROTOCOL_NAME
 from .journal import checked, guard, hash_value, read, require, sha
 from .locomo_data import DATA_SHA256, DONOR_SHA256, load_locomo
 from .locomo_metrics import nll_pairs, summarize
-from .prompts import STOP, END, sha_text
+from .prompts import STOP, sha_text
 
 PIN = "77508f7a4da999a54b1632176bc82eb2b37b17a21d2b03425324914b2d9d18cc"
-CONDITIONS = ("self", "empty", "donor")
 BUDGET = 256
 PROTOCOL = dict(name=PROTOCOL_NAME, arm="R", instruction=RECALL_INSTRUCTION,
                 template="common.text.question_prompt", enable_thinking=False, do_sample=False,
@@ -27,14 +27,7 @@ PROTOCOL = dict(name=PROTOCOL_NAME, arm="R", instruction=RECALL_INSTRUCTION,
 
 
 def render(tok, qid, question):
-    prompt = question_prompt(tok, question, arm="R")
-    require(prompt == "<|im_start|>user\n" + RECALL_INSTRUCTION + question + "<|im_end|>\n" + END,
-            "unexpected R chat template")
-    ids = tok.encode(prompt, add_special_tokens=False)
-    require(ids.count(STOP["<|im_end|>"]) == 1 and STOP["<|endoftext|>"] not in ids,
-            "unexpected stop token inside the question")
-    return dict(id=qid, ids=ids, prompt_sha256=sha_text(question), rendered_prompt_sha256=sha_text(prompt),
-                input_ids_sha256=hash_value(ids))
+    return render_r(tok, qid, question, STOP.values())
 
 
 def prompt_set(tok, conversations):
@@ -52,17 +45,6 @@ def generate(f, state, p, cid, category, condition):
     return dict(id=out.pop("task_id"), text=out.pop("completion"), category=category,
                 conversation_id=cid, condition=condition, question_sha256=out.pop("prompt_sha256"),
                 prompt_sha256=out.pop("rendered_prompt_sha256"), **out)
-
-
-def target(tok, question, ref, prompt_ids):
-    text = question_prompt(tok, question, arm="R")
-    prefix = "Answer: "
-    data = encode_target(tok, text, prefix + ref, arm="R")
-    ids = data["target_ids"][:-1]
-    start = next(i for i, (left, right) in enumerate(data["target_offsets"]) if right > len(prefix))
-    require(data["prompt_ids"] == prompt_ids and data["target_ids"][-1] == tok.eos_token_id
-            and 0 < start < len(ids), "wrong R answer span")
-    return ids, start
 
 
 def nll(f, state, prompt, q):
@@ -131,10 +113,6 @@ def _check_job(root, data, conditions):
             and job.get("locomo") == DATA_SHA256 and job.get("donor") == DONOR_SHA256,
             "wrong native R job")
     return job
-
-
-def _source(conv, tag):
-    return {"self": conv["id"], "empty": None, "donor": conv["donor_id"]}[tag]
 
 
 def _write_worlds(adapter, journal, data):

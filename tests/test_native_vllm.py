@@ -376,7 +376,8 @@ def test_split_cached_body_matches_megatron_fusion_boundary_bitwise(tmp_path, mo
 
 
 def test_prepare_vllm_fork_against_archived_0_30_0_sources(tmp_path):
-    archived = Path(__file__).resolve().parents[3] / "artifacts/qwen38_a800_forward_20261021/vllm_installed_0_30_0/vllm"
+    default = Path(__file__).resolve().parents[3] / "artifacts/qwen38_a800_forward_20261021/vllm_installed_0_30_0/vllm"
+    archived = Path(os.environ.get("QWEN38_VLLM_SOURCE", default))
     ple_rel = "models/qwen4_exp/nvidia/ple_layer.py"
     mod_rel = "models/qwen4_exp/nvidia/model.py"
     if not (archived / ple_rel).is_file():

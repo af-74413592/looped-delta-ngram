@@ -13,17 +13,18 @@ Weights are read-only. The 8B VAL/TEST data are not touched.
 from __future__ import annotations
 
 import argparse
-from collections import Counter, defaultdict
+from collections import Counter
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
 import time
-import unicodedata
 
 import torch
 
+from ...evaluation.chain import STAGES, nfc, retention_summary, score, stage_probes, summarize
+from ...evaluation.storage import _atomic_bytes, _fsync_dir, publish_json
 from . import fast_paths
 from .chain_storage import ChainStore
 from .compat.chain_format import (
@@ -34,7 +35,6 @@ from .prepare_inputs import TASKS, canonical, file_sha256, load_inputs
 HERE = Path(__file__).resolve().parent
 ENDPOINT_STEP = 48322
 MAX_NEW_TOKENS = 256
-STAGES = len(TASKS) + 1
 LOG_EVERY = 500
 CHECKPOINT_SHA256 = {
     ("mean_slot", "R"): "bf9a6707b312047c69f13f903e0686cf08580d4b8c37535a079e5d853ead706b",
@@ -314,79 +314,7 @@ def load_bucket_delta(prepared, checkpoint, *, device, arm):
 
 # --------------------------------------------------------------------------- scoring
 
-def nfc(text):
-    return unicodedata.normalize("NFC", text.strip())
-
-
-def score(arm, generation, references):
-    """Answer field by the shared 8B lenient parser; the seven-task exact rule is
-    NFC/outer-whitespace equality with any reference (case and accents count);
-    normalized EM is the 8B headline rule. Both require normal EOS."""
-    from ...common.scoring import normalize_squad_answer, score_output
-    completed = generation["completed"]
-    base = score_output(generation["text"], completed, references[0], arm=arm)
-    field = base["loose_answer_field"]
-    exact = bool(completed and any(nfc(field) == nfc(r) for r in references))
-    return {"answer_field": field,
-            "exact": exact, "valid_exact": exact and base["format_valid"],
-            "raw_exact": any(nfc(generation["text"]) == nfc(r) for r in references),
-            "truncated": not completed,
-            "normalized_em": bool(completed and any(
-                normalize_squad_answer(field) == normalize_squad_answer(r) for r in references)),
-            "format_valid": bool(base["format_valid"]), "explicit_recall": bool(base["explicit_recall"]),
-            "answer_lines": base["answer_line_count"]}
-
-
-def summarize(rows):
-    groups = defaultdict(Counter)
-    for row in rows:
-        for key in ((row["set"], row["task"]), (row["set"], "total")):
-            group = groups[key]
-            group["n"] += 1
-            for name in ("exact", "normalized_em", "valid_exact", "raw_exact", "truncated", "completed", "format_valid", "explicit_recall"):
-                group[name] += int(row[name])
-            group["prompt_hit_questions"] += int(row["prompt_hits"] > 0)
-            group["generated_tokens"] += row["generated_tokens"]
-    result = defaultdict(dict)
-    for (name, task), counts in groups.items():
-        result[name][task] = dict(counts)
-    return {name: dict(tasks) for name, tasks in result.items()}
-
-
-def stage_probes(tasks, stage):
-    probes = [probe for task in tasks for probe in task["test"]]
-    written = tasks if stage == 0 else tasks[:stage]
-    probes += [probe for task in written for probe in task["seen"]]
-    if 0 < stage < len(tasks):
-        probes.extend({**p, "set": "pre"} for p in tasks[stage]["seen"])
-    return probes
-
-
 # --------------------------------------------------------------------------- files
-
-def _fsync_dir(path):
-    if os.name == "posix":
-        fd = os.open(path, os.O_RDONLY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-
-
-def _atomic_bytes(path, data: bytes):
-    path = Path(path)
-    tmp = path.with_name("." + path.name + ".tmp")
-    with tmp.open("wb") as stream:
-        stream.write(data)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(tmp, path)
-    _fsync_dir(path.parent)
-
-
-def publish_json(path, value):
-    _atomic_bytes(path, (json.dumps(value, ensure_ascii=False, indent=1, allow_nan=False) + "\n").encode("utf-8"))
-
 
 def payload_sha256(payload):
     """Content identity of a snapshot; torch.save bytes carry a random serialization id."""
@@ -566,27 +494,7 @@ def _run_locked(chain, tasks, out, store, stop_after_stage, echo):
 
 
 def final_summary(out, stages):
-    triangle = {}
-    for name in ("test", "seen"):
-        for metric in ("exact", "normalized_em"):
-            triangle[f"{name}_{metric}"] = [
-                {task: s["scores"].get(name, {}).get(task, {}).get(metric) for task in (*TASKS, "total")}
-                for s in stages]
-    acquisition = []
-    for index, task in enumerate(TASKS, 1):
-        cell = lambda k, metric: stages[k]["scores"]["test"][task][metric]  # noqa: E731
-        acquisition.append({"task": task, "before_exact": cell(index - 1, "exact"),
-                            "after_exact": cell(index, "exact"), "final_exact": cell(STAGES - 1, "exact"),
-                            "before_normalized_em": cell(index - 1, "normalized_em"),
-                            "after_normalized_em": cell(index, "normalized_em"),
-                            "final_normalized_em": cell(STAGES - 1, "normalized_em")})
-    seen = []
-    for i, task in enumerate(TASKS, 1):
-        pre = stages[i-1]["scores"]["seen" if i==1 else "pre"][task]
-        seen.append({"task":task, "before":pre, "after":stages[i]["scores"]["seen"][task],
-                     "final":stages[-1]["scores"]["seen"][task]})
-    return {"stages": STAGES, "triangle": triangle, "test_before_after_final": acquisition,
-            "seen_before_after_final": seen,
+    return {**retention_summary(stages),
             "summary_sha256": [file_sha256(out / f"stage_{k}" / "summary.json") for k in range(STAGES)]}
 
 

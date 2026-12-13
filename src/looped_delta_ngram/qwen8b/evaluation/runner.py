@@ -9,6 +9,7 @@ from pathlib import Path
 import torch
 import transformers
 
+from ...evaluation.chain import INPUTS_SHA256 as INPUTS
 from . import chain as c, probe_data
 from .chain_storage import _lock
 from .drift import run_drift
@@ -16,7 +17,6 @@ from .forward import FrozenForward, STOP_IDS
 from .journal import Journal, guard, read, require, sha
 from .prompts import CODE_PROTOCOL, MATH_PROTOCOL, check_pilot, math_items, render_code, render_math
 
-INPUTS = "77e9cef61dedb9d2b6f2cd8e98fd7df0fdfd338378f8e27c71dbb9d2bb7bbe14"
 SUITES = ("drift", "math", "code", "locomo")
 
 

@@ -15,6 +15,7 @@ import time
 import uuid
 
 from .compat.chain_format import BUCKET_DELTA_SCHEMA, MEAN_SLOT_SCHEMA
+from ...evaluation.storage import lock as _lock
 from .prepare_inputs import canonical, file_sha256
 
 
@@ -37,24 +38,6 @@ def _match(record, expected, source):
 
 def _digest(value):
     return hashlib.sha256(canonical(value)).hexdigest()
-
-
-def _lock(path):
-    # Leave the file in place after close. Unlinking a live lock would allow
-    # another process to acquire a lock on a different inode at the same path.
-    stream = path.open("a+b")
-    try:
-        if os.name == "nt":
-            import msvcrt
-            stream.seek(0)
-            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return stream
-    except OSError as exc:
-        stream.close()
-        raise RuntimeError(f"cannot lock {path.parent}; another chain may be running") from exc
 
 
 def _sync_dir(path):
