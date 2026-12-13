@@ -212,7 +212,18 @@ def _worker(rank, rendezvous, folder):
             state = session.memory_sha256()
             checkpoint = Path(folder) / "state.pt"
             sha = session.save(checkpoint)
-            session.write([[2, 3, 4]])
+            # Non-root EP ranks must follow rank 0's canonical write even if their local
+            # source forward or writer would have diverged numerically across multi-block writes.
+            orig_source = session.backend.source_batch
+            if rank != 0:
+                def noisy_source(inputs):
+                    out = orig_source(inputs)
+                    out[0].observation.hidden.add_(float(rank) * 1e-3)
+                    return out
+                session.backend.source_batch = noisy_source
+            session.write([[2, 3, 4], [1, 2, 2]])
+            session.backend.source_batch = orig_source
+            assert len(set(ev.gather_objects(runtime, session.memory_sha256()))) == 1
             divergent = Path(folder) / "divergent.pt"
             if rank == 2:
                 session.state.memory.unigram.rows.delta.add_(1.)

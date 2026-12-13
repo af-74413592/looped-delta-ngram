@@ -14,6 +14,7 @@ import tempfile
 import time
 
 import torch
+import torch.distributed as dist
 from torch.nn import functional as F
 
 from ..mean_slot import evaluation as ev
@@ -30,6 +31,166 @@ from ..mean_slot.vllm_snapshot import save_vllm_snapshot
 
 _OWNER = "evaluation"
 _FORMAT = "qwen38_online_evaluation_state"
+_BANK_SPECS = (("native", 160), ("unigram", 2560))
+_CONTROLLER_ARRAYS = ("native_counts", "native_rows", "unigram_counts", "unigram_rows")
+
+
+def _broadcast_tensor(tensor, shape, dtype, device, is_root, src, group):
+    if any(dim == 0 for dim in shape):
+        return torch.empty(shape, dtype=dtype, device=device)
+    buf = (tensor.detach().to(device=device, dtype=dtype).contiguous() if is_root
+           else torch.empty(shape, dtype=dtype, device=device))
+    dist.broadcast(buf, src=src, group=group)
+    return buf
+
+
+def _sync_reader_state(state, history, policy, device, rank, group):
+    """Replicate rank 0's active reader banks for the next EP source forward.
+
+    CUDA ``index_add`` in ``ActiveRowBank.upsert_block`` uses non-deterministic
+    atomics across duplicate token/n-gram writes, so running the writer on every
+    EP rank can diverge by 1 ULP and break cross-rank state digests. Keeping
+    rank 0 as the single canonical writer avoids cross-rank drift.
+    """
+    src = dist.get_global_rank(group, 0) if group is not None else 0
+    is_root = rank == 0
+    sizes = torch.tensor(
+        [len(state.memory.native.rows), len(state.memory.unigram.rows)] if is_root else [0, 0],
+        dtype=torch.int64, device=device,
+    )
+    dist.broadcast(sizes, src=src, group=group)
+    counts = (int(sizes[0].item()), int(sizes[1].item()))
+    banks = {}
+    for (name, width), n in zip(_BANK_SPECS, counts):
+        bank = getattr(state.memory, name) if is_root else None
+        row_ids = _broadcast_tensor(bank.rows.row_ids if is_root else None, (n,), torch.int64, device, is_root, src, group)
+        delta = _broadcast_tensor(bank.rows.delta if is_root else None, (n, width), torch.float32, device, is_root, src, group)
+        masks = _broadcast_tensor(bank.masks if is_root else None, (n,), torch.float32, device, is_root, src, group)
+        if not is_root:
+            if n == 0:
+                rows = ActiveRowBank.empty(width, device)
+                banks[name] = ScoredBank(rows, rows.delta.new_empty(0), rows.delta.new_empty(0), None)
+            else:
+                rows = ActiveRowBank(
+                    torch.zeros(n, dtype=torch.int64, device=device),
+                    row_ids,
+                    delta,
+                    torch.ones(n, dtype=torch.int64, device=device),
+                    torch.zeros((n, width), dtype=torch.float32, device=device),
+                )
+                banks[name] = ScoredBank(rows, torch.zeros(n, dtype=torch.float32, device=device), masks, None)
+    if is_root:
+        return state
+    controllers = (
+        {
+            (0, pop.name): BudgetController.empty(
+                contract_sha256=policy.frequency_contract_sha256,
+                budget=pop.budget,
+                kappa=policy.kappa,
+            )
+            for pop in policy.populations
+        }
+        if any(counts) else {}
+    )
+    memory = OnlineMemory(policy, banks["native"], banks["unigram"], controllers)
+    return NativeTrajectoryState(_OWNER, 0, memory, history, state._binding, None)
+
+
+def _sync_full_state(state, policy, device, rank, group):
+    """Broadcast rank 0's complete canonical online state and ledgers to all EP peers."""
+    src = dist.get_global_rank(group, 0) if group is not None else 0
+    is_root = rank == 0
+    ctl_arrays = []
+    if is_root:
+        ctl_meta = []
+        for key, ctl in sorted(state.memory.controllers.items()):
+            tsd = ctl.tensor_state_dict()
+            ledger = tsd["ledger"]
+            arrs = ledger["counts"]
+            ctl_arrays.append(arrs)
+            ctl_meta.append(dict(
+                key=key,
+                schema=tsd["schema"],
+                budget=tsd["budget"],
+                last_q=tsd["last_q"],
+                ledger_schema=ledger["schema"],
+                contract_sha256=ledger["contract_sha256"],
+                kappa=ledger["kappa"],
+                block_count=ledger["block_count"],
+                lengths={k: int(len(arrs[k])) for k in _CONTROLLER_ARRAYS},
+            ))
+        meta = dict(
+            source_history=state.source_history,
+            banks={
+                name: dict(
+                    n=len(getattr(state.memory, name).rows),
+                    has_priors=getattr(state.memory, name).priors is not None,
+                )
+                for name, _ in _BANK_SPECS
+            },
+            controllers=ctl_meta,
+        )
+    else:
+        meta = None
+    packet = [meta]
+    dist.broadcast_object_list(packet, src=src, group=group, device=device)
+    meta = packet[0]
+
+    banks = {}
+    for name, width in _BANK_SPECS:
+        info = meta["banks"][name]
+        n = info["n"]
+        bank = getattr(state.memory, name) if is_root else None
+        owner_ids = _broadcast_tensor(bank.rows.owner_ids if is_root else None, (n,), torch.int64, device, is_root, src, group)
+        row_ids = _broadcast_tensor(bank.rows.row_ids if is_root else None, (n,), torch.int64, device, is_root, src, group)
+        delta = _broadcast_tensor(bank.rows.delta if is_root else None, (n, width), torch.float32, device, is_root, src, group)
+        counts = _broadcast_tensor(bank.rows.counts if is_root else None, (n,), torch.int64, device, is_root, src, group)
+        base_rows = _broadcast_tensor(bank.rows.base_rows if is_root else None, (n, width), torch.float32, device, is_root, src, group)
+        scores = _broadcast_tensor(bank.scores if is_root else None, (n,), torch.float32, device, is_root, src, group)
+        masks = _broadcast_tensor(bank.masks if is_root else None, (n,), torch.float32, device, is_root, src, group)
+        priors = (
+            _broadcast_tensor(bank.priors if is_root else None, (n,), torch.float64, device, is_root, src, group)
+            if info["has_priors"] else None
+        )
+        if not is_root:
+            banks[name] = ScoredBank(ActiveRowBank(owner_ids, row_ids, delta, counts, base_rows), scores, masks, priors)
+
+    budgets = {p.name: p.budget for p in policy.populations}
+    controllers = {}
+    for idx, item in enumerate(meta["controllers"]):
+        src_arrs = ctl_arrays[idx] if is_root else None
+        recv_arrs = {}
+        for arr_name in _CONTROLLER_ARRAYS:
+            length = item["lengths"][arr_name]
+            vec = _broadcast_tensor(
+                src_arrs[arr_name] if is_root else None, (length,), torch.int64, device, is_root, src, group
+            )
+            if not is_root:
+                recv_arrs[arr_name] = vec.cpu()
+        if not is_root:
+            owner, pop_name = item["key"]
+            tsd = dict(
+                schema=item["schema"],
+                budget=item["budget"],
+                last_q=item["last_q"],
+                ledger=dict(
+                    schema=item["ledger_schema"],
+                    contract_sha256=item["contract_sha256"],
+                    kappa=item["kappa"],
+                    block_count=item["block_count"],
+                    counts=recv_arrs,
+                ),
+            )
+            controllers[(owner, pop_name)] = BudgetController.from_tensor_state_dict(
+                tsd,
+                expected_contract_sha256=policy.frequency_contract_sha256,
+                expected_budget=budgets[pop_name],
+                expected_kappa=policy.kappa,
+            )
+    if is_root:
+        return state
+    memory = OnlineMemory(policy, banks["native"], banks["unigram"], controllers)
+    return NativeTrajectoryState(_OWNER, 0, memory, tuple(meta["source_history"]), state._binding, None)
 
 
 def _state_payload(state):
@@ -178,12 +339,29 @@ class NativeSession:
             self.backend = self._backend()
             self.state = self.backend.create_state(_OWNER)
         started = time.monotonic()
+        history_tokens = self.backend.framing.history_tokens
         for written, tokens in enumerate(checked, 1):
             inputs = (SourceInput(_OWNER, self.state, WriteBlock(tokens)),)
-            self.state, = self.backend.write_batch(inputs, self.backend.source_batch(inputs))
+            encoded = self.backend.source_batch(inputs)
+            if self.size == 1:
+                self.state, = self.backend.write_batch(inputs, encoded)
+            else:
+                if self.rank == 0:
+                    self.state, = self.backend.write_batch(inputs, encoded)
+                if written < len(checked):
+                    next_history = self.state.source_history + tokens
+                    next_history = next_history[-history_tokens:] if history_tokens else ()
+                    self.state = _sync_reader_state(
+                        self.state, next_history, self.backend.policy,
+                        self.backend.device, self.rank, self.group,
+                    )
             if self.rank == 0 and written % 500 == 0:
                 print(json.dumps(dict(written_blocks=written, total_blocks=len(checked),
                                       elapsed_seconds=time.monotonic() - started)), flush=True)
+        if self.size > 1 and checked:
+            self.state = _sync_full_state(
+                self.state, self.backend.policy, self.backend.device, self.rank, self.group,
+            )
 
     def save(self, path):
         """Publish a full native continuation including exposure ledgers and clocks."""
