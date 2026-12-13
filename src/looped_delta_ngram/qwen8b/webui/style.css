@@ -1,0 +1,85 @@
+/* Theme tokens keep stock Gradio controls and focus indicators usable in dark mode. */
+.gradio-container {
+  --body-background-fill: #f6f8f6;
+  --block-shadow: none;
+  --edge: #dce5df;
+  --soft: #ebf6ee;
+  --ink: #173d35;
+  --mute: #556e66;
+  --green: #12674f;
+  --pane: #fff;
+  --button-primary-background-fill: #106953;
+  --button-primary-background-fill-hover: #095443;
+  --button-primary-text-color: #fff;
+  --button-secondary-background-fill: var(--pane);
+  --button-secondary-background-fill-hover: var(--soft);
+  --button-secondary-border-color: var(--edge);
+  --button-secondary-text-color: var(--ink);
+  --block-border-color: var(--edge);
+  max-width: 1180px !important;
+  margin: 0 auto;
+}
+.dark .gradio-container {
+  --body-background-fill: #0e1918;
+  --edge: #354a45;
+  --soft: #1c3b35;
+  --ink: #e6fbef;
+  --mute: #aac5bc;
+  --green: #85e2bf;
+  --pane: #152521;
+}
+.mast, .identity, .model-tag, .orders, .stat-head, .hit-row, .stats, .segments {
+  display:flex; align-items:center; justify-content:space-between;
+}
+.mast { margin:8px 0 12px; color:var(--ink); }
+.identity { gap:12px; }
+.identity h1 { margin:0; font-size:21px; font-weight:700; letter-spacing:.04em; color:var(--ink); }
+.identity span, .model-tag { font-size:12px; font-weight:550; color:var(--mute); }
+.model-tag { border:1px solid var(--edge); border-radius:24px; padding:7px 13px; gap:8px; }
+#workspace { gap:22px; }
+#controls, #dialogue { gap:12px; }
+#dialogue, #settings, .readout {
+  background:var(--pane); border:1px solid var(--edge); border-radius:18px;
+}
+#dialogue { padding:18px; }
+#settings { overflow:hidden; }
+#settings > * { background:transparent; }
+.chat-title { color:var(--ink); font-size:18px; line-height:36px; font-weight:650; }
+#thread { box-shadow:none; border-radius:14px; background:var(--body-background-fill); }
+#compose textarea { padding:12px 14px; font-size:15px; }
+#examples button { border:1px solid var(--edge); color:var(--green); background:var(--soft); }
+#examples button:hover { border-color:var(--green); }
+#reset { background:transparent; color:var(--mute); }
+#memory-download:disabled { display:none; }
+#compose textarea { border:1px solid var(--edge); border-radius:12px; }
+#compose textarea:focus { border-color:var(--green); }
+.readout { padding:16px 18px; color:var(--mute); font-size:13px; }
+.stat-head { color:var(--ink); font-weight:650; font-size:15px; }
+.stat-head small { color:var(--green); font-size:12px; font-weight:600; }
+.stats { justify-content:start; margin:15px 0; }
+.stats div { flex:1; line-height:1.55; }
+.stats strong { display:block; font-size:25px; font-weight:630; color:var(--ink); font-variant-numeric:tabular-nums; }
+.stats div + div { padding-left:20px; border-left:1px solid var(--edge); }
+.segments { height:6px; border-radius:6px; overflow:hidden; background:var(--edge); }
+.segments i { height:100%; }
+.segments i:nth-child(1), .orders span:nth-child(1):before { background:#2e987c; }
+.segments i:nth-child(2), .orders span:nth-child(2):before { background:#70a8ce; }
+.segments i:nth-child(3), .orders span:nth-child(3):before { background:#dfa758; }
+.orders { font-size:12px; margin:9px 0 14px; gap:4px; flex-wrap:wrap; }
+.orders span:before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:4px; }
+.hit-row { justify-content:flex-start; gap:7px; padding:13px 0 8px; border-top:1px solid var(--edge); }
+.hit-row span { margin-left:auto; }
+.readout b { color:var(--ink); font-variant-numeric:tabular-nums; }
+.fragments { display:flex; gap:5px; flex-wrap:wrap; min-height:23px; font-size:12px; }
+.fragments mark { background:var(--soft); color:var(--green); padding:3px 6px; border-radius:5px; overflow-wrap:anywhere; }
+.note, .micro p { color:var(--mute); font-size:12px !important; line-height:1.7; }
+.note { margin-top:9px; color:var(--green); }
+@media(max-width:740px) {
+  #workspace { gap:14px; }
+  #controls,#dialogue { min-width:100% !important; }
+  #dialogue { padding:12px; }
+  .model-tag { border:0; padding:0; font-size:11px; }
+  .identity h1 { font-size:17px; }
+  .identity svg { width:34px; }
+  #thread { height:260px !important; }
+}

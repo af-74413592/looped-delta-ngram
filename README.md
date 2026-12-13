@@ -1,4 +1,14 @@
+---
+title: Qwen3-8B Sparse Memory
+sdk: gradio
+python_version: "3.12"
+app_file: app.py
+---
+
 # Looped Delta N-gram
+
+For interactive Qwen3-8B sessions, see the [Gradio and Hugging Face Spaces guide](docs/qwen8b_space.md).
+It covers exporting the R-arm adapters, setting `QWEN8B_BUNDLE` and launching the native application.
 
 This library contains three memory models for frozen language backbones. Every
 method uses source-only writes and query-time reads. Training supervises all
