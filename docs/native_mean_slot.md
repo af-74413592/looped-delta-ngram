@@ -297,3 +297,30 @@ session, with smaller writer dimensions and a simple PLE residual. Source,
 query, generation and backward paths enter real Gloo collectives. This is a CPU
 schedule, resume and CLI acceptance fixture; it does not establish full-model
 BF16 precision, memory consumption or throughput on four H200 devices.
+
+## Cached vLLM serving and live writing
+
+`vllm_fork.py` copies an installed `0.30.0` vLLM distribution into an isolated
+directory and patches only `models/qwen4_exp/nvidia/ple_layer.py` and
+`models/qwen4_exp/nvidia/model.py` behind `LOOPED_DELTA_NGRAM_VLLM_BINDING`:
+
+```bash
+python -m looped_delta_ngram.qwen38.mean_slot prepare-vllm-fork --source-package /path/to/site-packages/vllm --out vllm_fork
+python -m looped_delta_ngram.qwen38.mean_slot export-vllm-snapshot --calibration calibration --empty --allow-idle-replace --out empty_binding
+```
+
+Two serving modes share the same split-precision reader (`vllm_ple.py`), which
+casts the FP32 PLE body to BF16, fuses the FP32 four-stream broadcast Unigram
+branch before casting back to BF16, and adds the BF16 outer residual last:
+
+- `mode="fixed_snapshot"` binds an immutable two-bank `FrozenMeanSlotVLLMSnapshot`
+  (`vllm_snapshot.py`) containing pre-masked FP32 native and unigram residuals.
+  When `allow_idle_replace=true`, `MeanSlotVLLMWorkerExtension.mean_slot_vllm_replace_snapshot`
+  hot-swaps world snapshots while the vLLM scheduler is quiescent (`enable_prefix_caching=False`).
+- `mode="live"` binds `MeanSlotLiveStore` (`vllm_live.py`) and
+  `MeanSlotVLLMWorkerExtension` (`vllm_worker.py`) across `TP=1..8` workers.
+  Support blocks prepend the calibrated three-token source prefix with
+  `address_mask=False` on prefix positions, capture post-RoPE `Qwen4ExpQSAAttention`
+  probabilities dynamically without modifying `qsa.py`, collectively look up
+  `E[next]` through `VocabParallelEmbedding`, solve `OnlineMemory` budget/cap updates
+  on Rank 0, and broadcast the four effective snapshot tensors to all TP workers.
