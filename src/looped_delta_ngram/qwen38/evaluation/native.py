@@ -11,6 +11,7 @@ from pathlib import Path
 import json
 import os
 import tempfile
+import time
 
 import torch
 from torch.nn import functional as F
@@ -176,9 +177,13 @@ class NativeSession:
         if reset:
             self.backend = self._backend()
             self.state = self.backend.create_state(_OWNER)
-        for tokens in checked:
+        started = time.monotonic()
+        for written, tokens in enumerate(checked, 1):
             inputs = (SourceInput(_OWNER, self.state, WriteBlock(tokens)),)
             self.state, = self.backend.write_batch(inputs, self.backend.source_batch(inputs))
+            if self.rank == 0 and written % 500 == 0:
+                print(json.dumps(dict(written_blocks=written, total_blocks=len(checked),
+                                      elapsed_seconds=time.monotonic() - started)), flush=True)
 
     def save(self, path):
         """Publish a full native continuation including exposure ledgers and clocks."""

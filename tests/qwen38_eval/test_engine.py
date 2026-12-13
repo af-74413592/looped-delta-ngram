@@ -50,7 +50,7 @@ class FakeLLM:
         self.swaps = 0
         self.tp = kwargs["tensor_parallel_size"]
         config = NS(model_config=NS(dtype="torch.bfloat16", enforce_eager=True, max_model_len=128, quantization=None),
-                    scheduler_config=NS(enable_chunked_prefill=False, max_num_seqs=2),
+                    scheduler_config=NS(enable_chunked_prefill=kwargs["enable_chunked_prefill"], max_num_seqs=2),
                     cache_config=NS(enable_prefix_caching=False, mamba_cache_mode="none"),
                     parallel_config=NS(tensor_parallel_size=self.tp, data_parallel_size=1, pipeline_parallel_size=1),
                     engram_config=NS(cpu_offload=True), speculative_config=None)
@@ -152,6 +152,29 @@ def test_switch_waits_for_idle_and_reuses_identical_snapshot(job):
             decoder.activate(target["path"], expected_sha256="0"*64)
         assert llm.swaps == 1
     assert llm.closed and ple.BINDING_ENV not in os.environ and before == sys.path
+
+
+@pytest.mark.parametrize("stops,winner,prefix", [
+    (["abcd", "bc"], "bc", "a"),
+    (["cd", "abcd"], "cd", "ab"),
+    (["abcd", "cd"], "abcd", ""),
+])
+def test_stop_completion_position_then_list_order(job, stops, winner, prefix):
+    args, _, instances = job
+    with engine.SnapshotEngine(**args) as decoder:
+        instances[0].output = [NS(token_ids=list(map(ord, "abcd")), finish_reason="stop", stop_reason=winner)]
+        row, = decoder.generate([[11]], budget=8, stop_ids=EOS, stop_strings=stops)
+        assert row["text"] == prefix and row["stop_string"] == winner
+
+
+def test_live_and_fixed_scheduler_settings(job):
+    args, _, instances = job
+    with engine.SnapshotEngine(**args):
+        config = instances[0].llm_engine.vllm_config
+        config.scheduler_config.enable_chunked_prefill = True
+        engine._check_config(config, 2, 128, 2, live=True)
+        with pytest.raises(ValueError, match="scheduler"):
+            engine._check_config(config, 2, 128, 2)
 
 
 def test_batched_raw_ids_keep_order_and_exclude_final_eos(job):

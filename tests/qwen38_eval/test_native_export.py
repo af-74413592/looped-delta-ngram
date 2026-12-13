@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
+import json
 import sys
 
 import pytest
@@ -104,6 +105,17 @@ def test_replicated_writer_and_effective_snapshot(session, tmp_path):
     assert session.memory_sha256() != before
     session.write([], reset=True)
     assert session.memory_sha256() == empty
+
+
+@pytest.mark.parametrize("rank", [0, 1])
+def test_write_progress_every_500_completed_blocks_on_rank_zero(session, monkeypatch, capsys, rank):
+    session.rank = rank
+    monkeypatch.setattr(session.backend, "source_batch", lambda inputs: None)
+    monkeypatch.setattr(session.backend, "write_batch", lambda inputs, source: (inputs[0].state,))
+    session.write([[1, 2, 3]] * 5000)
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [r["written_blocks"] for r in rows] == (list(range(500, 5001, 500)) if rank == 0 else [])
+    assert all(r["total_blocks"] == 5000 and r["elapsed_seconds"] >= 0 for r in rows)
 
 
 def test_restored_online_state_continues_exactly(session, tmp_path):

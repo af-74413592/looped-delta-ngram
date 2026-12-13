@@ -1,6 +1,7 @@
 """Bind native exports, generation batches and CPU scores without passing labels to vLLM."""
 from contextlib import ExitStack
 from itertools import groupby
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -70,7 +71,7 @@ def _parts(job, batch_size):
     i = 0
     while i < len(questions):
         # Pilot is fixed independently of the vLLM scheduling limit.
-        n = 8 if i == 0 and job["kind"] == "math" else batch_size
+        n = endpoints.PILOT_SIZE if i == 0 and job["kind"] == "math" else batch_size
         yield f"{job['key']}/parts/{i:05d}", questions[i:i+n]
         i += n
 
@@ -91,14 +92,18 @@ def _read_group(journal, plan, job, batch_size, snapshot, engine=None):
                 hashes = {k: q[k] for k in ("prompt_sha256", "rendered_prompt_sha256", "input_ids_sha256")}
                 rows.append(dict(task_id=q["id"], completion=result.pop("text"), **hashes, **result))
             _validate(rows, questions, kind, protocol)
+            if not output and kind == "math":
+                print(json.dumps(dict(state=job["state"], math_pilot=endpoints.pilot_diagnostics(rows))), flush=True)
+                # Only a fresh F0 pilot can block generation. Leave failed pilots uncommitted
+                # so a retry can regenerate them, and preserve poor F7 results for scoring.
+                if job["state"] == "F0":
+                    endpoints.check_pilot(rows)
             journal.commit(key, dict(state=job["state"], snapshot_file_sha256=digest, rows=rows))
         part = journal.get(key)
         require(part["state"] == job["state"] and part["snapshot_file_sha256"] == digest,
                 "answer batch belongs to another memory")
         rows = part["rows"]
         _validate(rows, questions, kind, protocol)
-        if not output and kind == "math":
-            endpoints.check_pilot(rows)
         output.extend(rows)
     return output
 

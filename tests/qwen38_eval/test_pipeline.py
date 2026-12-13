@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from looped_delta_ngram.evaluation import storage
+from looped_delta_ngram.evaluation import endpoints, storage
 from looped_delta_ngram.evaluation.journal import hash_value, sha, read
 from looped_delta_ngram.qwen38.evaluation import __main__ as cli, engine, export, pipeline, plan
 from looped_delta_ngram.qwen38.mean_slot.distributed import DistributedTopology
@@ -98,6 +98,66 @@ class Replay:
         return [dict(text=text, token_ids=tokens, completed=True, stopped_on_eos=True, truncated=False,
                      stop_token_id=248046, stop_string=None, prompt_tokens=len(ids), generated_tokens=len(tokens))
                 for ids in prompts]
+
+
+def test_math_gate_precedes_f0_commit_and_never_blocks_resume_or_f7(tmp_path, monkeypatch):
+    base, decoded = tmp_path / "native", tmp_path / "decoded"
+    native = SimpleNamespace(job="a"*64)
+    source = dict(checkpoint_sha256="b"*64, step=1)
+    states, jobs = {}, []
+    protocols = {k: endpoints.protocol(k, [248044, 248046]) for k in ("math", "code")}
+    for state in ("F0", "F7"):
+        path = base / "states" / state / "snapshot.pt"
+        path.parent.mkdir(parents=True)
+        storage.publish_json(path, dict(job_sha256=native.job, state=state, state_content_sha256=hash_value(state)))
+        states[state] = dict(snapshot_file_sha256=sha(path), state_content_sha256=hash_value(state))
+        for kind, count in (("math", 10), ("code", 2)):
+            items = [dict(id=str(i), ids=[i], input_ids_sha256=hash_value([i]),
+                          prompt_sha256=hash_value(i), rendered_prompt_sha256=hash_value(i)) for i in range(count)]
+            jobs.append(dict(key=f"answers/{state}/{kind}", state=state, kind=kind, questions=items))
+    spec = SimpleNamespace(root=tmp_path / "plan", digest="c"*64, requests=lambda: jobs,
+                           meta=dict(max_generate=1025, protocols=protocols))
+    (tmp_path / "fork_manifest.json").write_text("{}")
+    monkeypatch.setattr(pipeline, "_export", lambda *_: (native, source, states))
+    monkeypatch.setattr(pipeline, "_check_model", lambda *_: {})
+    replay = Replay(SimpleNamespace(encode=lambda *args, **kwargs: [17]))
+    generate = replay.generate
+
+    def simulated(*args, **kwargs):
+        rows = generate(*args, **kwargs)
+        if kwargs["budget"] == 1024 and (len(replay.states) == 1 or replay.states[-1] == "F7"):
+            for row in rows:
+                row["text"] = "No terminal answer."
+        return rows
+
+    monkeypatch.setattr(replay, "generate", simulated)
+    monkeypatch.setattr(engine, "SnapshotEngine", replay.load)
+
+    def run():
+        return pipeline.generate(spec, base, decoded, model=tmp_path, verification=tmp_path, fork=tmp_path)
+
+    first = decoded / "answers/F0/math/parts/00000"
+    with pytest.raises(ValueError, match="pilot"):
+        run()
+    assert replay.served == 8
+    assert not (first / "result.json").exists() and not (first / "receipt.json").exists()
+
+    # A fresh process can regenerate the rejected pilot. Simulate a crash just after it commits.
+    replay.served = 0
+    with pytest.raises(InterruptedError):
+        run()
+    receipt = first / "receipt.json"
+    digest = sha(receipt)
+    assert replay.served == 8
+    monkeypatch.setattr(endpoints, "check_pilot", lambda _: pytest.fail("unexpected pilot gate"))
+    resumed = run()
+    assert len(resumed) == 4 and run() == resumed
+    assert replay.served == 24 and sha(receipt) == digest
+    _, _, answers = pipeline.verified_results(spec, base, decoded, ["math", "code"])
+    for state in states:
+        assert len(answers[f"answers/{state}/code"]) == 2
+        diagnostic = endpoints.pilot_diagnostics(answers[f"answers/{state}/math"][:8])
+        assert diagnostic["passed"] is (state == "F0")
 
 
 def test_full_offline_plan_resume_and_scores(tmp_path, monkeypatch):

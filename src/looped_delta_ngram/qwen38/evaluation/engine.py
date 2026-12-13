@@ -79,14 +79,27 @@ def _load_vllm(fork, checked):
     return module.LLM, module.SamplingParams
 
 
-def _check_config(config, tp, max_length, batch_size):
+def _engine_options(model, tp, max_length, batch_size, gpu_memory_utilization, *, live=False):
+    """Mirror the validated online (one source at a time) and fixed-snapshot configurations."""
+    return dict(
+        model=str(model), tensor_parallel_size=tp, pipeline_parallel_size=1, data_parallel_size=1,
+        dtype="bfloat16", quantization=None, language_model_only=True, generation_config="vllm",
+        max_model_len=max_length, max_num_seqs=batch_size, max_num_batched_tokens=max(max_length, batch_size),
+        seed=17, gpu_memory_utilization=gpu_memory_utilization, enforce_eager=True,
+        attention_config={"indexer_kv_dtype": "bf16"}, moe_backend="triton",
+        engram_config={"cpu_offload": True}, worker_extension_cls=_WORKER,
+        enable_prefix_caching=False, enable_chunked_prefill=live, mamba_cache_mode="none",
+        speculative_config=None)
+
+
+def _check_config(config, tp, max_length, batch_size, *, live=False):
     check_runner(config)
     parallel, cache = config.parallel_config, config.cache_config
     model, schedule = config.model_config, config.scheduler_config
     _require((parallel.tensor_parallel_size, parallel.pipeline_parallel_size, parallel.data_parallel_size)
              == (tp, 1, 1), "wrong vLLM worker topology")
     _require(cache.enable_prefix_caching is False and cache.mamba_cache_mode == "none"
-             and schedule.enable_chunked_prefill is False and config.speculative_config is None,
+             and schedule.enable_chunked_prefill is live and config.speculative_config is None,
              "unsafe prefix cache or scheduler configuration")
     _require(model.enforce_eager and model.max_model_len == max_length and schedule.max_num_seqs == batch_size
              and str(model.dtype) == "torch.bfloat16" and model.quantization is None
@@ -120,7 +133,8 @@ def _completion(request, prompt, tokenizer, vocab_size, budget, stop_ids, stop_s
     _require(not set(stop_ids).intersection(ids), "unconsumed stop token")
     text = tokenizer.decode(ids, skip_special_tokens=True)
     if stop_strings:
-        hits = [(text.find(s), i, s) for i, s in enumerate(stop_strings) if s in text]
+        # vLLM picks the first completed stop, then the configured list order.
+        hits = [(pos + len(s), i, s) for i, s in enumerate(stop_strings) if (pos := text.find(s)) >= 0]
         _require((min(hits)[2] if hits else None) == marker, "text stop differs from decoded tokens")
         if marker:
             text = text[:text.index(marker)]
@@ -160,15 +174,7 @@ class SnapshotEngine:
         try:
             self._resources.enter_context(_environment(fork, binding))
             loader, self._sampling = _load_vllm(fork, self._fork)
-            self._llm = loader(
-                model=str(model), tensor_parallel_size=tp, pipeline_parallel_size=1, data_parallel_size=1,
-                dtype="bfloat16", quantization=None, language_model_only=True, generation_config="vllm",
-                max_model_len=max_length, max_num_seqs=batch_size, max_num_batched_tokens=max(max_length, batch_size),
-                seed=17, gpu_memory_utilization=gpu_memory_utilization, enforce_eager=True,
-                attention_config={"indexer_kv_dtype": "bf16"}, moe_backend="triton",
-                engram_config={"cpu_offload": True}, worker_extension_cls=_WORKER,
-                enable_prefix_caching=False, enable_chunked_prefill=False, mamba_cache_mode="none",
-                speculative_config=None)
+            self._llm = loader(**_engine_options(model, tp, max_length, batch_size, gpu_memory_utilization))
             runtime = self._llm.llm_engine
             self._resources.callback(runtime.engine_core.shutdown)
             _check_config(runtime.vllm_config, tp, max_length, batch_size)

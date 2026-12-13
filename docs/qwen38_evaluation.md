@@ -87,6 +87,8 @@ Each LoCoMo conversation starts empty. Only source blocks enter the writer.
 Under `states/NAME/`, `native.pt` preserves writer and controller state for
 continuation. `snapshot.pt` contains effective FP32 residuals for decoding.
 The native phase preserves both files and checks the state across all ranks.
+Rank zero logs the write count, stage size and elapsed seconds every 500
+blocks. Resume still starts from the last committed stage.
 
 For reference measurements the ranks handle different questions in a
 synchronized wave and discard any padding. Drift stores the final prompt
@@ -122,8 +124,12 @@ with the same command to reuse complete batches.
 
 Decoding reads `requests.json` and the committed snapshot bindings. The
 native source blocks, references and grading keys do not enter the prompts.
-MATH starts with eight format checks per endpoint, counted once. It allows
-1,024 new tokens. HumanEval retains its original text stops. R questions and
+MATH starts with eight format checks per endpoint, counted once. Only a new
+F0 pilot must pass before its first batch is committed. A failed pilot can
+be regenerated on restart. F7 format losses remain in the evaluation.
+Both endpoints report diagnostics in `summary.json` and `math/paired.json`.
+MATH allows 1,024 new tokens. HumanEval retains its original text stops.
+The earliest completed stop wins, with ties resolved in list order. R questions and
 HumanEval have a 256-token ceiling. LoCoMo always uses the native R template
 for self, empty and donor.
 
@@ -146,6 +152,35 @@ digests. The chain exports counts by task, before/after/final comparisons
 and per-stage predictions. LoCoMo exports paired conversation estimates,
 abstention on category 5, Recall diagnostics and compressed question rows.
 MATH and code retain F0 and F7 traces and paired transitions.
+
+## TP8 compatibility check
+
+Use a fresh output directory, the local verification receipt, and a fork
+prepared for this checkout. The fork manifest includes absolute helper paths.
+Set `REFERENCE` to a previous verification directory containing
+`selected_cases.json`, `tier_b_report.json` and `tier_a_report.json`.
+Use the original calibration directory for `CAL`. Run from the repository
+root in the isolated vLLM environment.
+
+```bash
+TP8=(--tp 8 --model "$MODEL" --verification "$VERIFY" --fork "$WORK/fork"
+     --max-length 2048 --gpu-memory-utilization 0.85 --out "$WORK/probe")
+python tools/verify_qwen38_vllm.py "${TP8[@]}" live \
+  --calibration "$CAL" --checkpoint "$RUN/final.pt" --cases "$REFERENCE/selected_cases.json"
+python tools/verify_qwen38_vllm.py "${TP8[@]}" fixed \
+  --batch-size 32 --requests "$WORK/plan/requests.json"
+python tools/compare_qwen38_vllm.py --reference "$REFERENCE" \
+  --candidate "$WORK/probe" --out "$WORK/comparison.json"
+```
+
+The live process writes one block per request and checks a read-only reload.
+The fixed process runs paired prompts across empty, A, B and empty, using
+the same engine as `generate`. The optional public request file adds a
+HumanEval batch and two MATH questions at F0. The comparator separately
+reports raw token agreement, text agreement and memory content hashes.
+Within-run snapshot inconsistencies fail the comparison. Cross-device
+differences are recorded for inspection. This probe does not change the
+EP4 requirement for the full native export.
 
 ## Reproduction checks
 

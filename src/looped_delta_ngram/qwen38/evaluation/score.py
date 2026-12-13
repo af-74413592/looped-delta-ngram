@@ -143,6 +143,7 @@ def score(plan, export, generations, output, *, suites=None, data=None, runtime=
         root = Path(temp) / "score"
         root.mkdir()
         results = {}
+        diagnostics = {}
         status = "completed"
         for kind in chosen:
             target = root / kind
@@ -160,11 +161,13 @@ def score(plan, export, generations, output, *, suites=None, data=None, runtime=
                 (stage / kind).rename(target)
                 (stage / "paired.json").rename(target / "paired.json")
                 results[kind] = report["results"][kind]
+                if kind == "math":
+                    diagnostics["math_pilot"] = report["math_pilot"]
                 if report["status"] != "completed":
                     status = report["status"]
         files = {p.relative_to(root).as_posix(): sha(p) for p in sorted(root.rglob("*")) if p.is_file()}
         summary = dict(job_sha256=job, plan_sha256=plan.digest, provenance=provenance, suites=chosen,
-                       status=status, results=results, files=files)
+                       status=status, results=results, files=files, **diagnostics)
         publish_json(root / "summary.json", summary)
         root.rename(output)
     return summary

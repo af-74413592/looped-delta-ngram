@@ -157,6 +157,8 @@ def test_endpoint_layout_and_partial_scoring(tmp_path, monkeypatch):
             (dest / kind / name / "summary.json").write_bytes(b"{}")
         report = dict(results={kind: dict(score=42)}, status="completed_with_unresolved"
                       if kind == "math" else "completed")
+        if kind == "math":
+            report["math_pilot"] = {"F0": {"passed": True}, "F7": {"passed": False}}
         (dest / "paired.json").write_bytes(json.dumps(report).encode())
         return report
 
@@ -164,6 +166,8 @@ def test_endpoint_layout_and_partial_scoring(tmp_path, monkeypatch):
     dest = tmp_path / "grades"
     report = cpu.score(plan, tmp_path / "native", tmp_path / "gen", dest, data=tmp_path, runtime=tmp_path, validation=tmp_path)
     assert report["status"] == "completed_with_unresolved"
+    assert read(dest / "summary.json")["math_pilot"] == read(dest / "math/paired.json")["math_pilot"]
+    assert not report["math_pilot"]["F7"]["passed"]
     for kind in suites:
         assert read(dest / kind / "paired.json")["results"][kind] == report["results"][kind]
         assert read(dest / kind / "F7/summary.json") == {}

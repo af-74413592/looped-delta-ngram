@@ -14,6 +14,7 @@ PROMPT = ("Solve this mathematics problem. Give a concise solution showing only 
           "steps in at most five short lines. On the last line, put only your final answer "
           "in \\boxed{...}. End your response immediately after the box.\n\n")
 END = "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+PILOT_SIZE = 8
 
 
 def sha_text(text):
@@ -106,12 +107,25 @@ def render(tokenizer, probes, kind, stop_ids):
     return items
 
 
-def check_pilot(rows):
-    """Use the first batch as a format check, with no grading or per-question retries."""
+def pilot_diagnostics(rows):
+    """Measure format on the first eight MATH responses, independent of accuracy."""
     from ..qwen8b.evaluation._math import extract_final_answer
+    require(len(rows) == PILOT_SIZE, "incomplete math pilot")
     terminal = sum(extract_final_answer(r["completion"])[1] in ("terminal_box", "terminal_answer_line")
                    for r in rows)
-    require(len(rows) == 8 and sum(r["truncated"] for r in rows) <= 2 and terminal >= 6,
+    truncated = sum(r["truncated"] for r in rows)
+    # A labelled final line may satisfy the format threshold without a box.
+    missing_boxed = sum(not re.search(r"\\boxed\s*\{", r["completion"]) for r in rows)
+    min_terminal, max_truncated = 6, 2
+    return dict(n=len(rows), terminal_count=terminal, bad_count=len(rows) - terminal,
+                truncated_count=truncated, missing_boxed_count=missing_boxed,
+                min_terminal=min_terminal, max_truncated=max_truncated,
+                passed=terminal >= min_terminal and truncated <= max_truncated)
+
+
+def check_pilot(rows):
+    """Require a valid format pilot where the generation protocol calls for one."""
+    require(pilot_diagnostics(rows)["passed"],
             "math pilot has too many missing terminal answers or length stops")
 
 
@@ -145,11 +159,11 @@ def score(rows_by_stage, data, kind, output, *, stop_ids, job_sha256, runtime=No
         require(len(rows) == len(selected), "partial or extra rows")
         for row, probe in zip(rows, selected):
             grading.validate_row(row, probe, job)
-        if kind == "math":
-            check_pilot(rows[:8])
         endpoints[stage] = rows, hash_value(rows)
     grading.check_lengths(endpoints)
     report = dict(job_sha256=job_sha256, protocol="fixed_snapshot_evaluation", generation=job["generation"],
                   status="completed", scorer={}, results={}, endpoints={})
+    if kind == "math":
+        report["math_pilot"] = {f"F{s}": pilot_diagnostics(rows_by_stage[s][:PILOT_SIZE]) for s in (0, 7)}
     return grading.publish(output, {kind: (keys, endpoints)}, report, runtime=runtime, validation=validation,
                            source_field="source_rows_sha256")

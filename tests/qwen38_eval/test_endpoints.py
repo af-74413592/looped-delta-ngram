@@ -109,7 +109,8 @@ def test_endpoint_drift_rejected_before_loading_scorers(traces, tmp_path, change
 
 def test_paired_grade_binds_rows_and_limits_retries(traces, tmp_path, monkeypatch):
     def evaluate(gold, text):
-        return dict(status="ok", correct=text == "Answer: " + gold, extraction="terminal_answer_line")
+        answer, extraction = grading._math.extract_final_answer(text)
+        return dict(status="ok", correct=answer == gold, extraction=extraction)
 
     monkeypatch.setattr(grading.importlib.metadata, "version", lambda _: grading._math.MATH_VERIFY_VERSION)
     monkeypatch.setattr(grading._math, "MathScorer", lambda: SimpleNamespace(score=evaluate, close=lambda: None))
@@ -117,6 +118,7 @@ def test_paired_grade_binds_rows_and_limits_retries(traces, tmp_path, monkeypatc
     report = ep.score(traces, tmp_path, "math", dest, stop_ids=STOPS, job_sha256=JOB)
     assert read(dest / "paired.json") == report
     assert report["results"]["math"]["transitions"]["lost_ids"] == ["math/0"]
+    assert all(p["passed"] and p["missing_boxed_count"] == 8 for p in report["math_pilot"].values())
     for stage in (0, 7):
         path = dest / "math" / f"F{stage}" / "summary.json"
         assert report["endpoints"]["math"][f"F{stage}"] == sha(path)
@@ -124,10 +126,34 @@ def test_paired_grade_binds_rows_and_limits_retries(traces, tmp_path, monkeypatc
         assert read(path)["job_sha256"] == JOB
     with pytest.raises(FileExistsError):
         ep.score(traces, tmp_path, "math", dest, stop_ids=STOPS, job_sha256=JOB)
-    for row in traces[0][:3]:
-        row["completion"] = "No final answer."
-    with pytest.raises(ValueError, match="pilot"):
-        ep.score(traces, tmp_path, "math", tmp_path / "bad", stop_ids=STOPS, job_sha256=JOB)
+    for row in traces[7][:3]:
+        row.update(completion="No final answer.", truncated=True, completed=False, stopped_on_eos=False,
+                   token_ids=[12]*1024, generated_tokens=1024, stop_token_id=None)
+    traces[7][3]["completion"] = r"\boxed{3}"
+    failed = ep.score(traces, tmp_path, "math", tmp_path / "bad", stop_ids=STOPS, job_sha256=JOB)
+    assert failed == read(tmp_path / "bad/paired.json")
+    assert failed["math_pilot"]["F0"]["passed"]
+    assert failed["math_pilot"]["F7"] == dict(n=8, terminal_count=5, bad_count=3, truncated_count=3,
+                                               missing_boxed_count=7, min_terminal=6, max_truncated=2, passed=False)
+    assert failed["results"]["math"]["F7"]["n"] == 128
+    assert failed["results"]["math"]["F7"]["truncated_count"] == 3
+    assert failed["results"]["math"]["transitions"]["lost_ids"] == ["math/0", "math/1", "math/2"]
+    assert read(tmp_path / "bad/math/F7/summary.json")["source_rows_sha256"] == hash_value(traces[7])
+    # Older jobs can contain an already committed poor F0 pilot. Grading must still publish it.
+    legacy = ep.score({0: traces[7], 7: traces[0]}, tmp_path, "math", tmp_path / "legacy",
+                      stop_ids=STOPS, job_sha256=JOB)
+    assert not legacy["math_pilot"]["F0"]["passed"] and legacy["math_pilot"]["F7"]["passed"]
+
+
+def test_format_diagnostics_keep_separate_thresholds_and_strict_8b_check():
+    good = dict(completion=r"\boxed{1}", truncated=False)
+    unfinished = dict(completion="No answer.", truncated=True)
+    assert ep.pilot_diagnostics([good]*6 + [unfinished]*2)["passed"]
+    for bad in (dict(good, truncated=True), dict(unfinished, truncated=False)):
+        rows = [good]*5 + [bad]*3
+        assert not ep.pilot_diagnostics(rows)["passed"]
+        with pytest.raises(ValueError, match="pilot"):
+            prompts.check_pilot(rows)
 
 
 def test_frozen_tokenizer_and_question_set():
