@@ -1,0 +1,3 @@
+# Local installation with the same UI version as the Space.
+-r requirements.txt
+gradio==6.9.0
