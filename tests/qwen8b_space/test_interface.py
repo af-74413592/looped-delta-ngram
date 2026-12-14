@@ -12,7 +12,7 @@ import pytest
 
 gr = pytest.importorskip("gradio")
 
-from looped_delta_ngram.qwen8b.webui.interface import build_demo, launch_options, panel
+from looped_delta_ngram.qwen8b.webui.interface import build_demo, launch_options, memory_banner, panel
 from looped_delta_ngram.qwen8b.webui.service import MemoryService
 
 
@@ -30,24 +30,29 @@ def test_controls_and_safe_display(chain, monkeypatch, tmp_path):
     assert all(f.concurrency_id == "backbone" and f.concurrency_limit == 1
                for f in demo.fns.values() if f.fn is not None)
 
-    a, written, _, _ = handlers["feed"]({}, chain.method, "A red book.")
-    b, _, empty, _, _ = handlers["switch"]({}, chain.method)
+    a, written, fed_banner, _, _ = handlers["feed"]({}, chain.method, "A red book.")
+    assert fed_banner["visible"] and "A red book." in fed_banner["value"]
+    b, _, empty, empty_banner, _, _ = handlers["switch"]({}, chain.method)
+    assert not empty_banner["visible"]
     assert a[chain.method].blocks == 1 and b[chain.method].blocks == 0
     result = list(handlers["reply"](a, chain.method, "Where?", "user_only", "qa_r", 0, .9, 3.0))
-    sessions, messages, stats, prompt, _ = result[-1]
+    sessions, messages, stats, reply_banner, prompt, _ = result[-1]
     assert len(messages) == 2 and prompt == ""
+    assert reply_banner["visible"] and "A red book." in reply_banner["value"]
     assert sessions[chain.method].blocks == 2 and a[chain.method].blocks == 1
     for invalid in (True, "3", 3.5, float("nan"), float("inf"), 0.0, 1025.0):
         with pytest.raises(gr.Error, match="whole number.*1024"):
             list(handlers["reply"](a, chain.method, "Where?", "off", "qa_r", 0, .9, invalid, "en"))
-    cleared, chat, cleared_panel, *_ = handlers["clear"](sessions, chain.method)
+    cleared, chat, cleared_panel, cleared_banner, *_ = handlers["clear"](sessions, chain.method)
     assert not chat and cleared[chain.method].blocks == 2
+    assert cleared_banner["visible"] and "A red book." in cleared_banner["value"]
     saved = Path(handlers["save"](cleared, chain.method)["value"])
     assert saved.is_file() and saved.name.endswith(".mem.pt")
-    reset, _, reset_panel, *_ = handlers["reset"](cleared, chain.method)
-    assert not reset[chain.method].rows
-    restored, chat, restored_panel, *_ = handlers["load"](reset, chain.method, str(saved))
-    assert not chat and chain.save(restored[chain.method].memory) == chain.save(cleared[chain.method].memory)
+    reset, _, reset_panel, reset_banner, *_ = handlers["reset"](cleared, chain.method)
+    assert not reset[chain.method].rows and not reset_banner["visible"]
+    restored, chat, restored_panel, restored_banner, *_ = handlers["load"](reset, chain.method, str(saved))
+    assert not chat and not restored_banner["visible"]
+    assert chain.save(restored[chain.method].memory) == chain.save(cleared[chain.method].memory)
     assert not b[chain.method].rows
     bad = tmp_path / "bad.mem.pt"
     bad.write_bytes(b"invalid")
@@ -56,9 +61,11 @@ def test_controls_and_safe_display(chain, monkeypatch, tmp_path):
     assert restored[chain.method].blocks == 2
     tag = "<img src=x>"
     html = panel(replace(restored[chain.method], fragments=(tag,), notice=tag))
+    banner_html = memory_banner(replace(restored[chain.method], written=(tag,)))["value"]
     for readout in (written, empty, stats, cleared_panel, reset_panel, restored_panel, html):
         assert "Blocks written" in readout
     assert tag not in html and html.count("&lt;img") == 2
+    assert tag not in banner_html and "&lt;img" in banner_html
 
 
 @pytest.fixture

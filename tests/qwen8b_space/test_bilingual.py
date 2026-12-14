@@ -94,28 +94,34 @@ def test_language_switch_preserves_session_and_readout(bindings, chain, monkeypa
 
 
 @pytest.mark.parametrize("lang", [None, "en", "zh"])
-def test_examples_write_and_prefill_in_selected_language(bindings, chain, lang):
+def test_examples_write_show_banner_and_prefill(bindings, chain, lang):
     method = chain.method
     args = () if lang is None else (lang,)
     previous, *_ = list(_handler(bindings, "reply")({}, method, "Hi", "off", "free_chat", 0, .9, 1, *args))[-1]
     assert previous[method].history
-    examples = interface.EXAMPLES_ZH if lang == "zh" else interface.EXAMPLES
     actual = set()
     for event in bindings:
         if event.fn.__name__ != "run":
             continue
-        sessions, chat, stats, prompt, _ = event.fn(previous, method, *args)
+        sessions, chat, stats, banner, prompt, _ = event.fn(previous, method, *args)
         session = sessions[method]
         fact = session.example
         assert not chat and not session.history and session.blocks == 1
-        for text in (fact, prompt):
-            assert text and bool(re.search(r"[\u4e00-\u9fff]", text)) == (lang == "zh")
+        assert fact and prompt and session.written == (fact,)
+        assert banner["visible"] and fact in unescape(banner["value"])
+        assert bool(re.search(r"[\u4e00-\u9fff]", banner["value"])) == (lang == "zh")
         assert chain.save(session.memory) == chain.save(chain.write(chain.empty(), fact))
         assert fact in unescape(stats)
         other = _switch_language(bindings, sessions, method, "en" if lang == "zh" else "zh")
-        assert fact in other  # The saved fact retains its original language.
+        assert fact in other  # The saved fact retains its original text.
         actual.add((fact, prompt))
-    assert actual == set(examples.values())
+    assert actual == set(interface.EXAMPLES.values())
+    runs = [event.fn for event in bindings if event.fn.__name__ == "run"]
+    s1, _, _, b1, p1, _ = runs[0]({}, method, *args)
+    s2, _, _, b2, p2, _ = runs[1](s1, method, *args)
+    assert s2[method].blocks == 2 and p1 == p2
+    assert len(s2[method].written) == 2 and all(item in unescape(b2["value"]) for item in s2[method].written)
+    assert b1["visible"] and b2["visible"]
 
 
 def test_english_errors(bindings, chain, monkeypatch, tmp_path):

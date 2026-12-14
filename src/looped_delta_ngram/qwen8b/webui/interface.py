@@ -16,13 +16,11 @@ from .service import MAX_DOCUMENT, MAX_MESSAGE, MAX_NEW_TOKENS, MemoryService
 
 DEFAULT_LANGUAGE = "en"
 NAMES = {"mean_slot": "Mean-Slot", "bucket_delta": "Bucket-Delta"}
-EXAMPLES_ZH = {
-    "location": ("林舟住在奥斯陆。", "林舟住在哪里？"),
-    "color": ("米拉的旅行箱是绿色的。", "米拉的旅行箱是什么颜色？"),
-}
+# Both language modes use the verified English bAbI wording trained into the 8B
+# R-arm checkpoints so the quick examples demonstrate reliable recall and update.
 EXAMPLES = {
-    "location": ("Lin Zhou lives in Oslo.", "Where does Lin Zhou live?"),
-    "color": ("Mira's suitcase is green.", "What color is Mira's suitcase?"),
+    "location": ("Mary moved to the bathroom.", "Give the current location of Mary."),
+    "update": ("Mary moved to the kitchen.", "Give the current location of Mary."),
 }
 HINT = ("问答模式只看当前问题和记忆，自由对话还会使用聊天历史。"
         "命中表示查到了对应片段，不代表模型一定能正确回答。")
@@ -97,6 +95,33 @@ def panel(session, live=None, lang=DEFAULT_LANGUAGE):
     </section>"""
 
 
+def memory_banner(session, lang=DEFAULT_LANGUAGE):
+    """Display recently saved facts above the chat without adding them to chat history."""
+    tr = _copy(lang)
+    if not session.written:
+        return dict(
+            value=f'<div class="memory-banner empty">{tr("尚未写入示例或笔记。", "No saved facts or notes yet.")}</div>',
+            visible=False,
+        )
+    items = "".join(f"<li><code>{escape(item)}</code></li>" for item in session.written)
+    lead = tr("已写入记忆（未放入对话上下文）", "Stored in memory (not in chat context)")
+    hint = (
+        f'<div class="memory-banner-hint">'
+        f'{tr("下方已预填对应问题，点「发送」测试纯记忆回答。", "The matching question is prefilled below. Click Send to test memory-only recall.")}'
+        f'</div>'
+        if session.example else ""
+    )
+    return dict(
+        value=(
+            f'<div class="memory-banner">'
+            f'<div class="memory-banner-head">{lead}</div>'
+            f'<ol class="memory-banner-list">{items}</ol>'
+            f'{hint}</div>'
+        ),
+        visible=True,
+    )
+
+
 @contextmanager
 def _ui_errors(lang):
     try:
@@ -132,12 +157,13 @@ def _ui_text(session, lang):
                    "Files contain memory for the selected method. Import replaces that memory and clears the chat."),
         chat_title=f'<div class="chat-title">{tr("对话", "Chat")}</div>',
         clear_chat=tr("清空对话 · 保留记忆", "Clear chat · Keep memory"),
-        chat=dict(placeholder=tr("选择一个示例写入记忆，或直接发送消息。",
-                                 "Try an example to store a fact, or send a message.")),
+        banner=memory_banner(session, lang=lang),
+        chat=dict(placeholder=tr("点下方示例写入一条事实到记忆，或直接发送消息。",
+                                 "Click an example below to write a fact into memory, or send a message.")),
         message=dict(placeholder=tr("输入问题或消息…", "Ask a question or send a message…")),
         send=tr("发送", "Send"),
-        location=tr("试写 · 人物位置", "Try · Location"),
-        color=tr("试写 · 物品属性", "Try · Object color"),
+        location=tr("试写 1 · Mary → bathroom", "Try 1 · Mary → bathroom"),
+        update=tr("试写 2 · 覆写 → kitchen", "Try 2 · Update → kitchen"),
         notes=dict(label=tr("投喂长文本或笔记", "Add notes or documents")),
         doc=dict(placeholder=tr("粘贴要记住的资料。每次最多 32 块，每块 128 个 token。",
                                 "Paste up to 32 blocks of 128 tokens each.")),
@@ -169,8 +195,8 @@ def build_demo(service: MemoryService, *, zero_gpu=False):
         return sessions.get(method) or service.new(method)
 
     def render(sessions, session, lang, prompt=""):
-        return ({**sessions, session.method: session}, list(session.history), panel(session, lang=lang), prompt,
-                gr.update(interactive=False, value=None))
+        return ({**sessions, session.method: session}, list(session.history), panel(session, lang=lang),
+                gr.update(**memory_banner(session, lang=lang)), prompt, gr.update(interactive=False, value=None))
 
     def switch(sessions, method, lang=DEFAULT_LANGUAGE):
         return render(sessions, current(sessions, method, lang), lang)
@@ -203,11 +229,12 @@ def build_demo(service: MemoryService, *, zero_gpu=False):
     def feed(sessions, method, text, lang=DEFAULT_LANGUAGE):
         with _ui_errors(lang):
             session = backend.feed(current(sessions, method, lang), text)
-        return {**sessions, method: session}, panel(session, lang=lang), "", gr.update(interactive=False, value=None)
+        return ({**sessions, method: session}, panel(session, lang=lang),
+                gr.update(**memory_banner(session, lang=lang)), "", gr.update(interactive=False, value=None))
 
     def example(name):
         def run(sessions, method, lang=DEFAULT_LANGUAGE):
-            source, question = (EXAMPLES if lang == "en" else EXAMPLES_ZH)[name]
+            source, question = EXAMPLES[name]
             with _ui_errors(lang):
                 session = backend.feed(current(sessions, method, lang).clear_chat(), source)
             return render(sessions, replace(session, example=source), lang, question)
@@ -232,7 +259,7 @@ def build_demo(service: MemoryService, *, zero_gpu=False):
                         yield render(sessions, updated, lang)
                     else:
                         messages = [*history, {"role": "assistant", "content": event.text}]
-                        yield gr.skip(), messages, panel(session, event, lang), "", gr.skip()
+                        yield gr.skip(), messages, panel(session, event, lang), gr.skip(), "", gr.skip()
             finally:
                 result.close()
 
@@ -272,6 +299,7 @@ def build_demo(service: MemoryService, *, zero_gpu=False):
                 with gr.Row(equal_height=True):
                     chat_title = gr.HTML(ui["chat_title"])
                     clear_chat = gr.Button(ui["clear_chat"], size="sm", scale=0, min_width=168)
+                banner = gr.HTML(elem_id="memory-banner", **ui["banner"])
                 chat = gr.Chatbot(show_label=False, height=335, layout="bubble", buttons=["copy"],
                                   allow_file_downloads=False, render_markdown=False, allow_tags=False,
                                   elem_id="thread", **ui["chat"])
@@ -296,12 +324,12 @@ def build_demo(service: MemoryService, *, zero_gpu=False):
         common = [sessions, method]
         controls = dict(heading=heading, stats=stats, method=method, mode=mode, policy=policy, export=export,
                         upload=upload, download=download, wipe=wipe, privacy=privacy, chat_title=chat_title,
-                        clear_chat=clear_chat, chat=chat, message=message, send=send, **examples, notes=notes,
-                        doc=doc, add=add, settings=settings, temp=temp, maximum=maximum, hint=hint,
+                        clear_chat=clear_chat, banner=banner, chat=chat, message=message, send=send, **examples,
+                        notes=notes, doc=doc, add=add, settings=settings, temp=temp, maximum=maximum, hint=hint,
                         help_box=help_box, guide=guide)
         locale = [*common, lang]
         lang.input(translate, locale, [controls[key] for key in ui], **{**shared, "show_progress": "hidden"})
-        outputs = [sessions, chat, stats, message, download]
+        outputs = [sessions, chat, stats, banner, message, download]
         method.input(switch, locale, outputs, **shared)
         gr.on([message.submit, send.click], reply, [*common, message, policy, mode, temp, p, maximum, lang],
               outputs, **{**shared, "show_progress": "hidden"}, stream_every=.04)
@@ -309,7 +337,7 @@ def build_demo(service: MemoryService, *, zero_gpu=False):
         wipe.click(reset, locale, outputs, **shared)
         for name, button in examples.items():
             button.click(example(name), locale, outputs, **shared)
-        add.click(feed, [*common, doc, lang], [sessions, stats, doc, download], **shared)
+        add.click(feed, [*common, doc, lang], [sessions, stats, banner, doc, download], **shared)
         upload.upload(load, [*common, upload, lang], outputs, **shared)
         export.click(save, locale, download, **shared).success(
             None, inputs=download, js=DOWNLOAD, api_visibility="private")

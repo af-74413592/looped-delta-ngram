@@ -46,6 +46,17 @@
 #settings { overflow:hidden; }
 #settings > * { background:transparent; }
 .chat-title { color:var(--ink); font-size:18px; line-height:36px; font-weight:650; }
+.memory-banner {
+  background:var(--soft); border:1px solid var(--edge); border-left:3px solid var(--green);
+  border-radius:12px; padding:10px 14px; font-size:13px; color:var(--ink);
+}
+.memory-banner-head { font-size:12px; font-weight:650; color:var(--green); margin-bottom:5px; }
+.memory-banner-list { margin:0; padding-left:18px; display:flex; flex-direction:column; gap:4px; }
+.memory-banner-list code {
+  background:var(--pane); border:1px solid var(--edge); border-radius:6px;
+  padding:2px 7px; font-size:13px; color:var(--ink); overflow-wrap:anywhere;
+}
+.memory-banner-hint { margin-top:6px; font-size:12px; color:var(--mute); }
 #thread { box-shadow:none; border-radius:14px; background:var(--body-background-fill); }
 #compose textarea { padding:12px 14px; font-size:15px; }
 #examples button { border:1px solid var(--edge); color:var(--green); background:var(--soft); }

@@ -34,6 +34,7 @@ class Session:
     fragments: tuple[str, ...] = ()
     notice: str = ""
     example: str = ""
+    written: tuple[str, ...] = ()
 
     @property
     def rows(self):
@@ -47,6 +48,11 @@ class Session:
     def clear_chat(self):
         return replace(self, history=(), fragments=(), prompt_hits=0, generated_hits=0,
                        example="", notice="上下文已清空，记忆仍在。")
+
+
+def _snippet(text: str, limit: int = 180) -> str:
+    compact = " ".join(text.split())
+    return compact if len(compact) <= limit else compact[:limit - 1] + "…"
 
 
 def _column(values, device):
@@ -144,7 +150,8 @@ class MemoryService:
             raise ValueError(f"请提供 1 到 {MAX_DOCUMENT} 个字符的非空资料。")
         chain = self.chains[session.method]
         with _exclusive(chain):
-            return self._write(chain, session, _move(chain.method, session.memory, chain.device), [text])
+            result = self._write(chain, session, _move(chain.method, session.memory, chain.device), [text])
+        return replace(result, written=(*session.written, _snippet(text))[-3:])
 
     def turn(self, session, message, *, policy="user_only", mode="qa_r",
              temperature=0.0, top_p=0.9, max_new_tokens=256) -> Iterator[tuple[StreamEvent, Session | None]]:
