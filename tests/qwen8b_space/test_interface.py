@@ -31,27 +31,27 @@ def test_controls_and_safe_display(chain, monkeypatch, tmp_path):
                for f in demo.fns.values() if f.fn is not None)
 
     a, written, fed_banner, _, _ = handlers["feed"]({}, chain.method, "A red book.")
-    assert fed_banner["visible"] and "A red book." in fed_banner["value"]
+    assert "empty" not in fed_banner and "A red book." in fed_banner
     b, _, empty, empty_banner, _, _ = handlers["switch"]({}, chain.method)
-    assert not empty_banner["visible"]
+    assert "memory-banner empty" in empty_banner
     assert a[chain.method].blocks == 1 and b[chain.method].blocks == 0
     result = list(handlers["reply"](a, chain.method, "Where?", "user_only", "qa_r", 0, .9, 3.0))
     sessions, messages, stats, reply_banner, prompt, _ = result[-1]
     assert len(messages) == 2 and prompt == ""
-    assert reply_banner["visible"] and "A red book." in reply_banner["value"]
+    assert "empty" not in reply_banner and "A red book." in reply_banner
     assert sessions[chain.method].blocks == 2 and a[chain.method].blocks == 1
     for invalid in (True, "3", 3.5, float("nan"), float("inf"), 0.0, 1025.0):
         with pytest.raises(gr.Error, match="whole number.*1024"):
             list(handlers["reply"](a, chain.method, "Where?", "off", "qa_r", 0, .9, invalid, "en"))
     cleared, chat, cleared_panel, cleared_banner, *_ = handlers["clear"](sessions, chain.method)
     assert not chat and cleared[chain.method].blocks == 2
-    assert cleared_banner["visible"] and "A red book." in cleared_banner["value"]
+    assert "empty" not in cleared_banner and "A red book." in cleared_banner
     saved = Path(handlers["save"](cleared, chain.method)["value"])
     assert saved.is_file() and saved.name.endswith(".mem.pt")
     reset, _, reset_panel, reset_banner, *_ = handlers["reset"](cleared, chain.method)
-    assert not reset[chain.method].rows and not reset_banner["visible"]
+    assert not reset[chain.method].rows and "memory-banner empty" in reset_banner
     restored, chat, restored_panel, restored_banner, *_ = handlers["load"](reset, chain.method, str(saved))
-    assert not chat and not restored_banner["visible"]
+    assert not chat and "memory-banner empty" in restored_banner
     assert chain.save(restored[chain.method].memory) == chain.save(cleared[chain.method].memory)
     assert not b[chain.method].rows
     bad = tmp_path / "bad.mem.pt"
@@ -61,7 +61,7 @@ def test_controls_and_safe_display(chain, monkeypatch, tmp_path):
     assert restored[chain.method].blocks == 2
     tag = "<img src=x>"
     html = panel(replace(restored[chain.method], fragments=(tag,), notice=tag))
-    banner_html = memory_banner(replace(restored[chain.method], written=(tag,)))["value"]
+    banner_html = memory_banner(replace(restored[chain.method], written=(tag,)))
     for readout in (written, empty, stats, cleared_panel, reset_panel, restored_panel, html):
         assert "Blocks written" in readout
     assert tag not in html and html.count("&lt;img") == 2

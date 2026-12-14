@@ -82,8 +82,8 @@ The quick examples use the English location wording verified on RTX 4090 with bo
 
 | Write policy | What happens after a completed turn |
 | --- | --- |
-| **Off · Read only** (`off`) | Only explicit document submissions and examples write to memory. |
-| **User messages only** (`user_only`) | The default saves only the current user message. |
+| **Off · Read only** (`off`) | Default. Only Step 1 submissions and quick examples write to memory, keeping questions from polluting entity slots. |
+| **User messages only** (`user_only`) | Saves the current user message after each turn (useful for multi-turn free chat). |
 | **Both sides** (`user_and_assistant`) | The app writes the user message and full reply as separate sequences of blocks, including Recall and Answer text. Model errors can enter memory. |
 
 Each native writer accepts up to 128 tokens per block. The service checks the combined 32-block limit for both sides before writing. If the turn exceeds the limit, the answer remains visible and memory stays unchanged. Decoding reads memory token by token. Writes happen in blocks after generation ends. Cancelling or interrupting a turn discards partial results. Reaching the generation limit counts as completion.

@@ -99,10 +99,7 @@ def memory_banner(session, lang=DEFAULT_LANGUAGE):
     """Display recently saved facts above the chat without adding them to chat history."""
     tr = _copy(lang)
     if not session.written:
-        return dict(
-            value=f'<div class="memory-banner empty">{tr("尚未写入示例或笔记。", "No saved facts or notes yet.")}</div>',
-            visible=False,
-        )
+        return f'<div class="memory-banner empty">{tr("尚未写入示例或笔记。", "No saved facts or notes yet.")}</div>'
     items = "".join(f"<li><code>{escape(item)}</code></li>" for item in session.written)
     lead = tr("已写入记忆（未放入对话上下文）", "Stored in memory (not in chat context)")
     hint = (
@@ -111,14 +108,11 @@ def memory_banner(session, lang=DEFAULT_LANGUAGE):
         f'</div>'
         if session.example else ""
     )
-    return dict(
-        value=(
-            f'<div class="memory-banner">'
-            f'<div class="memory-banner-head">{lead}</div>'
-            f'<ol class="memory-banner-list">{items}</ol>'
-            f'{hint}</div>'
-        ),
-        visible=True,
+    return (
+        f'<div class="memory-banner">'
+        f'<div class="memory-banner-head">{lead}</div>'
+        f'<ol class="memory-banner-list">{items}</ol>'
+        f'{hint}</div>'
     )
 
 
@@ -146,8 +140,8 @@ def _ui_text(session, lang):
         mode=dict(label=tr("对话模式", "Chat mode"),
                   choices=[(tr("问答 · R", "Q&A · R"), "qa_r"), (tr("自由对话", "Free chat"), "free_chat")]),
         policy=dict(label=tr("回合结束后自动写入", "Auto-write after each turn"),
-                    choices=[(tr("只记用户输入", "User messages only"), "user_only"),
-                             (tr("关闭 · 仅读取", "Off · Read only"), "off"),
+                    choices=[(tr("关闭 · 仅读取", "Off · Read only"), "off"),
+                             (tr("只记用户输入", "User messages only"), "user_only"),
                              (tr("记录双方发言", "Both sides"), "user_and_assistant")]),
         export=tr("导出记忆", "Export memory"),
         upload=dict(label=tr("导入记忆", "Import memory")),
@@ -201,7 +195,7 @@ def build_demo(service: MemoryService, *, zero_gpu=False):
 
     def render(sessions, session, lang, prompt=""):
         return ({**sessions, session.method: session}, list(session.history), panel(session, lang=lang),
-                gr.update(**memory_banner(session, lang=lang)), prompt, gr.update(interactive=False, value=None))
+                memory_banner(session, lang=lang), prompt, gr.update(interactive=False, value=None))
 
     def switch(sessions, method, lang=DEFAULT_LANGUAGE):
         return render(sessions, current(sessions, method, lang), lang)
@@ -235,7 +229,7 @@ def build_demo(service: MemoryService, *, zero_gpu=False):
         with _ui_errors(lang):
             session = backend.feed(current(sessions, method, lang), text)
         return ({**sessions, method: session}, panel(session, lang=lang),
-                gr.update(**memory_banner(session, lang=lang)), "", gr.update(interactive=False, value=None))
+                memory_banner(session, lang=lang), "", gr.update(interactive=False, value=None))
 
     def example(name):
         def run(sessions, method, lang=DEFAULT_LANGUAGE):
@@ -289,7 +283,7 @@ def build_demo(service: MemoryService, *, zero_gpu=False):
                     method = gr.Dropdown(methods, value=default, interactive=len(methods) > 1,
                                          filterable=False, **ui["method"])
                     mode = gr.Radio(value="qa_r", interactive=True, **ui["mode"])
-                    policy = gr.Dropdown(value="user_only", interactive=True, filterable=False, **ui["policy"])
+                    policy = gr.Dropdown(value="off", interactive=True, filterable=False, **ui["policy"])
                 stats = gr.HTML(ui["stats"], elem_id="memory-panel")
                 with gr.Row(equal_height=True):
                     export = gr.Button(ui["export"], size="sm", min_width=105)
@@ -309,7 +303,7 @@ def build_demo(service: MemoryService, *, zero_gpu=False):
                         add = gr.Button(ui["add"], variant="primary", scale=1, min_width=118)
                     with gr.Row(elem_id="examples"):
                         examples = {key: gr.Button(ui[key], size="sm", min_width=110) for key in EXAMPLES}
-                    banner = gr.HTML(elem_id="memory-banner", **ui["banner"])
+                    banner = gr.HTML(ui["banner"], elem_id="memory-banner")
                 with gr.Column(elem_id="query-stage"):
                     with gr.Row(equal_height=True):
                         chat_title = gr.HTML(ui["chat_title"])

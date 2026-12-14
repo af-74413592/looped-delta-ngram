@@ -52,6 +52,10 @@
   background:var(--soft); border:1px solid var(--edge); border-left:3px solid var(--green);
   border-radius:12px; padding:10px 14px; font-size:13px; color:var(--ink);
 }
+.memory-banner.empty, #memory-banner:has(.empty) { display:none; }
+#memory-banner.pending, #memory-banner .pending, #memory-panel.pending, #memory-panel .pending {
+  opacity:1 !important;
+}
 .memory-banner-head { font-size:12px; font-weight:650; color:var(--green); margin-bottom:5px; }
 .memory-banner-list { margin:0; padding-left:18px; display:flex; flex-direction:column; gap:4px; }
 .memory-banner-list code {
