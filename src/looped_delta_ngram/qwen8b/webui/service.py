@@ -33,6 +33,7 @@ class Session:
     generated_hits: int = 0
     fragments: tuple[str, ...] = ()
     notice: str = ""
+    example: str = ""
 
     @property
     def rows(self):
@@ -45,7 +46,7 @@ class Session:
 
     def clear_chat(self):
         return replace(self, history=(), fragments=(), prompt_hits=0, generated_hits=0,
-                       notice="上下文已清空，记忆仍在。")
+                       example="", notice="上下文已清空，记忆仍在。")
 
 
 def _column(values, device):
@@ -132,7 +133,7 @@ class MemoryService:
         check_capacity(chain, state, session.blocks + blocks, **self.limits)
         delta = len(rows) - len(session.rows)
         return replace(session, memory=_move(chain.method, state, "cpu"), blocks=session.blocks + blocks,
-                       notice=f"+{blocks} 块 · {delta:+,} 活跃行 · 共 {len(rows):,} 行")
+                       example="", notice=f"+{blocks} 块 · {delta:+,} 活跃行 · 共 {len(rows):,} 行")
 
     def feed(self, session, text):
         if not isinstance(text, str) or not text.strip() or len(text) > MAX_DOCUMENT:
@@ -179,5 +180,5 @@ class MemoryService:
             del state
         turns = (*session.history, {"role": "user", "content": message},
                  {"role": "assistant", "content": event.text})
-        yield event, replace(result, history=turns[-64:], prompt_hits=event.prompt_hits,
+        yield event, replace(result, example="", history=turns[-64:], prompt_hits=event.prompt_hits,
                              generated_hits=event.generated_hits, fragments=tuple(event.fragments))

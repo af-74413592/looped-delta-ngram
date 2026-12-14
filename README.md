@@ -7,8 +7,15 @@ app_file: app.py
 
 # Looped Delta N-gram
 
-For interactive Qwen3-8B sessions, see the [Gradio and Hugging Face Spaces guide](docs/qwen8b_space.md).
-It covers exporting the R-arm adapters, setting `QWEN8B_BUNDLE` and launching the native application.
+**Qwen3-8B · Gradio and Hugging Face Spaces**
+
+[中文部署指南](docs/qwen8b_space.md) · [English deployment guide](docs/qwen8b_space.en.md)
+
+界面默认使用中文。点击 **English** 即可切换语言，已有对话、记忆和模型提示模板保持不变。
+
+The interface opens in Chinese. Select **English** to switch languages while
+keeping your conversation, memory and prompt templates intact. The guides cover
+R-arm adapter export, `QWEN8B_BUNDLE` and local or hosted deployment.
 
 This library contains three memory models for frozen language backbones. Every
 method uses source-only writes and query-time reads. Training supervises all

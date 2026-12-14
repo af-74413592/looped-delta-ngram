@@ -1,5 +1,9 @@
 # Qwen3-8B 稀疏记忆交互演示
 
+**中文** · [English](qwen8b_space.en.md) · [项目首页](../README.md)
+
+界面默认使用中文。点击 **English** 切换到英文，点击 **中文** 切回。控件、状态提示和新点选的示例随界面语言切换。已有对话、记忆、输入草稿和预填问题保留原文，模型提示模板与生成参数保持不变。
+
 [应用入口](../app.py)使用 PyTorch 和 Hugging Face 的原生 KV Cache。两种方法共用同一个冻结的 Qwen3-8B 和分词器，各自持有独立的 R 臂读写器和会话记忆。无需安装 vLLM。训练和离线评测仍使用原有入口。
 
 ## 1. 在能访问训练资产的机器上打包
@@ -36,7 +40,7 @@ python app.py --model Qwen/Qwen3-8B --bundle ../qwen8b-r-demo --method both
 ## 3. 部署到 Hugging Face Spaces
 
 1. 将上一步导出的目录内容放到独立的 Model Repo 根目录，保留子目录。示例命令使用 [Hugging Face CLI](https://huggingface.co/docs/huggingface_hub/en/guides/cli)，执行前确认目标仓库、访问权限和资产发布范围。
-2. 使用 Gradio SDK 的 Space。将本分支的 `README.md`、`app.py`、`src/`、`requirements.txt` 和 `requirements-space.txt` 放到 Space 仓库根目录。入口与 Python 版本在 [Space 元数据](https://huggingface.co/docs/hub/spaces-config-reference)中声明。[依赖文件](https://huggingface.co/docs/hub/spaces-dependencies)会引入 Gradio 6 与推理依赖。
+2. 使用 Gradio SDK 的 Space。将本分支的 `README.md`、`app.py`、`src/`、`requirements.txt` 和 `requirements-space.txt` 放到 Space 仓库根目录。如需保留中英文指南链接，请一并复制 `docs/`。入口与 Python 版本在 [Space 元数据](https://huggingface.co/docs/hub/spaces-config-reference)中声明。[依赖文件](https://huggingface.co/docs/hub/spaces-dependencies)会引入 `gradio>=6.9,<7` 与推理依赖。
 3. 在 Space 设置里选择 L4 或 A10G，配置下面的变量并启动。私有模型需要把有读取权限的 `HF_TOKEN` 放进 **Secrets**。启动时会校验清单、频表、分词器、读写权重和模型结构。无需挂载训练机目录。
 
 ```bash
@@ -50,20 +54,22 @@ hf upload YOUR_ACCOUNT/qwen8b-r-demo ../qwen8b-r-demo . --repo-type model
 | `QWEN8B_MODEL` | `Qwen/Qwen3-8B` | 与训练时一致的底座和分词器 |
 | `QWEN8B_METHOD` | `both` | 也可用 `mean_slot` 或 `bucket_delta` |
 | `QWEN8B_DEVICE` | `cuda` | 设备选择，CPU 适合轻量测试 |
-| `QWEN8B_MAX_ROWS` | `50000` | 每份记忆的活跃行上限，还受物理桶数限制 |
-| `QWEN8B_MAX_FILE_MB` | `128` | 记忆包大小上限，单位 MiB。本地对应 `--max-file-mb` 和 `--max-rows` |
+| `QWEN8B_MAX_ROWS` | `50000` | 每份记忆的活跃行上限，还受物理桶数限制。本地对应 `--max-rows` |
+| `QWEN8B_MAX_FILE_MB` | `128` | 记忆包大小上限，单位 MiB，写入时也会检查。本地对应 `--max-file-mb` |
 | `QWEN8B_ZERO_GPU` | `0` | 选择 ZeroGPU 硬件后设为 `1` |
 
 [ZeroGPU](https://huggingface.co/docs/hub/spaces-zerogpu) 使用平台提供的 `spaces` 包。启用后入口在导入 PyTorch 前导入 `spaces`，在启动阶段放置 CUDA 权重，给写入和流式解码两个函数加上 `spaces.GPU(duration=120)`。CPU 上的会话和文件操作无需申请 GPU。先用短输入测试分配和限时行为。普通单卡无需此装饰器。
 
 ## 4. 验证写入、读取和恢复
 
-1. 选择 **问答 · R**，点 **试写 · 人物位置**。应用把示例资料作为独立文本写入，然后清空聊天历史并填入问题。按发送，查看提示命中、生成命中和片段。
+1. 选择 **问答 · R**，点 **试写 · 人物位置**。应用会清空聊天历史，向记忆中追加一条事实并填入问题。按发送，查看提示命中、生成命中和片段。
 2. 选择 **关闭 · 仅读取**，点 **清空对话 · 保留记忆**，重新提问。问答模式始终只输入当前问题和 R 臂模板。**自由对话** 使用 `enable_thinking=False` 的多轮模板，会输入当前方法的聊天记录。
 3. 点 **导出记忆**，若浏览器阻止自动下载，可点 **下载记忆包**。确认文件已保存后，点 **重置记忆及对话** 并在空记忆下问同一问题。再导入文件重新提问，比较结果。导入成功会替换当前方法的记忆并开启新对话。文件损坏或身份不匹配时保留原有状态。
 4. 用 **投喂长文本或笔记** 继续写入资料。切换模型方法时，每种方法保留自己的聊天记录和记忆。两个示例都会在已有记忆上追加内容，独立比较前可先重置。
 
 命中数是找到匹配 n-gram 的位置数。高亮最多展示 12 个片段，命中本身无法证明答案正确或模型依赖了该证据。新增活跃行数是预算控制和碰撞处理后的净变化，可能为负。
+
+在单张 RTX 4090 上用第 48,322 步的两套 R 臂检查点测试时，两种方法各跑了中英文两个示例，共 8 组。导入后 8 组均复现写入后的回答，其中 1 组事实回答正确。要重现这一组，请选择 **Bucket-Delta**，重置当前记忆，切到 **English**，选择 **Q&A · R**、**Off · Read only** 和温度 0，点击 **Try · Object color** 后发送。实测同一问题 `What color is Mira's suitcase?` 在空记忆下回答 `blue`，写入和导入后均回答 `green`。这是小样例对照，不能据此估算整体准确率。
 
 | 策略 | 一轮正常完成后的行为 |
 | --- | --- |
@@ -82,9 +88,10 @@ hf upload YOUR_ACCOUNT/qwen8b-r-demo ../qwen8b-r-demo . --repo-type model
 ## 6. 本地检查
 
 ```bash
+python -m pip install -r requirements-space.txt
 python -m pip install -e '.[test,eval]'
 python -m pytest -q tests/qwen8b_space
-python -m pytest -q tests/qwen8b_eval tests/bucket_delta tests/test_mean_slot*.py
+python -m pytest -q tests/qwen8b_eval tests/bucket_delta tests/test_common_reference.py tests/test_scoring_policy.py tests/test_mean_slot*.py
 python tools/audit_tree.py
 ```
 

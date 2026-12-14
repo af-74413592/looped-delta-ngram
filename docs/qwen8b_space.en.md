@@ -1,0 +1,101 @@
+# Qwen3-8B sparse memory demo
+
+[中文](qwen8b_space.md) · **English** · [Project overview](../README.md)
+
+The interface opens in Chinese. Select **English** to switch to English or **中文** to switch back. The labels, status messages and new examples follow the selected language. Existing messages, saved facts, drafts and prefilled questions keep their original text. Switching languages leaves the model’s prompt templates and generation settings unchanged.
+
+The [Gradio app](../app.py) uses PyTorch and the native Hugging Face KV cache. Mean-Slot and Bucket-Delta share a frozen Qwen3-8B backbone and tokenizer. Each method has its own R-arm reader, writer and session memory. The app runs without vLLM. Training and offline evaluation keep their existing entry points.
+
+## 1. Export the adapters
+
+Run these Bash commands from the project root on a machine with access to the original training artifacts. Python 3.12 and a BF16-capable PyTorch build are recommended.
+
+```bash
+python -m pip install -r requirements-space.txt
+python -m pip install -e .
+export-demo-bundle --method both --out ../qwen8b-r-demo \
+  --mean-run-dir /data/mean/R_seed17 \
+  --mean-checkpoint /data/mean/R_seed17/final.pt \
+  --bucket-prepared /data/bucket/prepared_formal_R.json \
+  --bucket-checkpoint /data/bucket/R/final.pt
+```
+
+Replace the paths with your R-arm artifacts. To export one method, use `--method mean_slot` or `--method bucket_delta` and omit the other method’s inputs. Choose a new or empty output directory.
+
+- **Mean-Slot** needs the run’s `config.json`, its matching checkpoint and the files referenced by the config. These include the frequency table, pool calibration and matching `.receipt.json`, cap calibration and identity files.
+- **Bucket-Delta** needs the original preparation manifest, its matching checkpoint, frequency table, pool and cap calibrations, and any calibration receipts declared in the manifest.
+- Check that all referenced assets are accessible. Relative paths resolve from the directory containing the config or preparation manifest. Use trusted training artifacts. The exporter loads tensors with `weights_only=True` and rejects incompatible archives. Exporting does not load the 8B backbone.
+
+The output contains `bundle_manifest.json`, one `.safetensors` file per selected method and a `frequencies/` directory. The manifest records the original checkpoint digests, relative paths, SHA-256 checksums, dimensions and calibration values. The weights include the pool baseline. Keep the frequency manifests and arrays together when moving the bundle. Shared tables are stored once. The bundle excludes the backbone, training samples, optimizer state and user memory.
+
+## 2. Run locally
+
+```bash
+python app.py --model Qwen/Qwen3-8B --bundle ../qwen8b-r-demo --method both
+```
+
+Open [the local demo](http://127.0.0.1:7860). For `--model`, you can also give a local directory with the unquantized Qwen3-8B safetensors and tokenizer. For `--bundle`, you can supply a trusted Hugging Face model repository ID. Set `HF_HUB_OFFLINE=1` when both are local. For a single-method bundle, set `--method` to the exported method. Use `--device cuda:0`, `--host` and `--port` to override the defaults.
+
+For a 24 GB L4, A10G or RTX 4090, start one app process and keep the default generation limit of 256 tokens for the first test. The app loads the BF16 backbone once and serializes the two adapters with a shared lock. GPU memory use varies with the CUDA version, context length, active memory and other processes. If memory is tight, shorten the input and output or load a single method. Measure throughput with the actual 8B model.
+
+## 3. Deploy to Hugging Face Spaces
+
+1. Upload the **contents** of the exported directory to the root of a separate model repository. Preserve all subdirectories. Before using the [Hugging Face CLI](https://huggingface.co/docs/huggingface_hub/en/guides/cli) commands below, check the destination, access settings and which assets you can publish.
+2. Create a Space using the Gradio SDK. Copy `README.md`, `app.py`, `src/`, `requirements.txt` and `requirements-space.txt` from this branch to the Space repository root. Include `docs/` to keep the guide links working. The README’s [Space metadata](https://huggingface.co/docs/hub/spaces-config-reference) sets the entry point and Python version. The [dependency files](https://huggingface.co/docs/hub/spaces-dependencies) install `gradio>=6.9,<7` and the inference dependencies.
+3. Select L4 or A10G hardware and set the variables below in the Space settings. For private repositories, put a read-only `HF_TOKEN` with access to the model and bundle in **Secrets**. At startup, the app checks the manifest, frequency tables, tokenizer, adapter weights and model geometry. The training filesystem can remain offline.
+
+```bash
+hf auth login
+hf upload YOUR_ACCOUNT/qwen8b-r-demo ../qwen8b-r-demo . --repo-type model
+```
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `QWEN8B_BUNDLE` | Required | Model repository ID such as `YOUR_ACCOUNT/qwen8b-r-demo` |
+| `QWEN8B_MODEL` | `Qwen/Qwen3-8B` | Backbone and tokenizer matching the training run |
+| `QWEN8B_METHOD` | `both` | Also accepts `mean_slot` or `bucket_delta` |
+| `QWEN8B_DEVICE` | `cuda` | Inference device. CPU is useful for small tests. |
+| `QWEN8B_MAX_ROWS` | `50000` | Active rows per memory, also limited by the physical bucket count. Local flag `--max-rows`. |
+| `QWEN8B_MAX_FILE_MB` | `128` | Memory file limit in MiB, also checked when writing. Local flag `--max-file-mb`. |
+| `QWEN8B_ZERO_GPU` | `0` | Set to `1` after selecting ZeroGPU hardware. |
+
+For [ZeroGPU](https://huggingface.co/docs/hub/spaces-zerogpu), the app imports the platform’s `spaces` package before PyTorch, places the weights on CUDA at startup and wraps writing and streaming generation with `spaces.GPU(duration=120)`. CPU session and file operations run without a GPU allocation. Try a short request first to check allocation and time limits. Keep the flag off on a dedicated GPU.
+
+## 4. Test writing, retrieval and recovery
+
+1. Select **English**, choose **Q&A · R** and click **Try · Location**. The app clears the chat, appends a fact to memory and fills in the question. Click **Send** and inspect **Prompt hits**, **Output hits** and the highlighted fragments.
+2. Choose **Off · Read only**, click **Clear chat · Keep memory** and ask the same question again. **Q&A · R** sends only the current question and the fixed R prompt. **Free chat** includes the selected method’s chat history using the multi-turn template with `enable_thinking=False`.
+3. Click **Export memory**. If the browser blocks the automatic download, click **Download memory file**. Confirm that the file was saved, click **Reset memory and chat** and ask the same question with empty memory. Use **Import memory** to restore the file, then repeat the question. A successful import replaces the current method’s memory and starts a fresh chat. A corrupt or incompatible file leaves the session intact.
+4. Open **Add notes or documents**, enter your text and click **Save to memory**. You can also run **Try · Object color**. Each method keeps its own conversation and memory when you switch methods. Both examples append facts to existing memory. Reset first for an independent comparison.
+
+A hit means the app found a matching n-gram at a token position. The panel shows up to 12 highlighted fragments. A hit alone cannot establish that the answer is correct or that the model used the matched evidence. The change in active rows is the net count after collision handling and budget enforcement. It can be negative.
+
+On one RTX 4090, we ran both examples in both languages with both step-48,322 R-arm checkpoints. Restoring memory reproduced the saved-state answer in all eight cases. One answer was factually correct. To repeat that case, select **Bucket-Delta**, reset memory, switch to **English**, select **Q&A · R** and **Off · Read only**, set temperature to 0, then click **Try · Object color** and **Send**. For `What color is Mira's suitcase?`, the model answered `blue` with empty memory and `green` after writing and after restoring the file. This small comparison cannot establish overall accuracy.
+
+| Write policy | What happens after a completed turn |
+| --- | --- |
+| **Off · Read only** (`off`) | Only explicit document submissions and examples write to memory. |
+| **User messages only** (`user_only`) | The default saves only the current user message. |
+| **Both sides** (`user_and_assistant`) | The app writes the user message and full reply as separate sequences of blocks, including Recall and Answer text. Model errors can enter memory. |
+
+Each native writer accepts up to 128 tokens per block. One submission can contain up to 32 blocks. Decoding reads memory token by token. Writes happen in blocks after generation ends. Cancelling or interrupting a turn discards partial results. Reaching the generation limit counts as completion.
+
+Set temperature to 0 for greedy decoding. A positive temperature enables sampling with top-p. The service keeps the latest 32 turns. The template, input and reserved output must fit within 4,096 tokens or the model’s own limit, whichever is smaller. Split long documents or clear the chat if you reach the limit.
+
+## 5. Manage sessions and memory files
+
+- Each browser session has isolated `gr.State` data. The app moves active memory to the inference device on demand and keeps only CPU state between operations. Gradio serializes requests, and a process-wide lock protects the shared backbone. The app holds up to 16 sessions with a 1,800-second state lifetime. Export memory before refreshing the page. After a restart or session eviction, import your saved file to recover it.
+- The demo’s `.mem.pt` files contain a format version, method, R arm, original checkpoint SHA-256, row count, write-block count and payload checksum. The importer reads length-limited JSON lines and fixed-shape CPU tensor bytes. It checks size, addresses, counts, finite values, types and SHA-256 before rebuilding a local archive for the native `weights_only=True` loader. Training and evaluation `.pt` files are incompatible with this upload format. Checksums detect corruption but cannot authenticate the author.
+- Memory files exclude chat history and backbone weights. Keys and tensors can still reveal input data. The demo provides no encryption or user authentication. Keep sensitive information out of public instances. Gradio checks the temporary upload and download cache every 10 minutes and removes files older than one hour. For public deployments, restrict access and request rates, and reduce session or file limits to fit host RAM.
+
+## 6. Run local checks
+
+```bash
+python -m pip install -r requirements-space.txt
+python -m pip install -e '.[test,eval]'
+python -m pytest -q tests/qwen8b_space
+python -m pytest -q tests/qwen8b_eval tests/bucket_delta tests/test_common_reference.py tests/test_scoring_policy.py tests/test_mean_slot*.py
+python tools/audit_tree.py
+```
+
+The Space tests run offline on CPU with a small, randomly initialized Qwen3 and both native writers. Gradio callback tests require `requirements-space.txt`. See the [8B evaluation guide](qwen8b_evaluation.md) for external fixtures used by the existing regression tests. The small model checks implementation consistency. Before a live demo, measure GPU memory use and first-turn latency and check answer quality with the real model and bundle.

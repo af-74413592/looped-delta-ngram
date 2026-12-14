@@ -31,6 +31,7 @@
 .mast, .identity, .model-tag, .orders, .stat-head, .hit-row, .stats, .segments {
   display:flex; align-items:center; justify-content:space-between;
 }
+#topbar { align-items:center; }
 .mast { margin:8px 0 12px; color:var(--ink); }
 .identity { gap:12px; }
 .identity h1 { margin:0; font-size:21px; font-weight:700; letter-spacing:.04em; color:var(--ink); }
@@ -78,6 +79,8 @@
   #workspace { gap:14px; }
   #controls,#dialogue { min-width:100% !important; }
   #dialogue { padding:12px; }
+  #topbar { gap:8px; }
+  .mast { flex-wrap:wrap; gap:10px; margin:4px 0; }
   .model-tag { border:0; padding:0; font-size:11px; }
   .identity h1 { font-size:17px; }
   .identity svg { width:34px; }
