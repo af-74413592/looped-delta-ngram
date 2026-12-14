@@ -39,13 +39,15 @@
 .model-tag { border:1px solid var(--edge); border-radius:24px; padding:7px 13px; gap:8px; }
 #workspace { gap:22px; }
 #controls, #dialogue { gap:12px; }
-#dialogue, #settings, .readout {
+#write-stage, #query-stage, #settings, .readout {
   background:var(--pane); border:1px solid var(--edge); border-radius:18px;
 }
-#dialogue { padding:18px; }
+#write-stage, #query-stage { padding:16px 18px; gap:10px; }
 #settings { overflow:hidden; }
 #settings > * { background:transparent; }
-.chat-title { color:var(--ink); font-size:18px; line-height:36px; font-weight:650; }
+.stage-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.stage-tag { font-size:12px; color:var(--mute); }
+.chat-title { color:var(--ink); font-size:17px; line-height:32px; font-weight:650; }
 .memory-banner {
   background:var(--soft); border:1px solid var(--edge); border-left:3px solid var(--green);
   border-radius:12px; padding:10px 14px; font-size:13px; color:var(--ink);
@@ -58,13 +60,14 @@
 }
 .memory-banner-hint { margin-top:6px; font-size:12px; color:var(--mute); }
 #thread { box-shadow:none; border-radius:14px; background:var(--body-background-fill); }
-#compose textarea { padding:12px 14px; font-size:15px; }
+#write-compose textarea, #compose textarea {
+  padding:11px 14px; font-size:15px; border:1px solid var(--edge); border-radius:12px;
+}
+#write-compose textarea:focus, #compose textarea:focus { border-color:var(--green); }
 #examples button { border:1px solid var(--edge); color:var(--green); background:var(--soft); }
 #examples button:hover { border-color:var(--green); }
 #reset { background:transparent; color:var(--mute); }
 #memory-download:disabled { display:none; }
-#compose textarea { border:1px solid var(--edge); border-radius:12px; }
-#compose textarea:focus { border-color:var(--green); }
 .readout { padding:16px 18px; color:var(--mute); font-size:13px; }
 .stat-head { color:var(--ink); font-weight:650; font-size:15px; }
 .stat-head small { color:var(--green); font-size:12px; font-weight:600; }
@@ -89,7 +92,8 @@
 @media(max-width:740px) {
   #workspace { gap:14px; }
   #controls,#dialogue { min-width:100% !important; }
-  #dialogue { padding:12px; }
+  #write-stage,#query-stage { padding:12px; }
+  .stage-head { flex-wrap:wrap; gap:4px; }
   #topbar { gap:8px; }
   .mast { flex-wrap:wrap; gap:10px; margin:4px 0; }
   .model-tag { border:0; padding:0; font-size:11px; }

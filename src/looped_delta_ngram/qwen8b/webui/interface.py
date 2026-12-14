@@ -107,7 +107,7 @@ def memory_banner(session, lang=DEFAULT_LANGUAGE):
     lead = tr("已写入记忆（未放入对话上下文）", "Stored in memory (not in chat context)")
     hint = (
         f'<div class="memory-banner-hint">'
-        f'{tr("下方已预填对应问题，点「发送」测试纯记忆回答。", "The matching question is prefilled below. Click Send to test memory-only recall.")}'
+        f'{tr("下方「2 · 提问读取」已预填对应问题，点「提问」测试纯记忆回答。", "The matching question is prefilled in Step 2 below. Click Ask to test memory-only recall.")}'
         f'</div>'
         if session.example else ""
     )
@@ -155,19 +155,24 @@ def _ui_text(session, lang):
         wipe=tr("重置记忆及对话", "Reset memory and chat"),
         privacy=tr("记忆包只保存当前方法的记忆。导入会替换该记忆并清空对话。",
                    "Files contain memory for the selected method. Import replaces that memory and clears the chat."),
-        chat_title=f'<div class="chat-title">{tr("对话", "Chat")}</div>',
-        clear_chat=tr("清空对话 · 保留记忆", "Clear chat · Keep memory"),
-        banner=memory_banner(session, lang=lang),
-        chat=dict(placeholder=tr("点下方示例写入一条事实到记忆，或直接发送消息。",
-                                 "Click an example below to write a fact into memory, or send a message.")),
-        message=dict(placeholder=tr("输入问题或消息…", "Ask a question or send a message…")),
-        send=tr("发送", "Send"),
+        write_title=(
+            f'<div class="stage-head">'
+            f'<div class="chat-title">{tr("1 · 写入记忆", "1 · Write to memory")}</div>'
+            f'<span class="stage-tag">{tr("源块写入 · 不进入对话上下文", "Source write · Not added to chat")}</span>'
+            f'</div>'
+        ),
+        doc=dict(placeholder=tr("输入要记住的事实或资料（每次最多 32 块 × 128 token），不触发回答…",
+                                "Enter facts, notes or documents to store (up to 32 blocks × 128 tokens); no reply is generated…")),
+        add=tr("写入记忆", "Write to memory"),
         location=tr("试写 1 · Mary → bathroom", "Try 1 · Mary → bathroom"),
         update=tr("试写 2 · 覆写 → kitchen", "Try 2 · Update → kitchen"),
-        notes=dict(label=tr("投喂长文本或笔记", "Add notes or documents")),
-        doc=dict(placeholder=tr("粘贴要记住的资料。每次最多 32 块，每块 128 个 token。",
-                                "Paste up to 32 blocks of 128 tokens each.")),
-        add=tr("写入当前记忆", "Save to memory"),
+        banner=memory_banner(session, lang=lang),
+        chat_title=f'<div class="chat-title">{tr("2 · 提问读取", "2 · Query memory")}</div>',
+        clear_chat=tr("清空对话 · 保留记忆", "Clear chat · Keep memory"),
+        chat=dict(placeholder=tr("在上方写入事实（或点快捷示例）后，在这里发送问题测试纯记忆召回。",
+                                 "Write a fact above (or click a quick example), then ask a question here to test memory recall.")),
+        message=dict(placeholder=tr("输入要查询的问题或消息…", "Ask a question about stored memory…")),
+        send=tr("提问", "Ask"),
         settings=dict(label=tr("生成参数", "Generation settings")),
         temp=dict(label=tr("温度 · 0 为贪心", "Temperature · 0 for greedy")),
         maximum=dict(label=tr("最大生成 token 数", "Max new tokens")),
@@ -296,37 +301,41 @@ def build_demo(service: MemoryService, *, zero_gpu=False):
                     wipe = gr.Button(ui["wipe"], size="sm", elem_id="reset")
                 privacy = gr.Markdown(ui["privacy"], elem_classes="micro")
             with gr.Column(scale=2, min_width=320, elem_id="dialogue"):
-                with gr.Row(equal_height=True):
-                    chat_title = gr.HTML(ui["chat_title"])
-                    clear_chat = gr.Button(ui["clear_chat"], size="sm", scale=0, min_width=168)
-                banner = gr.HTML(elem_id="memory-banner", **ui["banner"])
-                chat = gr.Chatbot(show_label=False, height=335, layout="bubble", buttons=["copy"],
-                                  allow_file_downloads=False, render_markdown=False, allow_tags=False,
-                                  elem_id="thread", **ui["chat"])
-                with gr.Row(equal_height=True, elem_id="compose"):
-                    message = gr.Textbox(lines=1, max_lines=5, container=False, max_length=MAX_MESSAGE,
-                                         scale=5, min_width=185, **ui["message"])
-                    send = gr.Button(ui["send"], variant="primary", min_width=78, scale=1)
-                with gr.Row(elem_id="examples"):
-                    examples = {key: gr.Button(ui[key], size="sm", min_width=110) for key in EXAMPLES}
-                with gr.Accordion(open=False, **ui["notes"]) as notes:
-                    doc = gr.Textbox(show_label=False, lines=5, max_lines=12, max_length=MAX_DOCUMENT, **ui["doc"])
-                    add = gr.Button(ui["add"], variant="primary")
-                with gr.Accordion(open=False, **ui["settings"]) as settings:
-                    with gr.Row():
-                        temp = gr.Slider(0, 2, 0, step=.05, **ui["temp"])
-                        p = gr.Slider(.05, 1, .9, step=.05, label="Top-p")
-                        maximum = gr.Slider(1, MAX_NEW_TOKENS, 256, step=1, **ui["maximum"])
-                hint = gr.Markdown(ui["hint"], elem_classes="micro")
-                with gr.Accordion(open=False, **ui["help_box"]) as help_box:
-                    guide = gr.Markdown(ui["guide"])
+                with gr.Column(elem_id="write-stage"):
+                    write_title = gr.HTML(ui["write_title"])
+                    with gr.Row(equal_height=True, elem_id="write-compose"):
+                        doc = gr.Textbox(show_label=False, lines=2, max_lines=6, container=False,
+                                         max_length=MAX_DOCUMENT, scale=5, min_width=185, **ui["doc"])
+                        add = gr.Button(ui["add"], variant="primary", scale=1, min_width=118)
+                    with gr.Row(elem_id="examples"):
+                        examples = {key: gr.Button(ui[key], size="sm", min_width=110) for key in EXAMPLES}
+                    banner = gr.HTML(elem_id="memory-banner", **ui["banner"])
+                with gr.Column(elem_id="query-stage"):
+                    with gr.Row(equal_height=True):
+                        chat_title = gr.HTML(ui["chat_title"])
+                        clear_chat = gr.Button(ui["clear_chat"], size="sm", scale=0, min_width=168)
+                    chat = gr.Chatbot(show_label=False, height=300, layout="bubble", buttons=["copy"],
+                                      allow_file_downloads=False, render_markdown=False, allow_tags=False,
+                                      elem_id="thread", **ui["chat"])
+                    with gr.Row(equal_height=True, elem_id="compose"):
+                        message = gr.Textbox(lines=1, max_lines=5, container=False, max_length=MAX_MESSAGE,
+                                             scale=5, min_width=185, **ui["message"])
+                        send = gr.Button(ui["send"], variant="primary", min_width=78, scale=1)
+                    with gr.Accordion(open=False, **ui["settings"]) as settings:
+                        with gr.Row():
+                            temp = gr.Slider(0, 2, 0, step=.05, **ui["temp"])
+                            p = gr.Slider(.05, 1, .9, step=.05, label="Top-p")
+                            maximum = gr.Slider(1, MAX_NEW_TOKENS, 256, step=1, **ui["maximum"])
+                    hint = gr.Markdown(ui["hint"], elem_classes="micro")
+                    with gr.Accordion(open=False, **ui["help_box"]) as help_box:
+                        guide = gr.Markdown(ui["guide"])
 
         common = [sessions, method]
         controls = dict(heading=heading, stats=stats, method=method, mode=mode, policy=policy, export=export,
-                        upload=upload, download=download, wipe=wipe, privacy=privacy, chat_title=chat_title,
-                        clear_chat=clear_chat, banner=banner, chat=chat, message=message, send=send, **examples,
-                        notes=notes, doc=doc, add=add, settings=settings, temp=temp, maximum=maximum, hint=hint,
-                        help_box=help_box, guide=guide)
+                        upload=upload, download=download, wipe=wipe, privacy=privacy, write_title=write_title,
+                        doc=doc, add=add, **examples, banner=banner, chat_title=chat_title,
+                        clear_chat=clear_chat, chat=chat, message=message, send=send, settings=settings,
+                        temp=temp, maximum=maximum, hint=hint, help_box=help_box, guide=guide)
         locale = [*common, lang]
         lang.input(translate, locale, [controls[key] for key in ui], **{**shared, "show_progress": "hidden"})
         outputs = [sessions, chat, stats, banner, message, download]
