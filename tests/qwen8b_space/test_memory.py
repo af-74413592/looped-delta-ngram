@@ -56,6 +56,42 @@ def test_invalid_upload(chain, package):
         memory.load_memory(chain, path)
 
 
+@pytest.mark.parametrize("piece", ["\x01" * 512, "中" * 342], ids=["escaped-line", "utf8-piece"])
+def test_capacity_rejects_unexportable_keys(chain, tmp_path, monkeypatch, piece):
+    # Three individually valid control-character pieces grow past 8192 bytes
+    # when JSON-escaped. The CJK piece alone exceeds the 1024-byte key limit.
+    mem = chain.runner.memory
+    normalizer = mem.normalizer if chain.method == "mean_slot" else mem.addressing.normalizer
+    monkeypatch.setitem(normalizer._pieces, ord("x"), piece)
+    state = chain.write(chain.empty(), "xxx")
+    with pytest.raises(ValueError):
+        memory.save_memory(chain, state, tmp_path / "invalid.mem.pt", write_blocks=1)
+    with pytest.raises(ValueError):
+        memory.check_capacity(chain, state, 1, max_rows=50000, max_file_mb=128)
+
+
+def test_line_limit_matches_import_and_export(chain, package, monkeypatch):
+    path, state = package
+    blob = path.read_bytes()
+    n = json.loads(blob.split(b"\n", 2)[1])["row_count"]
+    # Header, metadata and row lengths include their newline.
+    longest = max(len(x) + 1 for x in blob.split(b"\n", n + 3)[1:-1])
+    limits = dict(max_rows=50000, max_file_mb=len(blob) / 1024**2)
+    monkeypatch.setattr(memory, "_LINE_LIMIT", longest)
+    memory.check_capacity(chain, state, 1, **limits)
+    memory.save_memory(chain, state, path, write_blocks=1, **limits)
+    restored, _ = memory.load_memory(chain, path, **limits)
+    assert chain.save(restored) == chain.save(state)
+    monkeypatch.setattr(memory, "_LINE_LIMIT", longest - 1)
+    with pytest.raises(ValueError):
+        memory.check_capacity(chain, state, 1, **limits)
+    with pytest.raises(ValueError):
+        memory.save_memory(chain, state, path, write_blocks=1, **limits)
+    with pytest.raises(ValueError):
+        memory.load_memory(chain, path, **limits)
+    assert path.read_bytes() == blob
+
+
 def _encode(obj):
     return (json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n").encode()
 

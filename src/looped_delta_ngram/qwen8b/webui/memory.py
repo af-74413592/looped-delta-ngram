@@ -29,8 +29,10 @@ def _check(ok, message="记忆包格式错误或内容损坏。"):
 
 
 def _line(value):
-    return (json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True,
-                       separators=(",", ":")) + "\n").encode("utf-8")
+    raw = (json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True,
+                      separators=(",", ":")) + "\n").encode("utf-8")
+    _check(len(raw) <= _LINE_LIMIT, "记忆文件为空或超过大小限制。")
+    return raw
 
 
 def _read_line(stream, digest=None):
@@ -126,6 +128,10 @@ def _validate_tensors(p, specs, blocks):
             _check(((t >= 0) & (t <= blocks * 128)).all().item())
 
 
+def _valid_pieces(key):
+    return all(isinstance(x, str) and len(x.encode("utf-8")) <= 1024 for x in key)
+
+
 def _validate_row(chain, blocks, values, seen):
     mem = chain.runner.memory
     mean = chain.method == "mean_slot"
@@ -135,8 +141,7 @@ def _validate_row(chain, blocks, values, seen):
     _check(type(row) is list and len(row) == 2 and _int(row[0], len(orders)-1)
            and _int(row[1], mem.config.buckets-1) and tuple(row) not in seen, "记忆行索引无效或重复。")
     seen.add(tuple(row))
-    _check(type(key) is list and len(key) == orders[row[0]]
-           and all(isinstance(x, str) and len(x.encode("utf-8")) <= 1024 for x in key)
+    _check(type(key) is list and len(key) == orders[row[0]] and _valid_pieces(key)
            and addressing.hash_key(tuple(key)) == row[1], "记忆地址与键不匹配。")
     _check(_int(count, blocks, 1) and _number(cap) and cap > 0)
     if mean:
@@ -158,16 +163,14 @@ def _check_size(size, max_file_mb):
 def check_capacity(chain, state, write_blocks, *, max_rows, max_file_mb):
     """Keep an accepted write exportable, including its UTF-8 row metadata.
 
-    The common case needs only the row count. Near the byte limit count
-    encoded metadata without hashing, transferring or saving any tensors.
+    Escaped keys may exceed the per-line limit even when the entire file
+    fits. Count encoded metadata without moving or hashing any tensors.
     """
     mean = chain.method == "mean_slot"
     rows = state.delta if mean else state.rows
     header = _header(chain, len(rows), write_blocks, max_rows)
     size = len(_MAGIC) + _bytes(_schema(chain, len(rows))[1])
     maximum = max_file_mb * 1024**2
-    if size + (2 + len(rows)) * _LINE_LIMIT <= maximum:
-        return
     if mean:
         meta = dict(schema=MEAN_SLOT_SCHEMA, owner=state.owner, commits=state.commits, events=state.events,
                     collision_replacements=state.collision_replacements,
@@ -179,8 +182,12 @@ def check_capacity(chain, state, write_blocks, *, max_rows, max_file_mb):
         meta = dict(schema=BUCKET_DELTA_SCHEMA, counters=counters)
         entries = ((r, v.key, v.blocks, v.cap, v.frequency) for r, v in rows.items())
     size += len(_line({**header, "payload_sha256": "0" * 64})) + len(_line(meta))
-    _check(size <= maximum and size + sum(len(_line(entry)) for entry in entries) <= maximum,
-           "本次写入将超出记忆包容量，原有记忆未变。请先导出再重置。")
+    capacity_error = "本次写入将超出记忆包容量，原有记忆未变。请先导出再重置。"
+    _check(size <= maximum, capacity_error)
+    for entry in entries:
+        _check(_valid_pieces(entry[1]), "记忆地址与键不匹配。")
+        size += len(_line(entry))
+        _check(size <= maximum, capacity_error)
 
 
 def save_memory(chain, state, path, *, write_blocks, max_file_mb=128, max_rows=50000):
@@ -214,9 +221,7 @@ def save_memory(chain, state, path, *, write_blocks, max_file_mb=128, max_rows=5
             seen = set()
             for row in zip(*(p[k] for k in fields)):
                 _validate_row(chain, write_blocks, row, seen)
-                line = _line(row)
-                _check(len(line) <= _LINE_LIMIT)
-                append(line)
+                append(_line(row))
             for name in specs:
                 append(memoryview(p[name].contiguous().view(torch.uint8).reshape(-1).numpy()))
             stream.seek(len(_MAGIC))

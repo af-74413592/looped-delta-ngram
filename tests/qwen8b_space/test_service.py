@@ -6,7 +6,7 @@ from threading import Barrier
 import pytest
 import torch
 
-from looped_delta_ngram.qwen8b.webui import stream
+from looped_delta_ngram.qwen8b.webui import service as service_module, stream
 from looped_delta_ngram.qwen8b.webui.service import MemoryService
 
 
@@ -72,6 +72,25 @@ def test_multiblock_roundtrip_and_failure(chain, service, tmp_path):
     assert chain.save(left.memory) == chain.save(right.memory)
     with pytest.raises(ValueError):
         service.feed(left, "a" * 4097)
+
+
+@pytest.mark.parametrize("oversized_chunk", [False, True])
+def test_auto_write_checks_both_sources_before_first_write(chain, service, monkeypatch, oversized_chunk):
+    original = service.feed(service.new(chain.method), "Previously saved.")
+    before = chain.save(original.memory)
+    user, answer = "Hello", "K"
+    monkeypatch.setattr(stream, "_sample", lambda *_: ord(answer))
+    if oversized_chunk:
+        chunks = chain.source_chunks
+        monkeypatch.setattr(chain, "source_chunks", lambda text: [[1] * 129] if text == answer else chunks(text))
+    else:
+        # The two valid one-block sources together exceed this test's turn limit.
+        monkeypatch.setattr(service_module, "MAX_BLOCKS", 1)
+    monkeypatch.setattr(chain, "write", lambda *_: pytest.fail("writer called before full validation"))
+    event, kept = next(service.turn(original, user, policy="user_and_assistant", max_new_tokens=1))
+    assert event.text == answer and kept.history[-1]["content"] == answer
+    assert "本轮未写入" in kept.notice and kept.blocks == original.blocks
+    assert chain.save(kept.memory) == before
 
 
 def test_cancel_does_not_commit_or_hold_lock(chain, service, monkeypatch):

@@ -1,6 +1,10 @@
 """Gradio event wiring on CPU, without a network listener or model downloads."""
 from dataclasses import replace
+import importlib
+import inspect
+from multiprocessing.reduction import ForkingPickler
 from pathlib import Path
+import pickle
 import sys
 from types import SimpleNamespace
 
@@ -28,10 +32,13 @@ def test_controls_and_safe_display(chain, monkeypatch, tmp_path):
     a, _, _, _ = handlers["feed"]({}, chain.method, "A red book.")
     b, _, _, _, _ = handlers["switch"]({}, chain.method)
     assert a[chain.method].blocks == 1 and b[chain.method].blocks == 0
-    result = list(handlers["reply"](a, chain.method, "Where?", "user_only", "qa_r", 0, .9, 3))
+    result = list(handlers["reply"](a, chain.method, "Where?", "user_only", "qa_r", 0, .9, 3.0))
     sessions, messages, stats, prompt, _ = result[-1]
     assert len(messages) == 2 and "累计写入块" in stats and prompt == ""
     assert sessions[chain.method].blocks == 2 and a[chain.method].blocks == 1
+    for invalid in (True, "3", 3.5, float("nan"), float("inf"), 0.0, 1025.0):
+        with pytest.raises(gr.Error, match="whole number.*1024"):
+            list(handlers["reply"](a, chain.method, "Where?", "off", "qa_r", 0, .9, invalid, "en"))
     cleared, chat, *_ = handlers["clear"](sessions, chain.method)
     assert not chat and cleared[chain.method].blocks == 2
     saved = Path(handlers["save"](cleared, chain.method)["value"])
@@ -51,16 +58,95 @@ def test_controls_and_safe_display(chain, monkeypatch, tmp_path):
     assert tag not in html and html.count("&lt;img") == 2
 
 
-def test_optional_gpu_decorators(chain, monkeypatch):
+@pytest.fixture
+def worker(monkeypatch):
     registered = []
 
     def gpu(duration):
         def wrapped(fn):
-            registered.append((fn.__name__, duration))
+            registered.append((fn, duration))
             return fn
         return wrapped
 
     monkeypatch.setitem(sys.modules, "spaces", SimpleNamespace(GPU=gpu))
     monkeypatch.setenv("GRADIO_ANALYTICS_ENABLED", "False")
-    build_demo(MemoryService({chain.method: chain}), zero_gpu=True)
-    assert registered == [("write", 120), ("decode", 120)]
+    parent = importlib.import_module("looped_delta_ngram.qwen8b.webui")
+    name = parent.__name__ + ".zero_gpu"
+    monkeypatch.delattr(parent, "zero_gpu", raising=False)
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    module = importlib.import_module(name)
+    try:
+        assert registered == [(module.write, 120), (module.decode, 120)]
+        assert inspect.isgeneratorfunction(module.decode)
+        for fn, _ in registered:
+            assert fn.__closure__ is None and pickle.loads(pickle.dumps(fn)) is fn
+        yield module
+    finally:
+        sys.modules.pop(name, None)
+        del parent.zero_gpu
+
+
+def test_worker_transport_and_streaming(chain, worker, monkeypatch, tmp_path):
+    def transfer(value):
+        return pickle.loads(ForkingPickler.dumps(value))
+
+    write, decode = worker.write, worker.decode
+
+    def send(*args):
+        return transfer(write(*transfer(args)))
+
+    def stream(*args):
+        result = decode(*transfer(args))
+        try:
+            for event, packet in result:
+                assert (packet is not None) == event.finished
+                yield transfer((event, packet))
+        finally:
+            result.close()
+
+    monkeypatch.setattr(worker, "write", send)
+    monkeypatch.setattr(worker, "decode", stream)
+    service = MemoryService({chain.method: chain})
+    demo = build_demo(service, zero_gpu=True)
+    handlers = {f.fn.__name__: f.fn for f in demo.fns.values() if f.fn is not None}
+    m = chain.method
+    a, *_ = handlers["feed"]({}, m, "The bird is red.")
+    expected = service.feed(service.new(m), "The bird is red.")
+    assert chain.save(a[m].memory) == chain.save(expected.memory)
+    path = service.export(a[m], tmp_path / "import.mem.pt")
+    restored = service.restore(m, path)
+    packet = worker._pack(restored)
+    assert all(array.flags.c_contiguous for array in packet[2].values())
+    assert chain.save(worker._unpack(transfer(packet)).memory) == chain.save(restored.memory)
+    args = ({m: restored}, m, "Which bird?", "user_only", "qa_r", 0, .9, 3.0)
+    cancelled = handlers["reply"](*args)
+    next(cancelled)
+    cancelled.close()
+    updated, chat, *_ = list(handlers["reply"](*args))[-1]
+    event, direct = list(service.turn(expected, "Which bird?", max_new_tokens=3))[-1]
+    assert chat[-1]["content"] == event.text
+    assert chain.save(updated[m].memory) == chain.save(direct.memory)
+    assert updated[m].blocks == 2 and restored.blocks == 1
+    assert not handlers["switch"]({}, m)[0][m].rows
+
+
+def test_worker_errors_preserve_localization(chain, worker, monkeypatch):
+    import torch
+    demo = build_demo(MemoryService({chain.method: chain}), zero_gpu=True)
+    handlers = {f.fn.__name__: f.fn for f in demo.fns.values() if f.fn is not None}
+    error = RuntimeError("remote traceback")
+
+    def fail(*args):
+        raise error
+
+    monkeypatch.setattr(worker, "write", fail)
+    monkeypatch.setattr(worker, "decode", fail)
+    error.exception = ValueError("当前服务未加载此方法。")
+    with pytest.raises(gr.Error, match="not loaded"):
+        handlers["feed"]({}, chain.method, "x", "en")
+    error.exception = torch.cuda.OutOfMemoryError("private diagnostics")
+    with pytest.raises(gr.Error, match="显存不足"):
+        list(handlers["reply"]({}, chain.method, "x", "off", "qa_r", 0, .9, 3))
+    del error.exception
+    with pytest.raises(RuntimeError, match="remote traceback"):
+        handlers["feed"]({}, chain.method, "x", "en")

@@ -37,12 +37,32 @@ def methods_for(method):
     return (method,)
 
 
-def _root(bundle, methods):
-    local = Path(bundle).expanduser()
+def _local_or_repo(source, kind):
+    """Resolve an existing directory, or accept a valid Hub ID string."""
+    if isinstance(source, str) and not source.strip():
+        raise ValueError(f"Expected a local {kind} directory or Hub repo ID")
+    try:
+        local = Path(source).expanduser()
+    except RuntimeError as exc:
+        raise ValueError(f"Cannot expand local {kind} directory: {source}") from exc
     if local.is_dir():
         return local.resolve()
-    if local.is_absolute() or local.exists():
-        raise ValueError(f"Expected a local bundle directory: {local}")
+    # Path-like arguments always indicate local intent. Check the original
+    # string because Path normalizes away leading ./ and trailing separators.
+    if not isinstance(source, str) or local.exists() or local.is_symlink():
+        raise ValueError(f"Expected a local {kind} directory: {source}")
+    from huggingface_hub.utils import HFValidationError, validate_repo_id
+    try:
+        validate_repo_id(source)
+    except HFValidationError as exc:
+        raise ValueError(f"Expected a local {kind} directory or Hub repo ID: {source}") from exc
+    return source
+
+
+def _root(bundle, methods):
+    bundle = _local_or_repo(bundle, "bundle")
+    if isinstance(bundle, Path):
+        return bundle
     from huggingface_hub import snapshot_download
     from huggingface_hub.constants import HF_HUB_CACHE
     # MMapKeyFrequency resolves the manifest before locating sibling arrays.
@@ -102,24 +122,28 @@ def _load_memory(method, spec, path, normalizer, frequencies):
     return memory.requires_grad_(False).eval()
 
 
-def _load_base(model, width, device):
+def _load_base(model, width, device, *, zero_gpu=False):
     from transformers import AutoConfig, AutoModelForCausalLM
     config = AutoConfig.from_pretrained(model, trust_remote_code=False)
     geometry = config.num_hidden_layers, config.num_attention_heads, config.num_key_value_heads
     if (config.model_type != "qwen3" or getattr(config, "quantization_config", None)
             or config.hidden_size != width or (width == 4096 and geometry != (36, 32, 8))):
         raise ValueError("Expected an unquantized Qwen3 matching the writer geometry")
-    # Place shards on the target device as they load. Only tiny CPU fixtures
-    # use FP32, the Qwen3-8B pool calibration was made in BF16 with SDPA.
-    kwargs = {"device_map": {"": str(device)}} if torch.device(device).type == "cuda" else {}
-    return AutoModelForCausalLM.from_pretrained(
+    # Dedicated GPUs load shards directly. ZeroGPU needs the startup CUDA
+    # emulation to see a single explicit transfer after CPU construction.
+    direct = torch.device(device).type == "cuda" and not zero_gpu
+    kwargs = {"device_map": {"": str(device)}} if direct else {}
+    base = AutoModelForCausalLM.from_pretrained(
         model, config=config, use_safetensors=True, trust_remote_code=False,
-        torch_dtype=torch.bfloat16 if width == 4096 else torch.float32,
+        dtype=torch.bfloat16 if width == 4096 else torch.float32,
         attn_implementation="sdpa", low_cpu_mem_usage=True, **kwargs,
-    ).to(device).requires_grad_(False).eval()
+    )
+    if not direct:
+        base = base.to(device)
+    return base.requires_grad_(False).eval()
 
 
-def load_bundle(model, bundle, method="both", device="cuda"):
+def load_bundle(model, bundle, method="both", device="cuda", *, zero_gpu=False):
     """Return frozen R-arm chains. Serialize calls across the shared backbone.
 
     The native observers are inactive outside their own source forwards.
@@ -128,6 +152,7 @@ def load_bundle(model, bundle, method="both", device="cuda"):
     """
     from transformers import AutoTokenizer
     methods = methods_for(method)
+    model = _local_or_repo(model, "model")
     root = _root(bundle, methods)
     manifest = json.loads((root / MANIFEST).read_bytes())
     digest = manifest.pop("content_sha256", None)
@@ -155,7 +180,7 @@ def load_bundle(model, bundle, method="both", device="cuda"):
     widths = {m.config.hidden_size for m in memories.values()}
     if len(widths) != 1:
         raise ValueError("Adapters require different backbone widths")
-    base = _load_base(model, widths.pop(), device)
+    base = _load_base(model, widths.pop(), device, zero_gpu=zero_gpu)
     chains = {}
     for name, memory in memories.items():
         memory.to(device)

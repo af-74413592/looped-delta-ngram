@@ -1,5 +1,6 @@
 """Roundtrip real native CPU checkpoints, arrays and a tiny local Qwen3."""
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -13,6 +14,7 @@ from looped_delta_ngram.qwen8b.bucket_delta.artifacts import canonical_hash, fil
 from looped_delta_ngram.qwen8b.evaluation import address_and_timing as tiny
 from looped_delta_ngram.qwen8b.mean_slot import checkpoint as mean
 from looped_delta_ngram.qwen8b.webui.bundle import export_bundle, load_bundle, main
+from looped_delta_ngram.qwen8b.webui.bundle_runtime import _root
 
 
 def _json(path, obj):
@@ -182,3 +184,61 @@ def test_bad_calibration_never_publishes(tmp_path, training):
         export_bundle(tmp_path / "bad", method="mean_slot", mean_run_dir=source,
                       mean_checkpoint=source / "mean.pt")
     assert not (tmp_path / "bad").exists()
+
+
+def test_explicit_local_paths_never_download(tmp_path, monkeypatch):
+    import huggingface_hub
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda **kw: pytest.fail(str(kw)))
+    (tmp_path / "file").write_text("x")
+    for source in (
+        tmp_path / "missing", Path("owner/demo"), Path("missing"), "file", "", "./missing",
+        "../missing", "user/dir/missing", "missing/", "~/missing-bundle-for-test",
+        "/missing-bundle-for-test", r".\missing", r"..\missing", r"C:\missing-bundle-for-test",
+        r"owner\demo", "C:/missing-bundle-for-test",
+    ):
+        with pytest.raises(ValueError, match="local bundle directory"):
+            _root(source, ("mean_slot",))
+        with pytest.raises(ValueError, match="local model directory"):
+            load_bundle(source, "owner/valid-bundle", device="cpu")
+    local = tmp_path / "owner" / "demo"
+    local.mkdir(parents=True)
+    assert _root("owner/demo", ("mean_slot",)) == local.resolve()
+
+
+@pytest.mark.parametrize("repo", ["owner/demo", "owner/demo-8B.r", "bare-repo"])
+def test_repo_id_kept_verbatim(tmp_path, monkeypatch, repo):
+    import huggingface_hub
+
+    monkeypatch.chdir(tmp_path)
+    calls = []
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda **kw: calls.append(kw) or tmp_path)
+    assert _root(repo, ("mean_slot",)) == tmp_path.resolve()
+    assert [call["repo_id"] for call in calls] == [repo]
+
+
+@pytest.mark.parametrize("zero_gpu,device", [(True, "cuda"), (False, "cuda:0"), (False, "cpu")])
+def test_model_placement(monkeypatch, zero_gpu, device):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from transformers import AutoConfig, AutoModelForCausalLM
+    from looped_delta_ngram.qwen8b.webui.bundle_runtime import _load_base
+
+    config = SimpleNamespace(model_type="qwen3", hidden_size=4096, num_hidden_layers=36,
+                             num_attention_heads=32, num_key_value_heads=8)
+    monkeypatch.setattr(AutoConfig, "from_pretrained", Mock(return_value=config))
+    base = Mock()
+    base.to.return_value = base.requires_grad_.return_value = base.eval.return_value = base
+    load = Mock(return_value=base)
+    monkeypatch.setattr(AutoModelForCausalLM, "from_pretrained", load)
+    assert _load_base("org/model", 4096, device, zero_gpu=zero_gpu) is base
+    assert load.call_args.kwargs["dtype"] == torch.bfloat16
+    if zero_gpu or device == "cpu":
+        assert "device_map" not in load.call_args.kwargs
+        base.to.assert_called_once_with(device)
+    else:
+        assert load.call_args.kwargs["device_map"] == {"": device}
+        base.to.assert_not_called()
+    base.requires_grad_.assert_called_once_with(False)
+    base.eval.assert_called_once_with()

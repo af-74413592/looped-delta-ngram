@@ -33,6 +33,7 @@ def test_notice(source, expected):
     (f"请提供 1 到 {MAX_DOCUMENT} 个字符的非空资料。", ["notes", str(MAX_DOCUMENT)]),
     (f"请发送 1 到 {MAX_MESSAGE} 个字符的非空消息。", ["message", str(MAX_MESSAGE)]),
     (f"最多生成 {MAX_NEW_TOKENS} 个 token。", [str(MAX_NEW_TOKENS), "tokens"]),
+    (f"最大生成 token 数必须是 1 到 {MAX_NEW_TOKENS} 之间的整数。", ["whole number", str(MAX_NEW_TOKENS)]),
     ("含模板的输入为 4012 个 token，预留输出 256 个，总上限为 4096 个。请清空对话、缩短输入或调低最大生成长度。",
      ["4012", "template", "256", "4096", "Clear the chat"]),
     ("记忆包 SHA-256 校验失败。", ["SHA-256"]),

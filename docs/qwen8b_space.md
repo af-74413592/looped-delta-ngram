@@ -24,7 +24,7 @@ export-demo-bundle --method both --out ../qwen8b-r-demo \
 
 - Mean-Slot 需要运行目录中的 `config.json`、对应的检查点及配置引用的频表、池校准文件、同名 `.receipt.json`、容量校准表和身份文件。
 - Bucket-Delta 需要原始准备清单、匹配的检查点、频表、池和容量校准文件。保留清单声明的校准回执。打包前确认原有清单中的路径可访问。相对路径以配置或准备清单所在目录为基准。
-- 仅使用可信训练产物。打包通过 `weights_only=True` 读取原始张量，拒绝不兼容的归档。打包过程不加载 8B 底座。
+- 仅使用可信训练产物。打包通过 `weights_only=True` 读取原始张量。Mean-Slot 只接受原生读取器支持的两种训练检查点格式。遇到未知格式或需要额外 Python 对象的旧归档，打包会停止，不会改用不受限的反序列化。打包过程不加载 8B 底座。
 - 输出根目录含 `bundle_manifest.json`、所选方法的 `.safetensors` 和 `frequencies/`。清单记录检查点摘要、相对路径、SHA-256、几何参数和校准值。池基线随权重保存，频率清单和数组一并移动。两种方法共享相同频表时只打包一份。底座、训练样本、优化器和用户记忆均不包含在模型包中。
 
 ## 2. 本地启动
@@ -35,12 +35,14 @@ python app.py --model Qwen/Qwen3-8B --bundle ../qwen8b-r-demo --method both
 
 浏览器访问 [本机演示](http://127.0.0.1:7860)。`--model` 可换成本地未量化 Qwen3-8B safetensors 目录，`--bundle` 可换成可信的 Hugging Face Model Repo ID。两者均在本地时可设置 `HF_HUB_OFFLINE=1`。单方法模型包需要指定相应的 `--method`。可用 `--device cuda:0`、`--host`、`--port` 覆盖默认设置。
 
+程序优先读取现有本地目录。指定本地路径时，建议用 `./`、`../` 或绝对路径，这样目录缺失会直接报错。不存在的 `owner/name` 或单个名称仍可能是合法的 Hub ID。
+
 在 24 GB 的 L4、A10G 或 4090 上，建议只启动一个应用进程，先使用默认的 256 个输出 token。程序只加载一次 BF16 底座，两个原生适配器在同一把锁内交替执行。实际显存还取决于 CUDA 版本、上下文、记忆占用和同卡其他进程。遇到容量不足时先缩短输入和输出，必要时只加载一种方法。不要按小模型测试推算 8B 吞吐量。
 
 ## 3. 部署到 Hugging Face Spaces
 
 1. 将上一步导出的目录内容放到独立的 Model Repo 根目录，保留子目录。示例命令使用 [Hugging Face CLI](https://huggingface.co/docs/huggingface_hub/en/guides/cli)，执行前确认目标仓库、访问权限和资产发布范围。
-2. 使用 Gradio SDK 的 Space。将本分支的 `README.md`、`app.py`、`src/`、`requirements.txt` 和 `requirements-space.txt` 放到 Space 仓库根目录。如需保留中英文指南链接，请一并复制 `docs/`。入口与 Python 版本在 [Space 元数据](https://huggingface.co/docs/hub/spaces-config-reference)中声明。[依赖文件](https://huggingface.co/docs/hub/spaces-dependencies)会引入 `gradio>=6.9,<7` 与推理依赖。
+2. 创建 Gradio SDK Space，将本分支的 `README.md`、`app.py`、`src/`、`requirements.txt` 和 `docs/` 复制到仓库根目录。保留 README 顶部的 [Space 元数据](https://huggingface.co/docs/hub/spaces-config-reference)，其中 `sdk_version: "6.9.0"` 指定 Gradio 版本。Space 通过 [requirements.txt](https://huggingface.co/docs/hub/spaces-dependencies) 安装推理依赖。`requirements-space.txt` 供本地安装，包含相同的推理依赖和 Gradio 6.9.0。
 3. 在 Space 设置里选择 L4 或 A10G，配置下面的变量并启动。私有模型需要把有读取权限的 `HF_TOKEN` 放进 **Secrets**。启动时会校验清单、频表、分词器、读写权重和模型结构。无需挂载训练机目录。
 
 ```bash
@@ -58,7 +60,13 @@ hf upload YOUR_ACCOUNT/qwen8b-r-demo ../qwen8b-r-demo . --repo-type model
 | `QWEN8B_MAX_FILE_MB` | `128` | 记忆包大小上限，单位 MiB，写入时也会检查。本地对应 `--max-file-mb` |
 | `QWEN8B_ZERO_GPU` | `0` | 选择 ZeroGPU 硬件后设为 `1` |
 
-[ZeroGPU](https://huggingface.co/docs/hub/spaces-zerogpu) 使用平台提供的 `spaces` 包。启用后入口在导入 PyTorch 前导入 `spaces`，在启动阶段放置 CUDA 权重，给写入和流式解码两个函数加上 `spaces.GPU(duration=120)`。CPU 上的会话和文件操作无需申请 GPU。先用短输入测试分配和限时行为。普通单卡无需此装饰器。
+可选变量留空或只含空格时采用默认值。`QWEN8B_BUNDLE` 仍需提供，也可在命令行指定 `--bundle`。
+
+**专用单卡**保持 `QWEN8B_ZERO_GPU=0`。加载时直接把模型分片放到目标设备。
+
+**[ZeroGPU](https://huggingface.co/docs/hub/spaces-zerogpu)** 需先选择相应硬件，再设 `QWEN8B_ZERO_GPU=1`。入口在 PyTorch 前导入平台的 `spaces`。启动时先在 CPU 构建底座，省略 `device_map`，随后调用 `.to("cuda")`。模块顶层的写入与流式解码函数使用 `@spaces.GPU(duration=120)`。工作进程只接收当前方法的会话数据和请求参数。导入、导出与语言切换均在 CPU 完成。
+
+上线前请在目标 Space 用短输入验证首次分配、流式输出、取消后再次提问，以及从文件恢复后续写。CPU 进程测试和专用显卡测试无法验证平台的实际调度、CUDA 模拟或限时行为。
 
 ## 4. 验证写入、读取和恢复
 
@@ -77,7 +85,7 @@ hf upload YOUR_ACCOUNT/qwen8b-r-demo ../qwen8b-r-demo . --repo-type model
 | `user_only` | 默认只写入本轮用户输入，不写模型的回复 |
 | `user_and_assistant` | 用户输入和完整回复分别分块，保留 Recall 和 Answer 文本。模型错误也可能被写入 |
 
-原生 Writer 每块最多接收 128 个 token。一次提交最多 32 块。解码期间逐 token 读取记忆，结束后按块写入。取消或中断不会提交半轮结果。生成达到上限按一次完整请求处理。贪心模式用温度 0，非零温度可配合 Top-p 采样。服务保留最近 32 轮历史，包含模板和预留输出的上下文上限为 4096 个 token 或模型自身更小的上限。超长输入会提示分段或清空对话。
+原生 Writer 每块最多接收 128 个 token。写入前会检查整轮总量，用户消息和回复合计最多 32 块。超限时保留回答和原有记忆，跳过整轮写入。解码期间逐 token 读取记忆，结束后按块写入。取消或中断不会提交半轮结果。生成达到上限按一次完整请求处理。贪心模式用温度 0，非零温度可配合 Top-p 采样。服务保留最近 32 轮历史，包含模板和预留输出的上下文上限为 4096 个 token 或模型自身更小的上限。超长输入会提示分段或清空对话。
 
 ## 5. 会话和文件边界
 

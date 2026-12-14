@@ -79,6 +79,8 @@ def _english(text: str) -> str:
         return f"Enter a nonblank message between 1 and {match[1]} characters long."
     if match := re.fullmatch(r"最多生成 (\d+) 个 token。", text):
         return f"The maximum output length is {_count(match[1], 'token')}."
+    if match := re.fullmatch(r"最大生成 token 数必须是 1 到 (\d+) 之间的整数。", text):
+        return f"Enter a whole number between 1 and {match[1]} for max new tokens."
     if match := re.fullmatch(
         r"含模板的输入为 (\d+) 个 token，预留输出 (\d+) 个，"
         r"总上限为 (\d+) 个。请清空对话、缩短输入或调低最大生成长度。", text

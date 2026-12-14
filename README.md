@@ -1,6 +1,7 @@
 ---
 title: Qwen3-8B Sparse Memory
 sdk: gradio
+sdk_version: "6.9.0"
 python_version: "3.12"
 app_file: app.py
 ---
@@ -13,9 +14,18 @@ app_file: app.py
 
 界面默认使用中文。点击 **English** 即可切换语言，已有对话、记忆和模型提示模板保持不变。
 
+本地先运行 `python -m pip install -r requirements-space.txt`，再运行
+`python app.py --bundle ./bundle`，把 `./bundle` 换成模型包目录或 Hub 仓库 ID。
+Space 由上方的 SDK 配置安装 Gradio 6.9.0，根目录 `requirements.txt` 提供推理依赖。
+
 The interface opens in Chinese. Select **English** to switch languages while
 keeping your conversation, memory and prompt templates intact. The guides cover
 R-arm adapter export, `QWEN8B_BUNDLE` and local or hosted deployment.
+
+For local use, install `python -m pip install -r requirements-space.txt` and
+run `python app.py --bundle <local-directory-or-Hub-repo-ID>`. On Spaces,
+the SDK version above supplies Gradio 6.9.0. The root `requirements.txt`
+contains the inference dependencies shared by both installations.
 
 This library contains three memory models for frozen language backbones. Every
 method uses source-only writes and query-time reads. Training supervises all

@@ -109,6 +109,10 @@ def _ui_errors(lang):
 def build_demo(service: MemoryService, *, zero_gpu=False):
     methods = [(NAMES[m], m) for m in service.chains]
     default = methods[0][1]
+    backend = service
+    if zero_gpu:
+        from .zero_gpu import ZeroGPU
+        backend = ZeroGPU(service)
 
     def current(sessions, method, lang):
         if method not in service.chains:
@@ -147,28 +151,16 @@ def build_demo(service: MemoryService, *, zero_gpu=False):
             cached = gr.processing_utils.save_file_to_cache(file, download.GRADIO_CACHE)
         return gr.update(value=cached, interactive=True)
 
-    def write(session, text):
-        return service.feed(session, text)
-
-    def decode(session, text, policy, mode, temp, p, maximum):
-        yield from service.turn(session, text, policy=policy, mode=mode, temperature=temp,
-                                top_p=p, max_new_tokens=maximum)
-
-    if zero_gpu:
-        import spaces
-        write = spaces.GPU(duration=120)(write)
-        decode = spaces.GPU(duration=120)(decode)
-
     def feed(sessions, method, text, lang="zh"):
         with _ui_errors(lang):
-            session = write(current(sessions, method, lang), text)
+            session = backend.feed(current(sessions, method, lang), text)
         return {**sessions, method: session}, panel(session, lang=lang), "", gr.update(interactive=False, value=None)
 
     def example(name):
         def run(sessions, method, lang="zh"):
             source, question = (EXAMPLES if lang == "en" else EXAMPLES_ZH)[name]
             with _ui_errors(lang):
-                session = write(current(sessions, method, lang).clear_chat(), source)
+                session = backend.feed(current(sessions, method, lang).clear_chat(), source)
             return render(sessions, replace(session, example=source), lang, question)
         return run
 
@@ -176,7 +168,13 @@ def build_demo(service: MemoryService, *, zero_gpu=False):
         session = current(sessions, method, lang)
         with _ui_errors(lang):
             history = [*session.history, {"role": "user", "content": text}]
-            result = decode(session, text, strategy, chat_mode, temp, p, maximum)
+            # Gradio may preserve an integral JSON float. Never round a fraction
+            # or coerce bools and strings past MemoryService's strict checks.
+            if (type(maximum) not in (int, float) or not 1 <= maximum <= MAX_NEW_TOKENS
+                    or int(maximum) != maximum):
+                raise ValueError(f"最大生成 token 数必须是 1 到 {MAX_NEW_TOKENS} 之间的整数。")
+            result = backend.turn(session, text, policy=strategy, mode=chat_mode, temperature=temp,
+                                  top_p=p, max_new_tokens=int(maximum))
             try:
                 for event, updated in result:
                     if updated is not None:

@@ -121,14 +121,18 @@ class MemoryService:
                                write_blocks=session.blocks, **self.limits)
 
     def _write(self, chain, session, state, texts):
+        # Validate the entire turn before the first expensive source forward.
         blocks = 0
+        pending = []
         for text in texts:
             chunks = chain.source_chunks(text)
             blocks += len(chunks)
             if blocks > MAX_BLOCKS or any(len(chunk) > 128 for chunk in chunks):
                 raise ValueError(f"每次最多写入 {MAX_BLOCKS} 块，每块 128 个 token。请分段提交。")
             if chunks:
-                state = chain.write(state, text)
+                pending.append(text)
+        for text in pending:
+            state = chain.write(state, text)
         rows = state.delta if chain.method == "mean_slot" else state.rows
         check_capacity(chain, state, session.blocks + blocks, **self.limits)
         delta = len(rows) - len(session.rows)

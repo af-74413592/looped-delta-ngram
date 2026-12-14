@@ -17,6 +17,7 @@ from ...compat.bucket_checkpoint import adapt_run_config, is_dictionary_frequenc
 from ...compat.mean_slot_checkpoint import (
     _content_sha256, checkpoint_runtime_contract, load_calibration, tensor_hash,
 )
+from ...compat.mean_slot_inputs import normalize_architecture
 from ..bucket_delta.artifacts import canonical_hash, file_hash, load_validated_pool
 from ..bucket_delta.checkpoint import load_checkpoint
 from ..bucket_delta.config import MemoryConfig
@@ -89,14 +90,30 @@ def _inputs(config, directory):
     return config
 
 
-def _mean_inputs(run_dir, checkpoint):
-    config = _inputs(json.loads((run_dir / "config.json").read_bytes()), run_dir)
+def _read_mean_checkpoint(checkpoint):
+    # The native archive reader allows pickle globals. Keep its schema checks
+    # while using the restricted tensor loader for all training archives.
     saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    schema = saved.get("schema") if isinstance(saved, dict) else None
+    try:
+        # The compatibility registry also accepts two config-only aliases.
+        # Neither identifies a serialized training checkpoint.
+        if not isinstance(schema, str) or schema == "mean_slot":
+            raise ValueError
+        normalize_architecture(schema)
+    except ValueError as exc:
+        raise ValueError("Unsupported Mean-Slot checkpoint schema") from exc
     digest = saved.pop("content_sha256", None)
     if digest is not None and digest != _content_sha256(saved):
         raise ValueError("Mean-Slot checkpoint content differs")
     if saved["readout_arm"] != "R" or tensor_hash(saved["writer"].items()) != saved["writer_sha256"]:
         raise ValueError("Mean-Slot writer digest or readout arm differs")
+    return saved
+
+
+def _mean_inputs(run_dir, checkpoint):
+    config = _inputs(json.loads((run_dir / "config.json").read_bytes()), run_dir)
+    saved = _read_mean_checkpoint(checkpoint)
     pool, caps = load_calibration(config["pool_calibration"], config["cap_calibration"])
     # Reuse the native numerical contract. Hash files with the chunked
     # cross-version helper as hashlib.file_digest only exists on Python 3.11+.
