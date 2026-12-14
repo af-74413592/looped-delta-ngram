@@ -24,7 +24,7 @@ def bindings(chain, tmp_path_factory):
     language = translate.inputs[-1]
     assert {value for _, value in language.choices} == {"zh", "en"}
     for event in callbacks:
-        if event.fn.__name__ in ("feed", "reply", "run", "load", "switch", "reset", "clear"):
+        if event.fn.__name__ in ("feed", "reply", "run", "load", "save", "switch", "reset", "clear"):
             assert language in event.inputs
     return callbacks
 
@@ -56,6 +56,20 @@ def _numbers(panel):
     return Counter(int(value.replace(",", "")) for value in re.findall(r"\d[\d,]*", visible))
 
 
+def test_initial_controls_match_english_after_language_switch(bindings, chain):
+    translate, = [event for event in bindings if event.fn.__name__ == "translate"]
+    assert translate.inputs[-1].value == "en"
+    zh = translate.fn({}, chain.method, "zh")
+    en = translate.fn({}, chain.method, "en")
+    for component, chinese, english in zip(translate.outputs, zh, en, strict=True):
+        assert re.search(r"[\u4e00-\u9fff]", str(chinese))
+        assert not re.search(r"[\u4e00-\u9fff]", str(english))
+        fields = english if isinstance(english, dict) else {"value": english}
+        for key, value in fields.items():
+            if key != "__type__":
+                assert getattr(component, key) == value
+
+
 def test_language_switch_preserves_session_and_readout(bindings, chain, monkeypatch):
     method = chain.method
     text = "Kira lives in Paris."
@@ -79,17 +93,18 @@ def test_language_switch_preserves_session_and_readout(bindings, chain, monkeypa
     assert chain.save(sessions[method].memory) == before
 
 
-@pytest.mark.parametrize("lang", ["en", "zh"])
+@pytest.mark.parametrize("lang", [None, "en", "zh"])
 def test_examples_write_and_prefill_in_selected_language(bindings, chain, lang):
     method = chain.method
-    previous, *_ = list(_handler(bindings, "reply")({}, method, "Hi", "off", "free_chat", 0, .9, 1, lang))[-1]
+    args = () if lang is None else (lang,)
+    previous, *_ = list(_handler(bindings, "reply")({}, method, "Hi", "off", "free_chat", 0, .9, 1, *args))[-1]
     assert previous[method].history
-    examples = interface.EXAMPLES if lang == "en" else interface.EXAMPLES_ZH
+    examples = interface.EXAMPLES_ZH if lang == "zh" else interface.EXAMPLES
     actual = set()
     for event in bindings:
         if event.fn.__name__ != "run":
             continue
-        sessions, chat, stats, prompt, _ = event.fn(previous, method, lang)
+        sessions, chat, stats, prompt, _ = event.fn(previous, method, *args)
         session = sessions[method]
         fact = session.example
         assert not chat and not session.history and session.blocks == 1
@@ -97,7 +112,7 @@ def test_examples_write_and_prefill_in_selected_language(bindings, chain, lang):
             assert text and bool(re.search(r"[\u4e00-\u9fff]", text)) == (lang == "zh")
         assert chain.save(session.memory) == chain.save(chain.write(chain.empty(), fact))
         assert fact in unescape(stats)
-        other = _switch_language(bindings, sessions, method, "zh" if lang == "en" else "en")
+        other = _switch_language(bindings, sessions, method, "en" if lang == "zh" else "zh")
         assert fact in other  # The saved fact retains its original language.
         actual.add((fact, prompt))
     assert actual == set(examples.values())
@@ -105,6 +120,8 @@ def test_examples_write_and_prefill_in_selected_language(bindings, chain, lang):
 
 def test_english_errors(bindings, chain, monkeypatch, tmp_path):
     method = chain.method
+    with pytest.raises(gr.Error, match="not loaded"):
+        _handler(bindings, "save")({}, "missing")
     with pytest.raises(gr.Error, match="not loaded"):
         _handler(bindings, "switch")({}, "missing", "en")
     with pytest.raises(gr.Error, match="message"):

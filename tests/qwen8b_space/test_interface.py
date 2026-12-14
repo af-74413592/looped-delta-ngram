@@ -21,6 +21,7 @@ def test_controls_and_safe_display(chain, monkeypatch, tmp_path):
     monkeypatch.setenv("GRADIO_ANALYTICS_ENABLED", "False")
     service = MemoryService({chain.method: chain})
     demo = build_demo(service)
+    assert demo.title == "Sparse Memory Lab"
     opts = launch_options(service)
     assert not opts["share"] and opts["max_file_size"] == 128 * 1024**2
     states = [c for c in demo.blocks.values() if isinstance(c, gr.State)]
@@ -29,23 +30,23 @@ def test_controls_and_safe_display(chain, monkeypatch, tmp_path):
     assert all(f.concurrency_id == "backbone" and f.concurrency_limit == 1
                for f in demo.fns.values() if f.fn is not None)
 
-    a, _, _, _ = handlers["feed"]({}, chain.method, "A red book.")
-    b, _, _, _, _ = handlers["switch"]({}, chain.method)
+    a, written, _, _ = handlers["feed"]({}, chain.method, "A red book.")
+    b, _, empty, _, _ = handlers["switch"]({}, chain.method)
     assert a[chain.method].blocks == 1 and b[chain.method].blocks == 0
     result = list(handlers["reply"](a, chain.method, "Where?", "user_only", "qa_r", 0, .9, 3.0))
     sessions, messages, stats, prompt, _ = result[-1]
-    assert len(messages) == 2 and "累计写入块" in stats and prompt == ""
+    assert len(messages) == 2 and prompt == ""
     assert sessions[chain.method].blocks == 2 and a[chain.method].blocks == 1
     for invalid in (True, "3", 3.5, float("nan"), float("inf"), 0.0, 1025.0):
         with pytest.raises(gr.Error, match="whole number.*1024"):
             list(handlers["reply"](a, chain.method, "Where?", "off", "qa_r", 0, .9, invalid, "en"))
-    cleared, chat, *_ = handlers["clear"](sessions, chain.method)
+    cleared, chat, cleared_panel, *_ = handlers["clear"](sessions, chain.method)
     assert not chat and cleared[chain.method].blocks == 2
     saved = Path(handlers["save"](cleared, chain.method)["value"])
     assert saved.is_file() and saved.name.endswith(".mem.pt")
-    reset, *_ = handlers["reset"](cleared, chain.method)
+    reset, _, reset_panel, *_ = handlers["reset"](cleared, chain.method)
     assert not reset[chain.method].rows
-    restored, chat, *_ = handlers["load"](reset, chain.method, str(saved))
+    restored, chat, restored_panel, *_ = handlers["load"](reset, chain.method, str(saved))
     assert not chat and chain.save(restored[chain.method].memory) == chain.save(cleared[chain.method].memory)
     assert not b[chain.method].rows
     bad = tmp_path / "bad.mem.pt"
@@ -55,6 +56,8 @@ def test_controls_and_safe_display(chain, monkeypatch, tmp_path):
     assert restored[chain.method].blocks == 2
     tag = "<img src=x>"
     html = panel(replace(restored[chain.method], fragments=(tag,), notice=tag))
+    for readout in (written, empty, stats, cleared_panel, reset_panel, restored_panel, html):
+        assert "Blocks written" in readout
     assert tag not in html and html.count("&lt;img") == 2
 
 
@@ -146,7 +149,7 @@ def test_worker_errors_preserve_localization(chain, worker, monkeypatch):
         handlers["feed"]({}, chain.method, "x", "en")
     error.exception = torch.cuda.OutOfMemoryError("private diagnostics")
     with pytest.raises(gr.Error, match="显存不足"):
-        list(handlers["reply"]({}, chain.method, "x", "off", "qa_r", 0, .9, 3))
+        list(handlers["reply"]({}, chain.method, "x", "off", "qa_r", 0, .9, 3, "zh"))
     del error.exception
     with pytest.raises(RuntimeError, match="remote traceback"):
         handlers["feed"]({}, chain.method, "x", "en")

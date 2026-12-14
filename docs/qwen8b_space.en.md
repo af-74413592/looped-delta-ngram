@@ -2,7 +2,7 @@
 
 [中文](qwen8b_space.md) · **English** · [Project overview](../README.md)
 
-The interface opens in Chinese. Select **English** to switch to English or **中文** to switch back. The labels, status messages and new examples follow the selected language. Existing messages, saved facts, drafts and prefilled questions keep their original text. Switching languages leaves the model’s prompt templates and generation settings unchanged.
+The interface opens in English. Select **中文** to switch to Chinese or **English** to switch back. The labels, status messages and new examples follow the selected language. Existing messages, saved facts, drafts and prefilled questions keep their original text. Switching languages leaves the model’s prompt templates and generation settings unchanged.
 
 The [Gradio app](../app.py) uses PyTorch and the native Hugging Face KV cache. Mean-Slot and Bucket-Delta share a frozen Qwen3-8B backbone and tokenizer. Each method has its own R-arm reader, writer and session memory. The app runs without vLLM. Training and offline evaluation keep their existing entry points.
 
@@ -71,14 +71,14 @@ Before launch, use a short request on the target Space to check the first alloca
 
 ## 4. Test writing, retrieval and recovery
 
-1. Select **English**, choose **Q&A · R** and click **Try · Location**. The app clears the chat, appends a fact to memory and fills in the question. Click **Send** and inspect **Prompt hits**, **Output hits** and the highlighted fragments.
+1. Choose **Q&A · R** and click **Try · Location**. The app clears the chat, appends a fact to memory and fills in the question. Click **Send** and inspect **Prompt hits**, **Output hits** and the highlighted fragments.
 2. Choose **Off · Read only**, click **Clear chat · Keep memory** and ask the same question again. **Q&A · R** sends only the current question and the fixed R prompt. **Free chat** includes the selected method’s chat history using the multi-turn template with `enable_thinking=False`.
 3. Click **Export memory**. If the browser blocks the automatic download, click **Download memory file**. Confirm that the file was saved, click **Reset memory and chat** and ask the same question with empty memory. Use **Import memory** to restore the file, then repeat the question. A successful import replaces the current method’s memory and starts a fresh chat. A corrupt or incompatible file leaves the session intact.
 4. Open **Add notes or documents**, enter your text and click **Save to memory**. You can also run **Try · Object color**. Each method keeps its own conversation and memory when you switch methods. Both examples append facts to existing memory. Reset first for an independent comparison.
 
 A hit means the app found a matching n-gram at a token position. The panel shows up to 12 highlighted fragments. A hit alone cannot establish that the answer is correct or that the model used the matched evidence. The change in active rows is the net count after collision handling and budget enforcement. It can be negative.
 
-On one RTX 4090, we ran both examples in both languages with both step-48,322 R-arm checkpoints. Restoring memory reproduced the saved-state answer in all eight cases. One answer was factually correct. To repeat that case, select **Bucket-Delta**, reset memory, switch to **English**, select **Q&A · R** and **Off · Read only**, set temperature to 0, then click **Try · Object color** and **Send**. For `What color is Mira's suitcase?`, the model answered `blue` with empty memory and `green` after writing and after restoring the file. This small comparison cannot establish overall accuracy.
+On one RTX 4090, we ran both examples in both languages with both step-48,322 R-arm checkpoints. Restoring memory reproduced the saved-state answer in all eight cases. One answer was factually correct. To repeat that case, use the default English interface. Select **Bucket-Delta**, reset memory, select **Q&A · R** and **Off · Read only**, set temperature to 0, then click **Try · Object color** and **Send**. For `What color is Mira's suitcase?`, the model answered `blue` with empty memory and `green` after writing and after restoring the file. This small comparison cannot establish overall accuracy.
 
 | Write policy | What happens after a completed turn |
 | --- | --- |

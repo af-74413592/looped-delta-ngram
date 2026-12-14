@@ -14,14 +14,15 @@ import torch
 from .messages import localized
 from .service import MAX_DOCUMENT, MAX_MESSAGE, MAX_NEW_TOKENS, MemoryService
 
+DEFAULT_LANGUAGE = "en"
 NAMES = {"mean_slot": "Mean-Slot", "bucket_delta": "Bucket-Delta"}
 EXAMPLES_ZH = {
-    "人物位置": ("林舟住在奥斯陆。", "林舟住在哪里？"),
-    "物品属性": ("米拉的旅行箱是绿色的。", "米拉的旅行箱是什么颜色？"),
+    "location": ("林舟住在奥斯陆。", "林舟住在哪里？"),
+    "color": ("米拉的旅行箱是绿色的。", "米拉的旅行箱是什么颜色？"),
 }
 EXAMPLES = {
-    "人物位置": ("Lin Zhou lives in Oslo.", "Where does Lin Zhou live?"),
-    "物品属性": ("Mira's suitcase is green.", "What color is Mira's suitcase?"),
+    "location": ("Lin Zhou lives in Oslo.", "Where does Lin Zhou live?"),
+    "color": ("Mira's suitcase is green.", "What color is Mira's suitcase?"),
 }
 HINT = ("问答模式只看当前问题和记忆，自由对话还会使用聊天历史。"
         "命中表示查到了对应片段，不代表模型一定能正确回答。")
@@ -37,9 +38,9 @@ HEADER = """
       <path d="m9 21 12 6 12-6M9 26l12 6 12-6" stroke="#D0F9CE" stroke-width="2.2"
             stroke-linejoin="round" stroke-linecap="round"/>
     </svg>
-    <div><h1>稀疏记忆实验室</h1><span>Looped Delta N-gram</span></div>
+    <div><h1>{title}</h1><span>Looped Delta N-gram</span></div>
   </div>
-  <div class="model-tag">Qwen3-8B <span>·</span> 原生推理</div>
+  <div class="model-tag">Qwen3-8B <span>·</span> {inference}</div>
 </header>
 """
 # Keep the download component mounted so the first success event receives the
@@ -65,7 +66,7 @@ def _copy(lang):
     return lambda zh, en: en if lang == "en" else zh
 
 
-def panel(session, live=None, lang="zh"):
+def panel(session, live=None, lang=DEFAULT_LANGUAGE):
     """All user- and model-controlled fragments are plain text, never markup."""
     tr = _copy(lang)
     hits = live or session
@@ -106,6 +107,54 @@ def _ui_errors(lang):
         raise gr.Error(localized("显存不足。请减少生成长度或缩短输入，已保留之前的记忆。", lang), print_exception=False) from exc
 
 
+def _ui_text(session, lang):
+    """Use the same labels on first render and when switching languages.
+
+    Input updates include only display properties to preserve the user's values.
+    """
+    tr = _copy(lang)
+    return dict(
+        heading=HEADER.format(title=tr("稀疏记忆实验室", "Sparse Memory Lab"),
+                              inference=tr("原生推理", "Native inference")),
+        stats=panel(session, lang=lang),
+        method=dict(label=tr("记忆方法", "Memory method")),
+        mode=dict(label=tr("对话模式", "Chat mode"),
+                  choices=[(tr("问答 · R", "Q&A · R"), "qa_r"), (tr("自由对话", "Free chat"), "free_chat")]),
+        policy=dict(label=tr("回合结束后自动写入", "Auto-write after each turn"),
+                    choices=[(tr("只记用户输入", "User messages only"), "user_only"),
+                             (tr("关闭 · 仅读取", "Off · Read only"), "off"),
+                             (tr("记录双方发言", "Both sides"), "user_and_assistant")]),
+        export=tr("导出记忆", "Export memory"),
+        upload=dict(label=tr("导入记忆", "Import memory")),
+        download=dict(label=tr("下载记忆包", "Download memory file")),
+        wipe=tr("重置记忆及对话", "Reset memory and chat"),
+        privacy=tr("记忆包只保存当前方法的记忆。导入会替换该记忆并清空对话。",
+                   "Files contain memory for the selected method. Import replaces that memory and clears the chat."),
+        chat_title=f'<div class="chat-title">{tr("对话", "Chat")}</div>',
+        clear_chat=tr("清空对话 · 保留记忆", "Clear chat · Keep memory"),
+        chat=dict(placeholder=tr("选择一个示例写入记忆，或直接发送消息。",
+                                 "Try an example to store a fact, or send a message.")),
+        message=dict(placeholder=tr("输入问题或消息…", "Ask a question or send a message…")),
+        send=tr("发送", "Send"),
+        location=tr("试写 · 人物位置", "Try · Location"),
+        color=tr("试写 · 物品属性", "Try · Object color"),
+        notes=dict(label=tr("投喂长文本或笔记", "Add notes or documents")),
+        doc=dict(placeholder=tr("粘贴要记住的资料。每次最多 32 块，每块 128 个 token。",
+                                "Paste up to 32 blocks of 128 tokens each.")),
+        add=tr("写入当前记忆", "Save to memory"),
+        settings=dict(label=tr("生成参数", "Generation settings")),
+        temp=dict(label=tr("温度 · 0 为贪心", "Temperature · 0 for greedy")),
+        maximum=dict(label=tr("最大生成 token 数", "Max new tokens")),
+        hint=tr(HINT, "Q&A uses the current question and memory. Free chat also includes chat history. "
+                      "A hit counts a matching fragment and does not guarantee a correct answer."),
+        help_box=dict(label=tr("如何验证记忆能随文件恢复？", "How can I test restoring memory?")),
+        guide=tr(GUIDE, "1. Choose an example and send the suggested question.\n"
+                        "2. Export memory, reset memory and chat, turn off auto-write and repeat the question.\n"
+                        "3. Import the saved file and ask again. Compare the matches and answers. "
+                        "Memory files may contain private information. Keep them safe."),
+    )
+
+
 def build_demo(service: MemoryService, *, zero_gpu=False):
     methods = [(NAMES[m], m) for m in service.chains]
     default = methods[0][1]
@@ -123,16 +172,16 @@ def build_demo(service: MemoryService, *, zero_gpu=False):
         return ({**sessions, session.method: session}, list(session.history), panel(session, lang=lang), prompt,
                 gr.update(interactive=False, value=None))
 
-    def switch(sessions, method, lang="zh"):
+    def switch(sessions, method, lang=DEFAULT_LANGUAGE):
         return render(sessions, current(sessions, method, lang), lang)
 
-    def reset(sessions, method, lang="zh"):
+    def reset(sessions, method, lang=DEFAULT_LANGUAGE):
         return render(sessions, service.reset(current(sessions, method, lang)), lang)
 
-    def clear(sessions, method, lang="zh"):
+    def clear(sessions, method, lang=DEFAULT_LANGUAGE):
         return render(sessions, current(sessions, method, lang).clear_chat(), lang)
 
-    def load(sessions, method, upload, lang="zh"):
+    def load(sessions, method, upload, lang=DEFAULT_LANGUAGE):
         if method not in service.chains:
             raise gr.Error(localized("当前服务未加载此方法。", lang))
         if not upload:
@@ -141,7 +190,7 @@ def build_demo(service: MemoryService, *, zero_gpu=False):
             session = service.restore(method, upload)
         return render(sessions, session, lang)
 
-    def save(sessions, method, lang="zh"):
+    def save(sessions, method, lang=DEFAULT_LANGUAGE):
         # Publish only this export to Gradio's expiring file cache. Never expose
         # the bundle, original upload path, model directory or a session folder.
         with _ui_errors(lang), TemporaryDirectory() as folder:
@@ -151,20 +200,20 @@ def build_demo(service: MemoryService, *, zero_gpu=False):
             cached = gr.processing_utils.save_file_to_cache(file, download.GRADIO_CACHE)
         return gr.update(value=cached, interactive=True)
 
-    def feed(sessions, method, text, lang="zh"):
+    def feed(sessions, method, text, lang=DEFAULT_LANGUAGE):
         with _ui_errors(lang):
             session = backend.feed(current(sessions, method, lang), text)
         return {**sessions, method: session}, panel(session, lang=lang), "", gr.update(interactive=False, value=None)
 
     def example(name):
-        def run(sessions, method, lang="zh"):
+        def run(sessions, method, lang=DEFAULT_LANGUAGE):
             source, question = (EXAMPLES if lang == "en" else EXAMPLES_ZH)[name]
             with _ui_errors(lang):
                 session = backend.feed(current(sessions, method, lang).clear_chat(), source)
             return render(sessions, replace(session, example=source), lang, question)
         return run
 
-    def reply(sessions, method, text, strategy, chat_mode, temp, p, maximum, lang="zh"):
+    def reply(sessions, method, text, strategy, chat_mode, temp, p, maximum, lang=DEFAULT_LANGUAGE):
         session = current(sessions, method, lang)
         with _ui_errors(lang):
             history = [*session.history, {"role": "user", "content": text}]
@@ -188,115 +237,77 @@ def build_demo(service: MemoryService, *, zero_gpu=False):
                 result.close()
 
     def translate(sessions, method, lang):
-        tr = _copy(lang)
-        title = HEADER if lang == "zh" else HEADER.replace("稀疏记忆实验室", "Sparse Memory Lab").replace(
-            "原生推理", "Native inference")
-        return (
-            title, panel(current(sessions, method, lang), lang=lang),
-            gr.update(label=tr("记忆方法", "Memory method")),
-            gr.update(label=tr("对话模式", "Chat mode"),
-                      choices=[(tr("问答 · R", "Q&A · R"), "qa_r"), (tr("自由对话", "Free chat"), "free_chat")]),
-            gr.update(label=tr("回合结束后自动写入", "Auto-write after each turn"),
-                      choices=[(tr("只记用户输入", "User messages only"), "user_only"),
-                               (tr("关闭 · 仅读取", "Off · Read only"), "off"),
-                               (tr("记录双方发言", "Both sides"), "user_and_assistant")]),
-            tr("导出记忆", "Export memory"), gr.update(label=tr("导入记忆", "Import memory")),
-            gr.update(label=tr("下载记忆包", "Download memory file")),
-            tr("重置记忆及对话", "Reset memory and chat"),
-            tr("记忆包只保存当前方法的记忆。导入会替换该记忆并清空对话。",
-               "Files contain memory for the selected method. Import replaces that memory and clears the chat."),
-            f'<div class="chat-title">{tr("对话", "Chat")}</div>',
-            tr("清空对话 · 保留记忆", "Clear chat · Keep memory"),
-            gr.update(placeholder=tr("选择一个示例写入记忆，或直接发送消息。",
-                                     "Try an example to store a fact, or send a message.")),
-            gr.update(placeholder=tr("输入问题或消息…", "Ask a question or send a message…")),
-            tr("发送", "Send"), tr("试写 · 人物位置", "Try · Location"), tr("试写 · 物品属性", "Try · Object color"),
-            gr.update(label=tr("投喂长文本或笔记", "Add notes or documents")),
-            gr.update(placeholder=tr("粘贴要记住的资料。每次最多 32 块，每块 128 个 token。",
-                                     "Paste up to 32 blocks of 128 tokens each.")),
-            tr("写入当前记忆", "Save to memory"), gr.update(label=tr("生成参数", "Generation settings")),
-            gr.update(label=tr("温度 · 0 为贪心", "Temperature · 0 for greedy")),
-            gr.update(label=tr("最大生成 token 数", "Max new tokens")),
-            tr(HINT, "Q&A uses the current question and memory. Free chat also includes chat history. "
-                     "A hit counts a matching fragment and does not guarantee a correct answer."),
-            gr.update(label=tr("如何验证记忆能随文件恢复？", "How can I test restoring memory?")),
-            tr(GUIDE, "1. Choose an example and send the suggested question.\n"
-                      "2. Export memory, reset memory and chat, turn off auto-write and repeat the question.\n"
-                      "3. Import the saved file and ask again. Compare the matches and answers. "
-                      "Memory files may contain private information. Keep them safe."),
-        )
+        text = _ui_text(current(sessions, method, lang), lang)
+        return tuple(gr.update(**value) if isinstance(value, dict) else value for value in text.values())
 
     shared = dict(concurrency_id="backbone", concurrency_limit=1, api_visibility="private",
                   show_progress="minimal")
-    with gr.Blocks(title="稀疏记忆实验室 · Sparse Memory Lab", analytics_enabled=False,
+    ui = _ui_text(service.new(default), DEFAULT_LANGUAGE)
+    with gr.Blocks(title="Sparse Memory Lab", analytics_enabled=False,
                    delete_cache=(600, 3600)) as demo:
         sessions = gr.State({}, time_to_live=1800)
         with gr.Row(elem_id="topbar", equal_height=True):
-            heading = gr.HTML(HEADER)
-            lang = gr.Radio([("中文", "zh"), ("English", "en")], value="zh", label="语言 / Language",
+            heading = gr.HTML(ui["heading"])
+            lang = gr.Radio([("English", "en"), ("中文", "zh")], value=DEFAULT_LANGUAGE, label="Language / 语言",
                             show_label=False, container=False, interactive=True, scale=0, min_width=210)
 
         with gr.Row(elem_id="workspace", equal_height=False):
             with gr.Column(scale=1, min_width=285, elem_id="controls"):
                 with gr.Group(elem_id="settings"):
-                    method = gr.Dropdown(methods, value=default, label="记忆方法", interactive=len(methods) > 1,
-                                         filterable=False)
-                    mode = gr.Radio([("问答 · R", "qa_r"), ("自由对话", "free_chat")],
-                                    value="qa_r", label="对话模式", interactive=True)
-                    policy = gr.Dropdown([("只记用户输入", "user_only"), ("关闭 · 仅读取", "off"),
-                                          ("记录双方发言", "user_and_assistant")],
-                                         value="user_only", label="回合结束后自动写入",
-                                         interactive=True, filterable=False)
-                stats = gr.HTML(panel(service.new(default)), elem_id="memory-panel")
+                    method = gr.Dropdown(methods, value=default, interactive=len(methods) > 1,
+                                         filterable=False, **ui["method"])
+                    mode = gr.Radio(value="qa_r", interactive=True, **ui["mode"])
+                    policy = gr.Dropdown(value="user_only", interactive=True, filterable=False, **ui["policy"])
+                stats = gr.HTML(ui["stats"], elem_id="memory-panel")
                 with gr.Row(equal_height=True):
-                    export = gr.Button("导出记忆", size="sm", min_width=105)
-                    upload = gr.UploadButton("导入记忆", type="filepath", file_types=[".pt"],
-                                             size="sm", min_width=105)
-                download = gr.DownloadButton("下载记忆包", interactive=False,
-                                             elem_id="memory-download", size="sm")
+                    export = gr.Button(ui["export"], size="sm", min_width=105)
+                    upload = gr.UploadButton(type="filepath", file_types=[".pt"],
+                                             size="sm", min_width=105, **ui["upload"])
+                download = gr.DownloadButton(interactive=False, elem_id="memory-download", size="sm",
+                                             **ui["download"])
                 with gr.Row():
-                    wipe = gr.Button("重置记忆及对话", size="sm", elem_id="reset")
-                privacy = gr.Markdown("记忆包只保存当前方法的记忆。导入会替换该记忆并清空对话。", elem_classes="micro")
+                    wipe = gr.Button(ui["wipe"], size="sm", elem_id="reset")
+                privacy = gr.Markdown(ui["privacy"], elem_classes="micro")
             with gr.Column(scale=2, min_width=320, elem_id="dialogue"):
                 with gr.Row(equal_height=True):
-                    chat_title = gr.HTML('<div class="chat-title">对话</div>')
-                    clear_chat = gr.Button("清空对话 · 保留记忆", size="sm", scale=0, min_width=168)
+                    chat_title = gr.HTML(ui["chat_title"])
+                    clear_chat = gr.Button(ui["clear_chat"], size="sm", scale=0, min_width=168)
                 chat = gr.Chatbot(show_label=False, height=335, layout="bubble", buttons=["copy"],
                                   allow_file_downloads=False, render_markdown=False, allow_tags=False,
-                                  placeholder="选择一个示例写入记忆，或直接发送消息。", elem_id="thread")
+                                  elem_id="thread", **ui["chat"])
                 with gr.Row(equal_height=True, elem_id="compose"):
-                    message = gr.Textbox(lines=1, max_lines=5, placeholder="输入问题或消息…",
-                                         container=False, max_length=MAX_MESSAGE, scale=5, min_width=185)
-                    send = gr.Button("发送", variant="primary", min_width=78, scale=1)
+                    message = gr.Textbox(lines=1, max_lines=5, container=False, max_length=MAX_MESSAGE,
+                                         scale=5, min_width=185, **ui["message"])
+                    send = gr.Button(ui["send"], variant="primary", min_width=78, scale=1)
                 with gr.Row(elem_id="examples"):
-                    examples = [(name, gr.Button(f"试写 · {name}", size="sm", min_width=110))
-                                for name in EXAMPLES]
-                with gr.Accordion("投喂长文本或笔记", open=False) as notes:
-                    doc = gr.Textbox(show_label=False, lines=5, max_lines=12, max_length=MAX_DOCUMENT,
-                                     placeholder="粘贴要记住的资料。每次最多 32 块，每块 128 个 token。")
-                    add = gr.Button("写入当前记忆", variant="primary")
-                with gr.Accordion("生成参数", open=False) as settings:
+                    examples = {key: gr.Button(ui[key], size="sm", min_width=110) for key in EXAMPLES}
+                with gr.Accordion(open=False, **ui["notes"]) as notes:
+                    doc = gr.Textbox(show_label=False, lines=5, max_lines=12, max_length=MAX_DOCUMENT, **ui["doc"])
+                    add = gr.Button(ui["add"], variant="primary")
+                with gr.Accordion(open=False, **ui["settings"]) as settings:
                     with gr.Row():
-                        temp = gr.Slider(0, 2, 0, step=.05, label="温度 · 0 为贪心")
+                        temp = gr.Slider(0, 2, 0, step=.05, **ui["temp"])
                         p = gr.Slider(.05, 1, .9, step=.05, label="Top-p")
-                        maximum = gr.Slider(1, MAX_NEW_TOKENS, 256, step=1, label="最大生成 token 数")
-                hint = gr.Markdown(HINT, elem_classes="micro")
-                with gr.Accordion("如何验证记忆能随文件恢复？", open=False) as help_box:
-                    guide = gr.Markdown(GUIDE)
+                        maximum = gr.Slider(1, MAX_NEW_TOKENS, 256, step=1, **ui["maximum"])
+                hint = gr.Markdown(ui["hint"], elem_classes="micro")
+                with gr.Accordion(open=False, **ui["help_box"]) as help_box:
+                    guide = gr.Markdown(ui["guide"])
 
         common = [sessions, method]
-        controls = [heading, stats, method, mode, policy, export, upload, download, wipe, privacy,
-                    chat_title, clear_chat, chat, message, send, *[b for _, b in examples], notes,
-                    doc, add, settings, temp, maximum, hint, help_box, guide]
+        controls = dict(heading=heading, stats=stats, method=method, mode=mode, policy=policy, export=export,
+                        upload=upload, download=download, wipe=wipe, privacy=privacy, chat_title=chat_title,
+                        clear_chat=clear_chat, chat=chat, message=message, send=send, **examples, notes=notes,
+                        doc=doc, add=add, settings=settings, temp=temp, maximum=maximum, hint=hint,
+                        help_box=help_box, guide=guide)
         locale = [*common, lang]
-        lang.input(translate, locale, controls, **{**shared, "show_progress": "hidden"})
+        lang.input(translate, locale, [controls[key] for key in ui], **{**shared, "show_progress": "hidden"})
         outputs = [sessions, chat, stats, message, download]
         method.input(switch, locale, outputs, **shared)
         gr.on([message.submit, send.click], reply, [*common, message, policy, mode, temp, p, maximum, lang],
               outputs, **{**shared, "show_progress": "hidden"}, stream_every=.04)
         gr.on([clear_chat.click, chat.clear], clear, locale, outputs, **shared)
         wipe.click(reset, locale, outputs, **shared)
-        for name, button in examples:
+        for name, button in examples.items():
             button.click(example(name), locale, outputs, **shared)
         add.click(feed, [*common, doc, lang], [sessions, stats, doc, download], **shared)
         upload.upload(load, [*common, upload, lang], outputs, **shared)

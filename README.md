@@ -12,13 +12,13 @@ app_file: app.py
 
 [中文部署指南](docs/qwen8b_space.md) · [English deployment guide](docs/qwen8b_space.en.md)
 
-界面默认使用中文。点击 **English** 即可切换语言，已有对话、记忆和模型提示模板保持不变。
+界面默认使用英文。选择 **中文** 可切换到中文，已有对话、记忆和模型提示模板保持不变。
 
 本地先运行 `python -m pip install -r requirements-space.txt`，再运行
 `python app.py --bundle ./bundle`，把 `./bundle` 换成模型包目录或 Hub 仓库 ID。
 Space 由上方的 SDK 配置安装 Gradio 6.9.0，根目录 `requirements.txt` 提供推理依赖。
 
-The interface opens in Chinese. Select **English** to switch languages while
+The interface opens in English. Select **中文** to switch to Chinese while
 keeping your conversation, memory and prompt templates intact. The guides cover
 R-arm adapter export, `QWEN8B_BUNDLE` and local or hosted deployment.
 
