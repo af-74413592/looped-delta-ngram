@@ -1,4 +1,4 @@
-"""Offline checks of Space metadata and the argument/launch boundary."""
+"""Offline checks of demo dependencies, command-line arguments and launch settings."""
 import os
 from pathlib import Path
 import runpy
@@ -8,7 +8,6 @@ from unittest.mock import Mock
 
 from packaging.requirements import Requirement
 import pytest
-import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -17,11 +16,8 @@ KEYS = ("QWEN8B_MODEL", "QWEN8B_BUNDLE", "QWEN8B_METHOD", "QWEN8B_DEVICE",
         "GRADIO_SERVER_NAME", "GRADIO_SERVER_PORT", "SPACE_ID")
 
 
-def test_space_and_local_installation():
-    header = (ROOT / "README.md").read_text(encoding="utf-8").split("---", 2)[1]
-    meta = yaml.safe_load(header)
-    assert meta["sdk"] == "gradio" and meta["sdk_version"] == "6.9.0"
-    assert meta["app_file"] == "app.py" and (ROOT / meta["app_file"]).is_file()
+def test_demo_entrypoint_and_dependencies():
+    assert (ROOT / "app.py").is_file()
 
     def lines(filename):
         return [line for line in map(str.strip, (ROOT / filename).read_text(encoding="utf-8").splitlines())
@@ -30,7 +26,7 @@ def test_space_and_local_installation():
     shared = {Requirement(line).name.lower().replace("_", "-") for line in lines("requirements.txt")}
     assert {"torch", "transformers", "safetensors", "huggingface-hub", "accelerate"} <= shared
     assert not shared.intersection({"gradio", "gradio-client", "spaces"})
-    assert lines("requirements-space.txt") == ["-r requirements.txt", "gradio==" + meta["sdk_version"]]
+    assert lines("requirements-space.txt") == ["-r requirements.txt", "gradio==6.9.0"]
 
 
 @pytest.fixture

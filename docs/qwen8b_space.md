@@ -42,7 +42,7 @@ python app.py --model Qwen/Qwen3-8B --bundle ../qwen8b-r-demo --method both
 ## 3. 部署到 Hugging Face Spaces
 
 1. 将上一步导出的目录内容放到独立的 Model Repo 根目录，保留子目录。示例命令使用 [Hugging Face CLI](https://huggingface.co/docs/huggingface_hub/en/guides/cli)，执行前确认目标仓库、访问权限和资产发布范围。
-2. 创建 Gradio SDK Space，将本分支的 `README.md`、`app.py`、`src/`、`requirements.txt` 和 `docs/` 复制到仓库根目录。保留 README 顶部的 [Space 元数据](https://huggingface.co/docs/hub/spaces-config-reference)，其中 `sdk_version: "6.9.0"` 指定 Gradio 版本。Space 通过 [requirements.txt](https://huggingface.co/docs/hub/spaces-dependencies) 安装推理依赖。`requirements-space.txt` 供本地安装，包含相同的推理依赖和 Gradio 6.9.0。
+2. 创建 Gradio Space，将 `app.py`、`src/` 和 `requirements.txt` 复制到其仓库根目录。从 GitHub 同步代码时，保留 Space 自己的 `README.md`。在其顶部的 [YAML 配置](https://huggingface.co/docs/hub/spaces-config-reference) 中设置 `sdk: gradio`、`sdk_version: "6.9.0"`、`python_version: "3.12"` 和 `app_file: app.py`。Space 由 SDK 提供 Gradio，通过 [requirements.txt](https://huggingface.co/docs/hub/spaces-dependencies) 安装推理依赖。本地运行时用 `requirements-space.txt` 一并安装两者。
 3. 在 Space 设置里选择 L4 或 A10G，配置下面的变量并启动。私有模型需要把有读取权限的 `HF_TOKEN` 放进 **Secrets**。启动时会校验清单、频表、分词器、读写权重和模型结构。无需挂载训练机目录。
 
 ```bash

@@ -1,11 +1,3 @@
----
-title: Qwen3-8B Sparse Memory
-sdk: gradio
-sdk_version: "6.9.0"
-python_version: "3.12"
-app_file: app.py
----
-
 # Looped Delta N-gram
 
 A frozen language model can retrieve one fact, recite it, and use the words
