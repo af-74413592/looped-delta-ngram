@@ -13,7 +13,7 @@ it generates to look up the next fact.
 
 **Paper** · *Looped Delta N-gram: Recitation as the Address of a Forward-Written N-gram Memory* (Hao Wu, 2026)
 
-[Interactive demo](https://huggingface.co/spaces/haowu11/Looped-Delta-Ngram) · [English guide](docs/qwen8b_space.en.md) · [中文指南](docs/qwen8b_space.md)
+[Interactive demo](https://huggingface.co/spaces/haowu11/Looped-Delta-Ngram)
 
 ## Method
 
