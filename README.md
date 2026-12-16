@@ -3,9 +3,9 @@
 A frozen language model can retrieve one fact, recite it, and use the words
 it generates to look up the next fact.
 
-**Paper** · *Looped Delta N-gram: Recitation as the Address of a Forward-Written N-gram Memory* (Hao Wu, 2026)
+**Paper** · [Looped Delta N-gram: Recitation as the Address of a Forward-Written N-gram Memory](https://arxiv.org/abs/2612.24932) (Hao Wu, 2026)
 
-[Interactive demo](https://huggingface.co/spaces/haowu11/Looped-Delta-Ngram)
+[PDF](https://arxiv.org/pdf/2612.24932) · [Interactive demo](https://huggingface.co/spaces/haowu11/Looped-Delta-Ngram)
 
 ## Method
 
@@ -65,6 +65,9 @@ The expected answer changes from `bathroom` to `kitchen`.
   title = {Looped Delta N-gram: Recitation as the Address of a Forward-Written N-gram Memory},
   author = {Wu, Hao},
   year = {2026},
-  url = {https://github.com/af-74413592/looped-delta-ngram}
+  eprint = {2612.24932},
+  archivePrefix = {arXiv},
+  primaryClass = {cs.LG},
+  url = {https://arxiv.org/abs/2612.24932}
 }
 ```
